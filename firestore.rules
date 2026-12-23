@@ -477,7 +477,6 @@ service cloud.firestore {
         allow list: if isSignedIn() &&
           get(/databases/$(database)/documents/stories/$(storyId)).data.authorId == request.auth.uid;
         allow create, update: if isSignedIn() && request.auth.uid == userId &&
-          get(/databases/$(database)/documents/stories/$(storyId)).data.expiresAtMillis > request.time.toMillis() &&
           incoming().userId == request.auth.uid &&
           incoming().emoji in ['❤️', '😍', '😂', '🔥', '👏'] &&
           incoming().actorName is string && incoming().actorName.size() >= 1 && incoming().actorName.size() <= 80 &&
