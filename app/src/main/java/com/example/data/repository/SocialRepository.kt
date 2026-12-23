@@ -693,6 +693,33 @@ class SocialRepository(
         }
     }
 
+    suspend fun reactToStory(story: Story, actor: UserProfile, emoji: String): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (story.id.isBlank() || emoji !in listOf("❤️", "😍", "😂", "🔥", "👏")) {
+            return Result.failure(IllegalArgumentException("Invalid story reaction"))
+        }
+        return try {
+            db.collection("stories").document(story.id)
+                .collection("reactions").document(uid)
+                .set(mapOf(
+                    "userId" to uid,
+                    "emoji" to emoji,
+                    "actorName" to actor.fullName.take(80),
+                    "actorPhotoUrl" to actor.photoUrl.take(350_000),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )).await()
+            if (story.authorId != uid) {
+                sendNotification(story.authorId, actor, "story_reaction", "${actor.fullName} reacted $emoji to your story", story.id)
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "stories/${story.id}/reactions/$uid")
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteStory(storyId: String): Result<Unit> {
         try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         return try {
