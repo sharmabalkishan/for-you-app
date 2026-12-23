@@ -18,6 +18,8 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
       - name: Restore app source
         run: |
           base64 -d For_You_Source_Code.zip.b64 > /tmp/for-you.zip
