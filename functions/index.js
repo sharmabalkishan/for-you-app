@@ -105,7 +105,7 @@ exports.notifyChatMessageCreated = onDocumentCreated(
       android: {
         priority: "high",
         notification: {
-          channelId: "foryou_messages",
+          channelId: "foryou_messages_v2",
           sound: "default",
           clickAction: "FLUTTER_NOTIFICATION_CLICK",
         },
