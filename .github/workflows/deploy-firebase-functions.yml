@@ -29,7 +29,7 @@ jobs:
         uses: google-github-actions/auth@v2
         with:
           project_id: for-you-f6027
-          service_account_key: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
 
       - name: Deploy Cloud Functions only
         run: npx --yes firebase-tools@latest deploy --only functions --project for-you-f6027 --non-interactive
