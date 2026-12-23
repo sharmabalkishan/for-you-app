@@ -1,0 +1,16 @@
+{
+  "name": "for-you-firebase-functions",
+  "private": true,
+  "description": "Trusted server-side triggers for For You",
+  "main": "index.js",
+  "engines": {
+    "node": "20"
+  },
+  "scripts": {
+    "lint": "node --check index.js"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.2",
+    "firebase-functions": "^6.3.2"
+  }
+}
