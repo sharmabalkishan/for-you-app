@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -248,6 +251,32 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            SettingsCard("App Updates") {
+                Text(
+                    "Check the official FOR YOU release page for the latest version. Checking does not change your account or cloud data.",
+                    color = SoftLoveSecondaryText,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                OutlinedButton(
+                    onClick = {
+                        val updateIntent = Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://github.com/sharmabalkishan/for-you-app/releases/latest")
+                        )
+                        context.startActivity(updateIntent)
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Check for updates", color = SoftLoveDeepPink)
+                }
+                Text(
+                    "Android may require uninstalling the old app if the update uses a different signing certificate.",
+                    color = SoftLoveSecondaryText,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+
             SettingsCard("Voice Preferences") {
                 SettingToggleRow(
                     title = "App Opening Greeting",
