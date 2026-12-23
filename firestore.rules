@@ -168,7 +168,7 @@ service cloud.firestore {
       return data.recipientId is string && data.recipientId.size() <= 128 &&
         data.actorId is string && data.actorId.size() <= 128 &&
         data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80 &&
-        data.type in ['friend_request', 'friend_accepted', 'like', 'comment', 'game_invite', 'story_reply'] &&
+        data.type in ['friend_request', 'friend_accepted', 'like', 'comment', 'game_invite', 'story_reply', 'story_reaction'] &&
         data.message is string && data.message.size() >= 1 && data.message.size() <= 240 &&
         data.read is bool &&
         isOptString(data, 'actorPhotoUrl', 350000) &&
@@ -470,6 +470,22 @@ service cloud.firestore {
         incoming().keys().hasAll(['authorId', 'authorName', 'authorUsername', 'audience', 'expiresAtMillis', 'createdAt']) &&
         incoming().keys().hasOnly(['authorId', 'authorName', 'authorUsername', 'authorPhotoUrl', 'mediaUrl', 'caption', 'audience', 'expiresAtMillis', 'createdAt']);
       allow delete: if isSignedIn() && isValidId(storyId) && existing().authorId == request.auth.uid;
+
+      match /reactions/{userId} {
+        allow get: if isSignedIn() && (request.auth.uid == userId ||
+          get(/databases/$(database)/documents/stories/$(storyId)).data.authorId == request.auth.uid);
+        allow list: if isSignedIn() &&
+          get(/databases/$(database)/documents/stories/$(storyId)).data.authorId == request.auth.uid;
+        allow create, update: if isSignedIn() && request.auth.uid == userId &&
+          get(/databases/$(database)/documents/stories/$(storyId)).data.expiresAtMillis > request.time.toMillis() &&
+          incoming().userId == request.auth.uid &&
+          incoming().emoji in ['❤️', '😍', '😂', '🔥', '👏'] &&
+          incoming().actorName is string && incoming().actorName.size() >= 1 && incoming().actorName.size() <= 80 &&
+          isOptString(incoming(), 'actorPhotoUrl', 350000) &&
+          isValidTs(incoming().createdAt) &&
+          incoming().keys().hasOnly(['userId', 'emoji', 'actorName', 'actorPhotoUrl', 'createdAt']);
+        allow delete: if isSignedIn() && request.auth.uid == userId;
+      }
     }
 
     // 7. Direct Chats + Messages (denormalized participantUids)
