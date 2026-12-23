@@ -38,7 +38,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Initialize App Check strictly before any Firebase API calls or UI rendering.
-        configureAppCheck(this, intent)
+        configureAppCheck(this)
         if (BuildConfig.DEBUG) {
             // Trigger debug attestation so Firebase's generated debug secret is persisted.
             FirebaseAppCheck.getInstance().getToken(true).addOnCompleteListener {
