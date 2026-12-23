@@ -34,6 +34,9 @@ jobs:
           }
           EOF
       - name: Build Android APK
+        env:
+          VITE_SUPABASE_URL: https://jazewxhaendzxqqnnxyb.supabase.co
+          VITE_SUPABASE_ANON_KEY: sb_publishable_FvmW77yf0CThwSspVQ-S0w_ogPyCyea
         run: |
           npm run build
           npx cap add android
