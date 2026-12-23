@@ -1,0 +1,28 @@
+name: Inspect legacy FOR YOU source
+on:
+  push:
+    paths:
+      - "For_You_Source_Code.zip.b64"
+      - ".github/workflows/inspect-legacy-source.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract and inspect legacy source
+        shell: bash
+        run: |
+          base64 -d For_You_Source_Code.zip.b64 > /tmp/legacy.zip
+          mkdir -p /tmp/legacy
+          unzip -q /tmp/legacy.zip -d /tmp/legacy
+          echo "=== SUPABASE SQL ==="
+          sed -n '1,260p' /tmp/legacy/supabase.sql
+          echo "=== SUPABASE CLIENT ==="
+          sed -n '1,220p' /tmp/legacy/src/supabase.js
+          echo "=== APP DATABASE REFERENCES ==="
+          grep -nE "from\(|\.from\(|\.channel\(|\.on\(|auth\.|storage\." /tmp/legacy/src/App.jsx | head -220
+          echo "=== PACKAGE ==="
+          cat /tmp/legacy/package.json
