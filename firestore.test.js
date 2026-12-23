@@ -1,0 +1,619 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ALICE = "alice_uid";
+const BOB = "bob_uid";
+const CHARLIE = "charlie_uid";
+
+const [host, portStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
+const port = parseInt(portStr, 10);
+
+const pastTs = () => new Date(Date.now() - 5000);
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: { rules, host, port },
+  });
+});
+
+after(async () => {
+  if (testEnv) await testEnv.cleanup();
+});
+
+beforeEach(async () => {
+  if (testEnv) await testEnv.clearFirestore();
+});
+
+test("Unauthenticated users are blocked from all collections", async () => {
+  const db = testEnv.unauthenticatedContext().firestore();
+  await assertFails(db.collection("users").doc(ALICE).get());
+  await assertFails(db.collection("directory").get());
+  await assertFails(db.collection("posts").get());
+  await assertFails(db.collection("chats").get());
+  await assertFails(db.collection("games").get());
+});
+
+test("Private user profile is strictly owner-only and rejects shadow fields", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const now = pastTs();
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE).set({
+      userId: ALICE,
+      fullName: "Alice Sharma",
+      username: "alicesharma",
+      email: "alice@example.com",
+      gender: "Girl",
+      friendCode: "FY-ALICE1",
+      voiceOpenEnabled: true,
+      voicePostTapEnabled: true,
+      notificationsEnabled: true,
+      privateProfile: false,
+      aiInitialized: true,
+      profileCompleted: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Bob cannot read Alice's private profile (email/DOB isolation)
+  await assertFails(bobDb.collection("users").doc(ALICE).get());
+  // Shadow field rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE).update({
+      isAdmin: true,
+      updatedAt: pastTs(),
+    })
+  );
+  // Valid partial update succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE).update({
+      bio: "Soft Love vibes",
+      updatedAt: pastTs(),
+    })
+  );
+});
+
+test("Public directory allows discovery without PII", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const now = pastTs();
+
+  await assertSucceeds(
+    aliceDb.collection("directory").doc(ALICE).set({
+      userId: ALICE,
+      fullName: "Alice Sharma",
+      username: "alicesharma",
+      usernameLower: "alicesharma",
+      fullNameLower: "alice sharma",
+      gender: "Girl",
+      friendCode: "FY-ALICE1",
+      online: true,
+      privateProfile: false,
+      postsCount: 0,
+      friendsCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(bobDb.collection("directory").get());
+  await assertFails(bobDb.collection("directory").doc(ALICE).update({ bio: "Hacked", updatedAt: pastTs() }));
+});
+
+test("Friend requests enforce sender/recipient transitions and isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE).firestore();
+  const now = pastTs();
+
+  await assertSucceeds(
+    aliceDb.collection("friendRequests").doc("req_1").set({
+      fromUid: ALICE,
+      toUid: BOB,
+      fromName: "Alice",
+      fromUsername: "alice",
+      toName: "Bob",
+      toUsername: "bob",
+      status: "pending",
+      participantUids: [ALICE, BOB],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Charlie cannot read request
+  await assertFails(charlieDb.collection("friendRequests").doc("req_1").get());
+  // Bob accepts
+  await assertSucceeds(
+    bobDb.collection("friendRequests").doc("req_1").update({
+      status: "accepted",
+      updatedAt: pastTs(),
+    })
+  );
+  // Filtered list query matches rule
+  await assertSucceeds(
+    aliceDb.collection("friendRequests").where("participantUids", "array-contains", ALICE).get()
+  );
+});
+
+test("Posts enforce owner deletion, visibility, and safe counter updates", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const now = pastTs();
+
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("post_1").set({
+      authorId: ALICE,
+      authorName: "Alice",
+      authorUsername: "alice",
+      caption: "Moonlight evening",
+      mediaType: "text",
+      audience: "friends",
+      likesCount: 0,
+      commentsCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Bob can like & increment count
+  await assertSucceeds(
+    bobDb.collection("posts").doc("post_1").update({
+      likesCount: 1,
+      updatedAt: pastTs(),
+    })
+  );
+  // Bob cannot delete Alice's post
+  await assertFails(bobDb.collection("posts").doc("post_1").delete());
+  // Owner can delete
+  await assertSucceeds(aliceDb.collection("posts").doc("post_1").delete());
+});
+
+test("Private AI chats for Sanvi and Jordan are strictly owner-only", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const now = pastTs();
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE).collection("aiChats").doc("sanvi").collection("messages").doc("m1").set({
+      role: "user",
+      text: "Hi Sanvi!",
+      createdAt: now,
+    })
+  );
+
+  await assertFails(
+    bobDb.collection("users").doc(ALICE).collection("aiChats").doc("sanvi").collection("messages").get()
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE).collection("aiChats").doc("otherbot").collection("messages").doc("m2").set({
+      role: "user",
+      text: "Bad bot",
+      createdAt: now,
+    })
+  );
+});
+
+test("Two-account chat supports text, image, GIF, read receipts, and isolates third parties", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE).firestore();
+  const now = pastTs();
+  const chatId = `${ALICE}_${BOB}`;
+
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).set({
+      participantUids: [ALICE, BOB],
+      theme: "Soft Love",
+      status: "active",
+      lastMessage: "Hey!",
+      lastSenderId: ALICE,
+      unreadBy: [BOB],
+      mutedBy: [],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertFails(charlieDb.collection("chats").doc(chatId).get());
+  await assertSucceeds(
+    bobDb.collection("chats").doc(chatId).update({
+      theme: "Purple",
+      unreadBy: [],
+      updatedAt: pastTs(),
+    })
+  );
+
+  // Text message + delivered/read receipt update by Bob
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_text").set({
+      senderId: ALICE,
+      receiverId: BOB,
+      participantUids: [ALICE, BOB],
+      type: "text",
+      text: "Namaste!",
+      deliveredBy: [ALICE],
+      readBy: [ALICE],
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("chats").doc(chatId).collection("messages").doc("msg_text").update({
+      deliveredBy: [ALICE, BOB],
+      readBy: [ALICE, BOB],
+    })
+  );
+
+  // Photo sharing message
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("msg_photo").set({
+      senderId: ALICE,
+      receiverId: BOB,
+      participantUids: [ALICE, BOB],
+      type: "photo",
+      text: "",
+      mediaUrl: "https://example.com/photo.jpg",
+      deliveredBy: [ALICE],
+      readBy: [ALICE],
+      createdAt: now,
+    })
+  );
+
+  // GIF sharing message
+  await assertSucceeds(
+    bobDb.collection("chats").doc(chatId).collection("messages").doc("msg_gif").set({
+      senderId: BOB,
+      receiverId: ALICE,
+      participantUids: [ALICE, BOB],
+      type: "gif",
+      text: "",
+      mediaUrl: "https://media.giphy.com/media/test/giphy.gif",
+      deliveredBy: [BOB],
+      readBy: [BOB],
+      createdAt: now,
+    })
+  );
+
+  await assertFails(charlieDb.collection("chats").doc(chatId).collection("messages").doc("msg_text").get());
+  await assertFails(charlieDb.collection("chats").doc(chatId).collection("messages").doc("msg_gif").get());
+});
+
+test("Two-player partner games support all four modes and isolate third parties", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE).firestore();
+  const now = pastTs();
+  const chatId = `${ALICE}_${BOB}`;
+
+  const gameTypes = [
+    ["game_ttt", "tic_tac_toe", "---------"],
+    ["game_ludo", "ludo", "0,0,0,0"],
+    ["game_rps", "rock_paper_scissors", "none:none"],
+    ["game_c4", "connect_four", ".".repeat(42)],
+  ];
+
+  for (const [gameId, gameType, boardState] of gameTypes) {
+    await assertSucceeds(
+      aliceDb.collection("games").doc(gameId).set({
+        chatId,
+        gameType,
+        playerUids: [ALICE, BOB],
+        playerNames: { [ALICE]: "Alice", [BOB]: "Bob" },
+        status: "invited",
+        currentTurnUid: ALICE,
+        boardState,
+        scores: { [ALICE]: 0, [BOB]: 0 },
+        round: 1,
+        movesCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+    await assertFails(charlieDb.collection("games").doc(gameId).get());
+    await assertSucceeds(
+      bobDb.collection("games").doc(gameId).update({
+        status: "active",
+        movesCount: 1,
+        updatedAt: pastTs(),
+      })
+    );
+  }
+});
+
+test("User presence and ephemeral typing indicators are owner-write only", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const now = pastTs();
+
+  await assertSucceeds(
+    aliceDb.collection("userPresence").doc(ALICE).set({
+      userId: ALICE,
+      online: true,
+      showOnline: true,
+      showLastSeen: false,
+      typingInChatId: `${ALICE}_${BOB}`,
+      typingUntilMillis: Date.now() + 5000,
+      lastSeenAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(bobDb.collection("userPresence").doc(ALICE).get());
+  await assertFails(
+    bobDb.collection("userPresence").doc(ALICE).update({
+      online: false,
+      updatedAt: pastTs(),
+    })
+  );
+});
+
+test("Calling collections and call_log messages are denied after calling removal", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const now = pastTs();
+  const chatId = `${ALICE}_${BOB}`;
+  const callId = "call_removed_01";
+
+  await assertFails(
+    aliceDb.collection("calls").doc(callId).set({
+      callId,
+      chatId,
+      callerId: ALICE,
+      receiverId: BOB,
+      participantUids: [ALICE, BOB],
+      callType: "video",
+      status: "ringing",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(bobDb.collection("calls").doc(callId).get());
+  await assertFails(
+    aliceDb.collection("calls").doc(callId).collection("signals").doc("sig_1").set({
+      senderId: ALICE,
+      participantUids: [ALICE, BOB],
+      type: "offer",
+      sdp: "v=0...",
+      createdAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("legacy_call_log").set({
+      senderId: ALICE,
+      receiverId: BOB,
+      participantUids: [ALICE, BOB],
+      type: "call_log",
+      text: "Missed call",
+      createdAt: now,
+    })
+  );
+});
+
+test("Blocked users cannot send messages", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const now = pastTs();
+  const chatId = `${ALICE}_${BOB}`;
+
+  // Bob blocks Alice
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB).collection("blockedUsers").doc(ALICE).set({
+      blockedUid: ALICE,
+      blockedName: "Alice",
+      createdAt: now,
+    })
+  );
+
+  // Alice blocked from messaging Bob
+  await assertFails(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("blocked_msg").set({
+      senderId: ALICE,
+      receiverId: BOB,
+      participantUids: [ALICE, BOB],
+      type: "text",
+      text: "Hello?",
+      createdAt: now,
+    })
+  );
+});
+
+test("Voice greeting history is strictly owner-only and validates slotType", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const now = pastTs();
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE).collection("greetingHistory").doc("2026_12_22_morning").set({
+      slotKey: "2026_12_22_morning",
+      slotType: "morning",
+      dateKey: "2026-12-22",
+      phrase: "Good morning jaan!",
+      playedAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE).collection("greetingHistory").doc("2026_12_22_morning").get()
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE).collection("greetingHistory").doc("bad_slot").set({
+      slotKey: "bad_slot",
+      slotType: "afternoon",
+      dateKey: "2026-12-22",
+      phrase: "Invalid",
+      playedAt: now,
+    })
+  );
+});
+
+test("Shayari posts and bot comments/replies enforce allowed fields", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const now = pastTs();
+
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("daily_sanvi_2026_12_22").set({
+      authorId: ALICE,
+      authorName: "Sanvi",
+      authorUsername: "sanvi.ai",
+      caption: "तेरी मुस्कान ही मेरी सुबह है।",
+      mediaType: "text",
+      audience: "public",
+      postType: "shayari",
+      category: "Romantic",
+      botPost: true,
+      botId: "sanvi",
+      dailyKey: "daily_sanvi_2026_12_22",
+      likesCount: 0,
+      commentsCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    bobDb.collection("posts").doc("daily_sanvi_2026_12_22").collection("comments").doc("bot_jordan").set({
+      authorId: BOB,
+      authorName: "Jordan",
+      text: "Wah! Bahut khoobsurat!",
+      botComment: true,
+      botId: "jordan",
+      parentCommentId: "",
+      createdAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("daily_sanvi_2026_12_22").collection("comments").doc("reply_1").set({
+      authorId: ALICE,
+      authorName: "Alice",
+      text: "Thank you Jordan!",
+      botComment: false,
+      botId: "",
+      parentCommentId: "bot_jordan",
+      createdAt: now,
+    })
+  );
+});
+
+test("Chat messages allow reply metadata and sender-only edit/delete", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const now = pastTs();
+  const chatId = `${ALICE}_${BOB}`;
+
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("reply_msg").set({
+      senderId: ALICE,
+      receiverId: BOB,
+      participantUids: [ALICE, BOB],
+      type: "text",
+      text: "Original text",
+      replyToMessageId: "parent_1",
+      replyToText: "Hi Alice!",
+      deliveredBy: [ALICE],
+      readBy: [ALICE],
+      createdAt: now,
+    })
+  );
+
+  // Sender can edit
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("reply_msg").update({
+      text: "Edited text",
+      edited: true,
+    })
+  );
+
+  // Recipient cannot edit sender's text
+  await assertFails(
+    bobDb.collection("chats").doc(chatId).collection("messages").doc("reply_msg").update({
+      text: "Spoofed edit",
+      edited: true,
+    })
+  );
+
+  // Sender can soft-delete
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(chatId).collection("messages").doc("reply_msg").update({
+      text: "This message was deleted",
+      deleted: true,
+    })
+  );
+});
+
+test("User Shayari posts support publishing, likes, comments, and private bookmarks", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const now = pastTs();
+
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("user_shayari_1").set({
+      authorId: ALICE,
+      authorName: "Alice",
+      authorUsername: "alice",
+      caption: "Tere bina adhoora hai har pal mera.",
+      mediaType: "text",
+      audience: "public",
+      postType: "shayari",
+      category: "Love",
+      botPost: false,
+      likesCount: 0,
+      commentsCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Bob likes Alice's Shayari
+  await assertSucceeds(
+    bobDb.collection("posts").doc("user_shayari_1").collection("likes").doc(BOB).set({
+      userId: BOB,
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("posts").doc("user_shayari_1").update({
+      likesCount: 1,
+      updatedAt: pastTs(),
+    })
+  );
+
+  // Bob comments on Alice's Shayari
+  await assertSucceeds(
+    bobDb.collection("posts").doc("user_shayari_1").collection("comments").doc("c_bob").set({
+      authorId: BOB,
+      authorName: "Bob",
+      text: "Bahut khoob!",
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("posts").doc("user_shayari_1").update({
+      commentsCount: 1,
+      updatedAt: pastTs(),
+    })
+  );
+
+  // Bob bookmarks privately; Alice cannot read Bob's savedPosts
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB).collection("savedPosts").doc("user_shayari_1").set({
+      postId: "user_shayari_1",
+      createdAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(BOB).collection("savedPosts").doc("user_shayari_1").get()
+  );
+});
+
+

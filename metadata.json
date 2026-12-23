@@ -1,0 +1,6 @@
+{
+  "name": "For You",
+  "description": "A romantic Soft Love social networking, friendship, messaging, AI companions (Sanvi & Jordan), games, and voice greeting app.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

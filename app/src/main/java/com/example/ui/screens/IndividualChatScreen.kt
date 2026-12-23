@@ -1,0 +1,1212 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.EmojiEmotions
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Gif
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Mood
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.MediaUtils
+import com.example.data.model.ChatMessage
+import com.example.data.model.ChatThemeOption
+import com.example.data.model.LocalDeliveryState
+import com.example.data.model.PendingChatMessage
+import com.example.data.model.UserProfile
+import com.example.ui.MainViewModel
+import com.example.ui.components.MediaImage
+import com.example.ui.components.UserAvatar
+import com.example.ui.theme.SoftLoveBorder
+import com.example.ui.theme.SoftLoveDarkText
+import com.example.ui.theme.SoftLoveDeepPink
+import com.example.ui.theme.SoftLoveLightPink
+import com.example.ui.theme.SoftLovePrimaryPink
+import com.example.ui.theme.SoftLoveSecondaryText
+import com.google.android.gms.location.LocationServices
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+@OptIn(ExperimentalMaterial3Api::class)
+@SuppressLint("MissingPermission")
+@Composable
+fun IndividualChatScreen(
+    chatId: String,
+    otherUid: String,
+    me: UserProfile,
+    viewModel: MainViewModel,
+    onBack: () -> Unit,
+    onOpenProfile: (String) -> Unit,
+    onOpenGamesPicker: (String, String, String) -> Unit,
+    onOpenGameSession: (String) -> Unit
+) {
+    BackHandler { onBack() }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var pageLimit by remember(chatId) { mutableIntStateOf(40) }
+    val chatFlow = remember(chatId) { viewModel.chatRepo.observeChat(chatId) }
+    val chat by chatFlow.collectAsStateWithLifecycle(initialValue = null)
+    val messagesFlow = remember(chatId, me.userId, pageLimit) {
+        viewModel.chatRepo.observeMessages(chatId, me.userId, pageLimit)
+    }
+    val messages by messagesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val totalCountFlow = remember(chatId, me.userId) {
+        viewModel.chatRepo.observeMessageCount(chatId, me.userId)
+    }
+    val totalMessageCount by totalCountFlow.collectAsStateWithLifecycle(initialValue = 0)
+
+    val otherPresenceFlow = remember(otherUid) { viewModel.socialRepo.observeUserPresence(otherUid) }
+    val otherPresence by otherPresenceFlow.collectAsStateWithLifecycle(initialValue = null)
+
+    val directory by viewModel.directoryState.collectAsStateWithLifecycle()
+    val blockedUsers by viewModel.blockedUsersState.collectAsStateWithLifecycle()
+    val other = remember(directory, otherUid) { directory.firstOrNull { it.userId == otherUid } }
+    val isOtherBlocked = remember(blockedUsers, otherUid) { blockedUsers.any { it.blockedUid == otherUid } }
+
+    val theme = remember(chat?.theme) { ChatThemeOption.fromLabel(chat?.theme ?: "Soft Love") }
+    val isDark = theme == ChatThemeOption.DARK
+    val isMuted = chat?.mutedBy?.contains(me.userId) == true
+
+    // Refresh clock tick every 4s so typing indicator expires accurately
+    var nowMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(4000L)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
+
+    val isOtherTyping = otherPresence?.let {
+        it.typingInChatId == chatId && it.typingUntilMillis > nowMillis
+    } == true
+
+    val isOtherOnlineVisible = when {
+        otherPresence != null -> otherPresence!!.online && otherPresence!!.showOnline
+        else -> other?.online == true
+    }
+
+    val headerSubtitle = when {
+        isOtherTyping -> "Typing..."
+        isOtherOnlineVisible -> "Online"
+        otherPresence?.showLastSeen == false -> "Tap to view profile"
+        otherPresence?.lastSeenAt != null -> "Last seen ${MediaUtils.formatRelativeTime(otherPresence!!.lastSeenAt!!.toDate().time)}"
+        other?.lastSeenAt != null -> "Last seen ${MediaUtils.formatRelativeTime(other.lastSeenAt.toDate().time)}"
+        else -> "Offline"
+    }
+
+    var input by remember { mutableStateOf("") }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var showAttachSheet by remember { mutableStateOf(false) }
+    var showThemeDialog by remember { mutableStateOf(false) }
+    var showEmojiBar by remember { mutableStateOf(false) }
+    var showSearchBar by remember { mutableStateOf(false) }
+    var searchInChat by remember { mutableStateOf("") }
+    var showMemesSheet by remember { mutableStateOf(false) }
+    var showGifDialog by remember { mutableStateOf(false) }
+    var gifUrlInput by remember { mutableStateOf("") }
+    var confirmLocation by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var mediaUploadProgress by remember { mutableStateOf<Float?>(null) }
+    var replyingTo by remember { mutableStateOf<ChatMessage?>(null) }
+    var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
+
+    val pendingMessages = remember(chatId) { mutableStateListOf<PendingChatMessage>() }
+
+    // Clear typing state on exit
+    DisposableEffect(chatId) {
+        onDispose { viewModel.setTyping(null) }
+    }
+
+    // Debounced typing indicator broadcast
+    LaunchedEffect(input) {
+        if (input.isNotBlank()) {
+            viewModel.setTyping(chatId)
+            delay(3500L)
+            viewModel.setTyping(null)
+        } else {
+            viewModel.setTyping(null)
+        }
+    }
+
+    // Auto mark delivered & read when opening / receiving new messages
+    LaunchedEffect(chat?.id, chat?.unreadBy, chat?.unreadCounts) {
+        chat?.let { viewModel.chatRepo.markChatRead(it) }
+    }
+    LaunchedEffect(messages, me.userId, me.showReadReceipts) {
+        viewModel.chatRepo.markMessagesDeliveredAndRead(
+            chatId = chatId,
+            myUid = me.userId,
+            messages = messages,
+            sendReadReceipts = me.showReadReceipts
+        )
+        // Reconcile optimistic messages confirmed by Firestore listener
+        val confirmedIds = messages.mapNotNull { it.clientMessageId.ifBlank { null } }.toSet()
+        pendingMessages.removeAll { it.clientMessageId in confirmedIds }
+    }
+
+    val listState = rememberLazyListState()
+    LaunchedEffect(messages.size + pendingMessages.size) {
+        val total = messages.size + pendingMessages.size
+        if (total > 0) listState.animateScrollToItem(total - 1)
+    }
+
+    fun dispatchOptimisticMessage(
+        type: String,
+        text: String,
+        mediaUrl: String = "",
+        existingClientId: String? = null,
+        replyMsgId: String = "",
+        replyMsgText: String = ""
+    ) {
+        if (isOtherBlocked) {
+            viewModel.showToast("Unblock this user in Settings to send messages.")
+            return
+        }
+        val clientId = existingClientId ?: "msg_${UUID.randomUUID().toString().replace("-", "").take(18)}"
+        val existingIdx = pendingMessages.indexOfFirst { it.clientMessageId == clientId }
+        val optimistic = PendingChatMessage(
+            clientMessageId = clientId,
+            chatId = chatId,
+            senderId = me.userId,
+            receiverId = otherUid,
+            type = type,
+            text = text,
+            mediaUrl = mediaUrl,
+            failed = false
+        )
+        if (existingIdx >= 0) pendingMessages[existingIdx] = optimistic
+        else pendingMessages.add(optimistic)
+
+        scope.launch {
+            viewModel.chatRepo.sendMessage(
+                chatId = chatId,
+                otherUid = otherUid,
+                type = type,
+                text = text,
+                mediaUrl = mediaUrl,
+                clientMessageId = clientId,
+                mediaSizeBytes = mediaUrl.length.toLong(),
+                replyToMessageId = replyMsgId,
+                replyToText = replyMsgText
+            ).onFailure { err ->
+                val idx = pendingMessages.indexOfFirst { it.clientMessageId == clientId }
+                if (idx >= 0) {
+                    pendingMessages[idx] = pendingMessages[idx].copy(
+                        failed = true,
+                        errorMessage = err.localizedMessage ?: "Failed to send"
+                    )
+                }
+                viewModel.showToast(err.localizedMessage ?: "Failed to send message.")
+            }
+        }
+    }
+
+    // Zero-permission Photo & Video Picker
+    val mediaPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val mime = context.contentResolver.getType(uri).orEmpty()
+            if (mime.startsWith("video/")) {
+                viewModel.showToast("Video uploads need Firebase Storage configured in Firebase Console. Photos and GIF links work right now.")
+                return@rememberLauncherForActivityResult
+            }
+            scope.launch {
+                mediaUploadProgress = 0.3f
+                MediaUtils.compressUriToDataUri(context, uri, maxDimension = 720, quality = 70)
+                    .onSuccess { dataUri ->
+                        mediaUploadProgress = 0.85f
+                        dispatchOptimisticMessage(if (mime.contains("gif")) "gif" else "photo", if (mime.contains("gif")) "GIF" else "Photo", dataUri)
+                        mediaUploadProgress = null
+                    }
+                    .onFailure {
+                        mediaUploadProgress = null
+                        viewModel.showToast("Could not process selected photo.")
+                    }
+            }
+        }
+    }
+
+    // Camera capture
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = pendingCameraUri
+        if (ok && uri != null) {
+            scope.launch {
+                mediaUploadProgress = 0.4f
+                MediaUtils.compressUriToDataUri(context, uri, maxDimension = 720, quality = 70)
+                    .onSuccess { dataUri ->
+                        mediaUploadProgress = 0.85f
+                        dispatchOptimisticMessage("photo", "Photo", dataUri)
+                        mediaUploadProgress = null
+                    }
+                    .onFailure {
+                        mediaUploadProgress = null
+                        viewModel.showToast("Could not process captured photo.")
+                    }
+            }
+        }
+    }
+    val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            val uri = MediaUtils.createCameraImageUri(context)
+            pendingCameraUri = uri
+            cameraLauncher.launch(uri)
+        } else viewModel.showToast("Camera permission required.")
+    }
+
+    // Location sharing
+    fun fetchCurrentLocation() {
+        val fused = LocationServices.getFusedLocationProviderClient(context)
+        fused.lastLocation
+            .addOnSuccessListener { loc ->
+                if (loc != null) confirmLocation = loc.latitude to loc.longitude
+                else viewModel.showToast("Could not get current location. Try again outdoors.")
+            }
+            .addOnFailureListener {
+                viewModel.showToast("Location unavailable.")
+            }
+    }
+
+    val locationPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) fetchCurrentLocation()
+        else viewModel.showToast("Location permission denied.")
+    }
+
+    val displayedMessages = remember(messages, searchInChat) {
+        if (searchInChat.isBlank()) messages
+        else messages.filter { it.text.contains(searchInChat, ignoreCase = true) }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(theme.bgColor)
+            .imePadding()
+    ) {
+        // Header: Back | Avatar + Name + Live Online/Last seen/Typing | Audio Call | Video Call | 3-dot Menu
+        Surface(color = if (isDark) Color(0xFF281C2C) else Color.White, shadowElevation = 2.dp) {
+            Column(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(60.dp)
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = if (isDark) Color.White else SoftLoveDarkText
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onOpenProfile(otherUid) },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        UserAvatar(
+                            name = other?.fullName ?: "Friend",
+                            photoUrl = other?.photoUrl.orEmpty(),
+                            size = 38.dp,
+                            showOnline = true,
+                            online = isOtherOnlineVisible
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = other?.fullName ?: "Friend",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (isDark) Color.White else SoftLoveDarkText,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = headerSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isOtherTyping) FontWeight.Bold else FontWeight.Normal,
+                                color = when {
+                                    isOtherTyping -> SoftLoveDeepPink
+                                    isOtherOnlineVisible -> Color(0xFF2B9E66)
+                                    isDark -> Color(0xFFD6B9C7)
+                                    else -> SoftLoveSecondaryText
+                                },
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    // Two-player partner games button
+                    IconButton(
+                        onClick = { onOpenGamesPicker(chatId, otherUid, other?.fullName ?: "Friend") },
+                        modifier = Modifier.testTag("chat_games_button")
+                    ) {
+                        Icon(
+                            Icons.Filled.SportsEsports,
+                            contentDescription = "Play partner games",
+                            tint = if (isDark) SoftLoveLightPink else SoftLoveDeepPink
+                        )
+                    }
+
+                    // Existing 3-dot Menu
+                    Box {
+                        IconButton(onClick = { menuExpanded = true }) {
+                            Icon(
+                                Icons.Filled.MoreVert,
+                                contentDescription = "Chat options",
+                                tint = if (isDark) Color.White else SoftLoveDarkText
+                            )
+                        }
+                        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }, containerColor = Color.White) {
+                            DropdownMenuItem(text = { Text("View Profile") }, onClick = { menuExpanded = false; onOpenProfile(otherUid) })
+                            DropdownMenuItem(text = { Text("Play Games") }, onClick = { menuExpanded = false; onOpenGamesPicker(chatId, otherUid, other?.fullName ?: "Friend") })
+                            DropdownMenuItem(text = { Text("Chat Theme") }, onClick = { menuExpanded = false; showThemeDialog = true })
+                            DropdownMenuItem(text = { Text("Search in Conversation") }, onClick = { menuExpanded = false; showSearchBar = !showSearchBar })
+                            DropdownMenuItem(
+                                text = { Text(if (isMuted) "Unmute Notifications" else "Mute Notifications") },
+                                onClick = {
+                                    menuExpanded = false
+                                    chat?.let { scope.launch { viewModel.chatRepo.toggleMuteChat(it) } }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Block User", color = SoftLoveDeepPink) },
+                                onClick = {
+                                    menuExpanded = false
+                                    scope.launch {
+                                        viewModel.socialRepo.blockUser(otherUid, other?.fullName.orEmpty())
+                                        viewModel.showToast("User blocked.")
+                                        onBack()
+                                    }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Report User") },
+                                onClick = {
+                                    menuExpanded = false
+                                    scope.launch {
+                                        viewModel.socialRepo.submitReport("user", otherUid, "Reported from chat")
+                                        viewModel.showToast("Report submitted.")
+                                    }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Clear Chat for Me") },
+                                onClick = {
+                                    menuExpanded = false
+                                    scope.launch {
+                                        viewModel.chatRepo.deleteChat(chatId)
+                                        onBack()
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+                if (showSearchBar) {
+                    OutlinedTextField(
+                        value = searchInChat,
+                        onValueChange = { searchInChat = it },
+                        placeholder = { Text("Search messages...") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                }
+                mediaUploadProgress?.let { progress ->
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = SoftLoveDeepPink,
+                        trackColor = SoftLoveLightPink
+                    )
+                }
+            }
+        }
+
+        // Messages list with pagination + optimistic rendering
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (totalMessageCount > messages.size && searchInChat.isBlank()) {
+                item(key = "load_older") {
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        TextButton(onClick = { pageLimit += 40 }) {
+                            Text("Load earlier messages (${totalMessageCount - messages.size} more)", color = SoftLoveDeepPink)
+                        }
+                    }
+                }
+            }
+
+            itemsIndexed(displayedMessages, key = { _, m -> m.id }) { idx, msg ->
+                val dateHeader = MediaUtils.formatDateHeader(msg.createdAt?.toDate()?.time ?: 0L)
+                val prevHeader = if (idx > 0) MediaUtils.formatDateHeader(displayedMessages[idx - 1].createdAt?.toDate()?.time ?: 0L) else ""
+                if (idx == 0 || dateHeader != prevHeader) {
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.Black.copy(alpha = 0.08f)
+                        ) {
+                            Text(
+                                text = dateHeader,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isDark) Color.White else SoftLoveSecondaryText,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+
+                val deliveryState = when {
+                    msg.senderId != me.userId -> null
+                    otherUid in msg.readBy -> LocalDeliveryState.READ
+                    otherUid in msg.deliveredBy -> LocalDeliveryState.DELIVERED
+                    else -> LocalDeliveryState.SENT
+                }
+
+                ChatBubble(
+                    msg = msg,
+                    isMine = msg.senderId == me.userId,
+                    deliveryState = deliveryState,
+                    theme = theme,
+                    onReply = {
+                        editingMessage = null
+                        replyingTo = msg
+                    },
+                    onEdit = {
+                        replyingTo = null
+                        editingMessage = msg
+                        input = msg.text
+                    },
+                    onDelete = {
+                        scope.launch {
+                            viewModel.chatRepo.deleteMessage(chatId, msg.id)
+                                .onFailure { viewModel.showToast("Could not delete message.") }
+                        }
+                    },
+                    onAcceptGame = {
+                        scope.launch {
+                            viewModel.gameRepo.respondToInvite(msg.gameSessionId, true)
+                            viewModel.chatRepo.updateGameInviteStatus(chatId, msg.id, "active")
+                            onOpenGameSession(msg.gameSessionId)
+                        }
+                    },
+                    onDeclineGame = {
+                        scope.launch {
+                            viewModel.gameRepo.respondToInvite(msg.gameSessionId, false)
+                            viewModel.chatRepo.updateGameInviteStatus(chatId, msg.id, "declined")
+                        }
+                    },
+                    onOpenGame = {
+                        if (msg.gameSessionId.isNotBlank()) onOpenGameSession(msg.gameSessionId)
+                    },
+                    onOpenLocation = { lat, lng ->
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lng?q=$lat,$lng"))
+                        context.startActivity(intent)
+                    }
+                )
+            }
+
+            // Optimistic pending / failed messages
+            items(pendingMessages, key = { "opt_${it.clientMessageId}" }) { pending ->
+                OptimisticBubble(
+                    pending = pending,
+                    theme = theme,
+                    onRetry = {
+                        dispatchOptimisticMessage(
+                            type = pending.type,
+                            text = pending.text,
+                            mediaUrl = pending.mediaUrl,
+                            existingClientId = pending.clientMessageId
+                        )
+                    }
+                )
+            }
+        }
+
+        // Quick emoji bar
+        if (showEmojiBar) {
+            val emojis = listOf("❤️", "😊", "😂", "🥺", "✨", "🥰", "😍", "🙏", "🎉", "🌸", "💕", "🔥")
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.White)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                itemsIndexed(emojis) { _, emoji ->
+                    Text(
+                        text = emoji,
+                        fontSize = 24.sp,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { input += emoji }
+                            .padding(6.dp)
+                    )
+                }
+            }
+        }
+
+        // Bottom composer — EXACT PLACEMENT: LEFT (+) | CENTER input | RIGHT Emoji + Send
+        Surface(color = if (isDark) Color(0xFF281C2C) else Color.White, shadowElevation = 4.dp) {
+            Column(modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)) {
+                val bannerTarget = editingMessage ?: replyingTo
+                if (bannerTarget != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SoftLoveLightPink.copy(alpha = if (isDark) 0.25f else 0.55f))
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (editingMessage != null) {
+                                "Editing message"
+                            } else {
+                                "Replying to: ${bannerTarget.text.take(60)}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isDark) Color.White else SoftLoveDarkText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "Cancel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SoftLoveDeepPink,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable {
+                                if (editingMessage != null) input = ""
+                                editingMessage = null
+                                replyingTo = null
+                            }
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { showAttachSheet = true },
+                        modifier = Modifier.testTag("chat_plus_button")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(SoftLoveLightPink),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = "Attachments", tint = SoftLoveDeepPink)
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        placeholder = { Text(if (isOtherBlocked) "Blocked user" else "Type a message...") },
+                        enabled = !isOtherBlocked,
+                        maxLines = 4,
+                        shape = RoundedCornerShape(22.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SoftLoveDeepPink,
+                            unfocusedBorderColor = SoftLoveBorder,
+                            focusedContainerColor = if (isDark) Color(0xFF392B3E) else Color(0xFFFFF8FA),
+                            unfocusedContainerColor = if (isDark) Color(0xFF392B3E) else Color(0xFFFFF8FA),
+                            focusedTextColor = if (isDark) Color.White else SoftLoveDarkText,
+                            unfocusedTextColor = if (isDark) Color.White else SoftLoveDarkText
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("chat_message_input")
+                    )
+
+                    IconButton(onClick = { showEmojiBar = !showEmojiBar }) {
+                        Icon(
+                            Icons.Filled.EmojiEmotions,
+                            contentDescription = "Emoji",
+                            tint = if (showEmojiBar) SoftLoveDeepPink else SoftLoveSecondaryText
+                        )
+                    }
+
+                    if (input.isNotBlank()) {
+                        IconButton(
+                            onClick = {
+                                val txt = input.trim()
+                                val editTarget = editingMessage
+                                val replyTarget = replyingTo
+                                input = ""
+                                editingMessage = null
+                                replyingTo = null
+                                showEmojiBar = false
+                                viewModel.setTyping(null)
+                                if (editTarget != null) {
+                                    scope.launch {
+                                        viewModel.chatRepo.editMessage(chatId, editTarget.id, txt)
+                                            .onFailure { viewModel.showToast("Could not edit message.") }
+                                    }
+                                } else {
+                                    dispatchOptimisticMessage(
+                                        type = "text",
+                                        text = txt,
+                                        replyMsgId = replyTarget?.id.orEmpty(),
+                                        replyMsgText = replyTarget?.text.orEmpty().take(120)
+                                    )
+                                }
+                            },
+                            modifier = Modifier.testTag("chat_send_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = SoftLoveDeepPink)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Chat Plus (+) Attachment Bottom Sheet
+    if (showAttachSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAttachSheet = false },
+            containerColor = Color.White
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Share in Chat", style = MaterialTheme.typography.headlineMedium, color = SoftLoveDarkText)
+                Spacer(modifier = Modifier.height(6.dp))
+                AttachOptionRow(Icons.Filled.PhotoLibrary, "Photo / Video", "Pick image from gallery (videos need Storage)") {
+                    showAttachSheet = false
+                    mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                }
+                AttachOptionRow(Icons.Filled.CameraAlt, "Camera", "Take a photo right now") {
+                    showAttachSheet = false
+                    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        val uri = MediaUtils.createCameraImageUri(context)
+                        pendingCameraUri = uri
+                        cameraLauncher.launch(uri)
+                    } else cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                }
+                AttachOptionRow(Icons.Filled.Gif, "GIF Link", "Send an HTTPS GIF URL") {
+                    showAttachSheet = false
+                    showGifDialog = true
+                }
+                AttachOptionRow(Icons.Filled.SportsEsports, "Games", "Play Tic-Tac-Toe, Ludo, RPS or Connect Four") {
+                    showAttachSheet = false
+                    onOpenGamesPicker(chatId, otherUid, other?.fullName ?: "Friend")
+                }
+                AttachOptionRow(Icons.Filled.Mood, "Indian Memes", "Browse categories & custom stickers") {
+                    showAttachSheet = false
+                    showMemesSheet = true
+                }
+                AttachOptionRow(Icons.Filled.LocationOn, "Location", "Share current location once") {
+                    showAttachSheet = false
+                    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                    if (granted) fetchCurrentLocation()
+                    else locationPermLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                }
+            }
+        }
+    }
+
+    if (showGifDialog) {
+        AlertDialog(
+            onDismissRequest = { showGifDialog = false },
+            containerColor = Color.White,
+            title = { Text("Send GIF URL", color = SoftLoveDarkText) },
+            text = {
+                OutlinedTextField(
+                    value = gifUrlInput,
+                    onValueChange = { gifUrlInput = it },
+                    placeholder = { Text("https://...gif") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val clean = gifUrlInput.trim()
+                        if (clean.startsWith("https://")) {
+                            showGifDialog = false
+                            gifUrlInput = ""
+                            dispatchOptimisticMessage("gif", "GIF", clean)
+                        } else {
+                            viewModel.showToast("Please enter a valid https:// GIF URL.")
+                        }
+                    }
+                ) { Text("Send", color = SoftLoveDeepPink) }
+            },
+            dismissButton = { TextButton(onClick = { showGifDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    // Chat Theme Selector
+    if (showThemeDialog) {
+        AlertDialog(
+            onDismissRequest = { showThemeDialog = false },
+            containerColor = Color.White,
+            title = { Text("Choose Chat Theme", color = SoftLoveDarkText) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChatThemeOption.entries.forEach { option ->
+                        val selected = option == theme
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showThemeDialog = false
+                                    scope.launch {
+                                        viewModel.chatRepo.updateChatTheme(chatId, option.label)
+                                        viewModel.showToast("Theme changed to ${option.label}")
+                                    }
+                                },
+                            shape = RoundedCornerShape(14.dp),
+                            color = option.bgColor,
+                            border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) SoftLoveDeepPink else SoftLoveBorder)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(modifier = Modifier.size(22.dp).clip(CircleShape).background(option.outgoingColor))
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(option.label, color = if (option == ChatThemeOption.DARK) Color.White else SoftLoveDarkText, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showThemeDialog = false }) { Text("Done", color = SoftLoveDeepPink) } }
+        )
+    }
+
+    // Confirm location share
+    confirmLocation?.let { (lat, lng) ->
+        AlertDialog(
+            onDismissRequest = { confirmLocation = null },
+            containerColor = Color.White,
+            title = { Text("Share Current Location?") },
+            text = { Text("Your approximate coordinates (%.4f, %.4f) will be sent once. No continuous tracking.".format(lat, lng)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmLocation = null
+                        scope.launch {
+                            viewModel.chatRepo.sendMessage(
+                                chatId = chatId,
+                                otherUid = otherUid,
+                                type = "location",
+                                text = "Current Location",
+                                lat = lat,
+                                lng = lng,
+                                locationLabel = "%.4f, %.4f".format(lat, lng)
+                            )
+                        }
+                    }
+                ) { Text("Send Once", color = SoftLoveDeepPink) }
+            },
+            dismissButton = { TextButton(onClick = { confirmLocation = null }) { Text("Cancel") } }
+        )
+    }
+
+    if (showMemesSheet) {
+        IndianMemesSheet(
+            viewModel = viewModel,
+            onDismiss = { showMemesSheet = false },
+            onSendSticker = { title, mediaDataUri ->
+                showMemesSheet = false
+                dispatchOptimisticMessage("meme", title, mediaDataUri)
+            }
+        )
+    }
+}
+
+@Composable
+private fun AttachOptionRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        color = SoftLoveLightPink.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, SoftLoveBorder)
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier.size(42.dp).clip(CircleShape).background(Color.White),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = title, tint = SoftLoveDeepPink)
+            }
+            Column {
+                Text(title, style = MaterialTheme.typography.titleMedium, color = SoftLoveDarkText)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = SoftLoveSecondaryText)
+            }
+        }
+    }
+}
+
+@Composable
+private fun OptimisticBubble(
+    pending: PendingChatMessage,
+    theme: ChatThemeOption,
+    onRetry: () -> Unit
+) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Surface(
+            modifier = Modifier.widthIn(max = 280.dp),
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp),
+            color = if (pending.failed) Color(0xFFB3261E) else theme.outgoingColor.copy(alpha = 0.78f),
+            shadowElevation = 1.dp
+        ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (pending.mediaUrl.isNotBlank() && pending.type in listOf("photo", "meme", "gif")) {
+                    MediaImage(
+                        mediaUrl = pending.mediaUrl,
+                        contentDescription = pending.text,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(160.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
+                }
+                Text(pending.text, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.align(Alignment.End)
+                ) {
+                    if (pending.failed) {
+                        Icon(Icons.Filled.ErrorOutline, contentDescription = "Failed", tint = Color.White, modifier = Modifier.size(13.dp))
+                        Text(
+                            text = "Failed • Tap to retry",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable(onClick = onRetry)
+                        )
+                        Icon(
+                            Icons.Filled.Refresh,
+                            contentDescription = "Retry",
+                            tint = Color.White,
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clickable(onClick = onRetry)
+                        )
+                    } else {
+                        Icon(Icons.Filled.Schedule, contentDescription = "Sending", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(12.dp))
+                        Text("Sending...", color = Color.White.copy(alpha = 0.85f), fontSize = 10.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatBubble(
+    msg: ChatMessage,
+    isMine: Boolean,
+    deliveryState: LocalDeliveryState?,
+    theme: ChatThemeOption,
+    onReply: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onAcceptGame: () -> Unit,
+    onDeclineGame: () -> Unit,
+    onOpenGame: () -> Unit,
+    onOpenLocation: (Double, Double) -> Unit
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start
+    ) {
+        Box {
+            Surface(
+                modifier = Modifier
+                    .widthIn(max = 280.dp)
+                    .clickable(enabled = !msg.deleted) { menuExpanded = true },
+                shape = RoundedCornerShape(
+                    topStart = 18.dp,
+                    topEnd = 18.dp,
+                    bottomStart = if (isMine) 18.dp else 4.dp,
+                    bottomEnd = if (isMine) 4.dp else 18.dp
+                ),
+                color = if (isMine) theme.outgoingColor else theme.incomingColor,
+                shadowElevation = 1.dp
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val txtColor = if (isMine) theme.outgoingTextColor else theme.incomingTextColor
+
+                    if (!msg.deleted && msg.replyToText.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color.Black.copy(alpha = if (isMine) 0.16f else 0.06f)
+                        ) {
+                            Text(
+                                text = msg.replyToText,
+                                color = txtColor.copy(alpha = 0.88f),
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    if (msg.deleted) {
+                        Text(
+                            text = "This message was deleted",
+                            color = txtColor.copy(alpha = 0.72f),
+                            fontStyle = FontStyle.Italic,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    } else when (msg.type) {
+                        "photo", "meme", "gif" -> {
+                            if (msg.mediaUrl.isNotBlank()) {
+                                MediaImage(
+                                    mediaUrl = msg.mediaUrl,
+                                    contentDescription = msg.text,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(180.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                )
+                            }
+                            if (msg.text.isNotBlank()) {
+                                Text(msg.text, color = txtColor, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        "location" -> {
+                            Row(
+                                modifier = Modifier.clickable {
+                                    if (msg.lat != null && msg.lng != null) onOpenLocation(msg.lat, msg.lng)
+                                },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Filled.LocationOn, contentDescription = null, tint = txtColor)
+                                Column {
+                                    Text("Shared Location", color = txtColor, fontWeight = FontWeight.Bold)
+                                    Text(msg.locationLabel.ifBlank { "Tap to open map" }, color = txtColor.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                        "game_invite" -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Icon(Icons.Filled.SportsEsports, contentDescription = null, tint = txtColor)
+                                    Text(msg.text, color = txtColor, fontWeight = FontWeight.Bold)
+                                }
+                                when {
+                                    msg.gameStatus == "declined" -> Text("Invite declined", color = txtColor.copy(alpha = 0.8f), style = MaterialTheme.typography.labelSmall)
+                                    msg.gameStatus == "active" || isMine -> {
+                                        Button(
+                                            onClick = onOpenGame,
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text("Open Game", color = SoftLoveDeepPink, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    else -> {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Button(
+                                                onClick = onAcceptGame,
+                                                colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                                                shape = RoundedCornerShape(10.dp)
+                                            ) { Text("Accept", color = SoftLoveDeepPink) }
+                                            OutlinedButton(onClick = onDeclineGame, shape = RoundedCornerShape(10.dp)) {
+                                                Text("Decline", color = txtColor)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        else -> Text(msg.text, color = txtColor, style = MaterialTheme.typography.bodyMedium)
+                    }
+
+                    Row(
+                        modifier = Modifier.align(Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (msg.edited && !msg.deleted) {
+                            Text(
+                                text = "edited",
+                                color = txtColor.copy(alpha = 0.65f),
+                                fontSize = 10.sp,
+                                fontStyle = FontStyle.Italic
+                            )
+                        }
+                        Text(
+                            text = MediaUtils.formatClockTime(msg.createdAt?.toDate()?.time ?: 0L),
+                            color = txtColor.copy(alpha = 0.72f),
+                            fontSize = 10.sp
+                        )
+                        if (deliveryState != null) {
+                            when (deliveryState) {
+                                LocalDeliveryState.READ -> Icon(
+                                    Icons.Filled.DoneAll,
+                                    contentDescription = "Read",
+                                    tint = if (isMine && theme == ChatThemeOption.SOFT_LOVE) Color(0xFF9DF0FF) else SoftLovePrimaryPink,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                LocalDeliveryState.DELIVERED -> Icon(
+                                    Icons.Filled.DoneAll,
+                                    contentDescription = "Delivered",
+                                    tint = txtColor.copy(alpha = 0.78f),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                LocalDeliveryState.SENT -> Icon(
+                                    Icons.Filled.Done,
+                                    contentDescription = "Sent",
+                                    tint = txtColor.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                else -> Unit
+                            }
+                        }
+                    }
+                }
+            }
+
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+                containerColor = Color.White
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Reply") },
+                    onClick = { menuExpanded = false; onReply() }
+                )
+                if (isMine && msg.type == "text") {
+                    DropdownMenuItem(
+                        text = { Text("Edit") },
+                        onClick = { menuExpanded = false; onEdit() }
+                    )
+                }
+                if (isMine) {
+                    DropdownMenuItem(
+                        text = { Text("Delete", color = SoftLoveDeepPink) },
+                        onClick = { menuExpanded = false; onDelete() }
+                    )
+                }
+            }
+        }
+    }
+}

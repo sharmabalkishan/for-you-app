@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "163700103419",
+    "project_id": "for-you-dd38e",
+    "storage_bucket": "for-you-dd38e.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:163700103419:android:282a08b0d08ea1e49f785e",
+        "android_client_info": {
+          "package_name": "com.aistudio.foryou.rvkpzm"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD1AwDKgkTh0-23X1PPwuApHk7LjDr2LCU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

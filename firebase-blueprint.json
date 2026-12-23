@@ -1,0 +1,291 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated user profile, friend code, and voice/notification preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "fullName": { "type": "string" },
+        "username": { "type": "string" },
+        "email": { "type": "string" },
+        "gender": { "type": "string", "enum": ["Boy", "Girl"] },
+        "friendCode": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "bio": { "type": "string" },
+        "maritalStatus": { "type": "string" },
+        "location": { "type": "string" },
+        "dateOfBirth": { "type": "string" },
+        "privateProfile": { "type": "boolean" },
+        "voiceOpenEnabled": { "type": "boolean" },
+        "voicePostTapEnabled": { "type": "boolean" },
+        "notificationsEnabled": { "type": "boolean" },
+        "aiInitialized": { "type": "boolean" },
+        "profileCompleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Client writes FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Client writes FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "fullName", "username", "gender", "friendCode", "createdAt", "updatedAt"]
+    },
+    "DirectoryEntry": {
+      "title": "DirectoryEntry",
+      "description": "PII-free public profile card discoverable in friend search.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "fullName": { "type": "string" },
+        "username": { "type": "string" },
+        "usernameLower": { "type": "string" },
+        "fullNameLower": { "type": "string" },
+        "friendCode": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "bio": { "type": "string" },
+        "gender": { "type": "string", "enum": ["Boy", "Girl"] },
+        "maritalStatus": { "type": "string" },
+        "location": { "type": "string" },
+        "online": { "type": "boolean" },
+        "privateProfile": { "type": "boolean" },
+        "postsCount": { "type": "integer" },
+        "friendsCount": { "type": "integer" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fullName", "username", "friendCode", "gender", "createdAt", "updatedAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Pending, accepted, rejected, or cancelled friend request between two users.",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string" },
+        "toUid": { "type": "string" },
+        "fromName": { "type": "string" },
+        "fromUsername": { "type": "string" },
+        "fromPhotoUrl": { "type": "string" },
+        "toName": { "type": "string" },
+        "toUsername": { "type": "string" },
+        "toPhotoUrl": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "rejected", "cancelled"] },
+        "participantUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "toUid", "status", "participantUids", "createdAt", "updatedAt"]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Confirmed bidirectional friendship edge keyed by sorted UID pair.",
+      "type": "object",
+      "properties": {
+        "participantUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantUids", "createdAt"]
+    },
+    "Post": {
+      "title": "Post",
+      "description": "Social feed post with optional compressed media, location, and audience visibility.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "authorPhotoUrl": { "type": "string" },
+        "caption": { "type": "string" },
+        "mediaUrls": { "type": "array" },
+        "mediaType": { "type": "string", "enum": ["text", "photo", "video"] },
+        "location": { "type": "string" },
+        "audience": { "type": "string", "enum": ["public", "friends", "private"] },
+        "likesCount": { "type": "integer" },
+        "commentsCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "authorUsername", "caption", "mediaType", "audience", "likesCount", "commentsCount", "createdAt", "updatedAt"]
+    },
+    "PostLike": {
+      "title": "PostLike",
+      "description": "Single user like record on a post.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "createdAt"]
+    },
+    "PostComment": {
+      "title": "PostComment",
+      "description": "Comment authored on a post.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorPhotoUrl": { "type": "string" },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "text", "createdAt"]
+    },
+    "Story": {
+      "title": "Story",
+      "description": "24-hour expiring story card.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "authorPhotoUrl": { "type": "string" },
+        "mediaUrl": { "type": "string" },
+        "caption": { "type": "string" },
+        "audience": { "type": "string", "enum": ["public", "friends"] },
+        "expiresAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "authorUsername", "audience", "expiresAtMillis", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Per-user activity notification.",
+      "type": "object",
+      "properties": {
+        "recipientId": { "type": "string" },
+        "actorId": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorPhotoUrl": { "type": "string" },
+        "type": { "type": "string", "enum": ["friend_request", "friend_accepted", "like", "comment", "game_invite", "story_reply"] },
+        "message": { "type": "string" },
+        "targetId": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientId", "actorId", "actorName", "type", "message", "read", "createdAt"]
+    },
+    "AiMessage": {
+      "title": "AiMessage",
+      "description": "Private conversation message with Sanvi or Jordan AI friend.",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "enum": ["user", "model"] },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["role", "text", "createdAt"]
+    },
+    "Chat": {
+      "title": "Chat",
+      "description": "Direct messaging thread between two users with shared theme preference.",
+      "type": "object",
+      "properties": {
+        "participantUids": { "type": "array" },
+        "lastMessage": { "type": "string" },
+        "lastSenderId": { "type": "string" },
+        "theme": { "type": "string", "enum": ["Soft Love", "Pink", "Purple", "Blue", "Dark", "Classic"] },
+        "status": { "type": "string", "enum": ["active", "request"] },
+        "requestedBy": { "type": "string" },
+        "unreadBy": { "type": "array" },
+        "mutedBy": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantUids", "theme", "status", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Message inside a direct chat thread with denormalized participantUids.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "type": { "type": "string", "enum": ["text", "photo", "location", "meme", "game_invite"] },
+        "text": { "type": "string" },
+        "mediaUrl": { "type": "string" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "locationLabel": { "type": "string" },
+        "gameType": { "type": "string" },
+        "gameSessionId": { "type": "string" },
+        "gameStatus": { "type": "string" },
+        "readBy": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderId", "participantUids", "type", "text", "createdAt"]
+    },
+    "GameSession": {
+      "title": "GameSession",
+      "description": "Synchronized 2-player multiplayer game session.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string" },
+        "gameType": { "type": "string", "enum": ["tic_tac_toe", "ludo", "rock_paper_scissors", "connect_four"] },
+        "playerUids": { "type": "array" },
+        "playerNames": { "type": "object" },
+        "status": { "type": "string", "enum": ["invited", "active", "finished", "declined"] },
+        "currentTurnUid": { "type": "string" },
+        "winnerUid": { "type": "string" },
+        "drawGame": { "type": "boolean" },
+        "boardState": { "type": "string" },
+        "scores": { "type": "object" },
+        "round": { "type": "integer" },
+        "movesCount": { "type": "integer" },
+        "lastDice": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chatId", "gameType", "playerUids", "status", "currentTurnUid", "boardState", "round", "movesCount", "createdAt", "updatedAt"]
+    },
+    "SavedPost": {
+      "title": "SavedPost",
+      "description": "Bookmarked post reference for a user.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "createdAt"]
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "Blocked user entry scoped under owner.",
+      "type": "object",
+      "properties": {
+        "blockedUid": { "type": "string" },
+        "blockedName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockedUid", "createdAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Safety report submitted by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string" },
+        "targetType": { "type": "string", "enum": ["post", "user", "message"] },
+        "targetId": { "type": "string" },
+        "reason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "targetType", "targetId", "reason", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Private user account and preferences." },
+    "/users/{userId}/savedPosts/{postId}": { "schema": { "$ref": "#/entities/SavedPost" }, "description": "User saved posts." },
+    "/users/{userId}/hiddenPosts/{postId}": { "schema": { "$ref": "#/entities/SavedPost" }, "description": "User hidden posts." },
+    "/users/{userId}/blockedUsers/{blockedUid}": { "schema": { "$ref": "#/entities/BlockedUser" }, "description": "User block list." },
+    "/users/{userId}/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "User notifications." },
+    "/users/{userId}/aiChats/{botId}/messages/{messageId}": { "schema": { "$ref": "#/entities/AiMessage" }, "description": "Private AI companion chat history for Sanvi and Jordan." },
+    "/directory/{userId}": { "schema": { "$ref": "#/entities/DirectoryEntry" }, "description": "Public PII-free user discovery profiles." },
+    "/friendRequests/{requestId}": { "schema": { "$ref": "#/entities/FriendRequest" }, "description": "Friend request documents." },
+    "/friendships/{friendshipId}": { "schema": { "$ref": "#/entities/Friendship" }, "description": "Confirmed bidirectional friendships." },
+    "/posts/{postId}": { "schema": { "$ref": "#/entities/Post" }, "description": "Social posts." },
+    "/posts/{postId}/likes/{userId}": { "schema": { "$ref": "#/entities/PostLike" }, "description": "Post likes." },
+    "/posts/{postId}/comments/{commentId}": { "schema": { "$ref": "#/entities/PostComment" }, "description": "Post comments." },
+    "/stories/{storyId}": { "schema": { "$ref": "#/entities/Story" }, "description": "24-hour expiring stories." },
+    "/chats/{chatId}": { "schema": { "$ref": "#/entities/Chat" }, "description": "Direct messaging conversations." },
+    "/chats/{chatId}/messages/{messageId}": { "schema": { "$ref": "#/entities/ChatMessage" }, "description": "Direct messages." },
+    "/games/{sessionId}": { "schema": { "$ref": "#/entities/GameSession" }, "description": "Real-time multiplayer game sessions." },
+    "/reports/{reportId}": { "schema": { "$ref": "#/entities/Report" }, "description": "Safety reports." }
+  }
+}

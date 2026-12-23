@@ -1,0 +1,363 @@
+package com.example.data.repository
+
+import com.example.core.OperationType
+import com.example.core.handleFirestoreError
+import com.example.data.model.ChatMessage
+import com.example.data.model.ChatThread
+import com.example.data.model.pairDocId
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+class ChatRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    private fun requireUserId(): String =
+        auth.currentUser?.uid
+            ?: throw IllegalStateException("Please sign in to chat.")
+
+    fun observeChats(userId: String): Flow<List<ChatThread>> =
+        db.collection("chats")
+            .whereArrayContains("participantUids", userId)
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(ChatThread::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+            }
+
+    fun observeChat(chatId: String): Flow<ChatThread?> =
+        db.collection("chats").document(chatId)
+            .snapshots()
+            .map { snap ->
+                snap.toObject(ChatThread::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+
+    /**
+     * Streams messages for a chat with client-side chronological ordering (avoids composite index lag)
+     * and configurable pagination window (returns the latest [pageLimit] messages).
+     */
+    fun observeMessages(chatId: String, userId: String, pageLimit: Int = 50): Flow<List<ChatMessage>> =
+        db.collection("chats").document(chatId).collection("messages")
+            .whereArrayContains("participantUids", userId)
+            .snapshots()
+            .map { snap ->
+                val all = snap.toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
+                if (all.size > pageLimit) all.takeLast(pageLimit) else all
+            }
+
+    fun observeMessageCount(chatId: String, userId: String): Flow<Int> =
+        db.collection("chats").document(chatId).collection("messages")
+            .whereArrayContains("participantUids", userId)
+            .snapshots()
+            .map { it.size() }
+
+    suspend fun ensureChat(otherUid: String, isFriend: Boolean): Result<String> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val chatId = pairDocId(uid, otherUid)
+        return try {
+            val ref = db.collection("chats").document(chatId)
+            val snap = ref.get().await()
+            if (!snap.exists()) {
+                ref.set(
+                    mapOf(
+                        "participantUids" to listOf(uid, otherUid),
+                        "lastMessage" to "",
+                        "lastSenderId" to "",
+                        "theme" to "Soft Love",
+                        "status" to if (isFriend) "active" else "request",
+                        "requestedBy" to uid,
+                        "unreadBy" to emptyList<String>(),
+                        "unreadCounts" to mapOf(uid to 0L, otherUid to 0L),
+                        "mutedBy" to emptyList<String>(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(chatId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "chats/$chatId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendMessage(
+        chatId: String,
+        otherUid: String,
+        type: String,
+        text: String,
+        mediaUrl: String = "",
+        clientMessageId: String = "",
+        mediaSizeBytes: Long = 0L,
+        durationSeconds: Long = 0L,
+        lat: Double? = null,
+        lng: Double? = null,
+        locationLabel: String = "",
+        gameType: String = "",
+        gameSessionId: String = "",
+        gameStatus: String = "",
+        replyToMessageId: String = "",
+        replyToText: String = ""
+    ): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        return try {
+            val chatRef = db.collection("chats").document(chatId)
+            // Use sanitized clientMessageId as doc ID to guarantee idempotent duplicate prevention on retry
+            val safeDocId = clientMessageId.replace(Regex("[^a-zA-Z0-9_\\-]"), "").take(120)
+            val msgRef = if (safeDocId.isNotBlank()) {
+                chatRef.collection("messages").document(safeDocId)
+            } else {
+                chatRef.collection("messages").document()
+            }
+
+            val payload = mutableMapOf<String, Any>(
+                "senderId" to uid,
+                "receiverId" to otherUid,
+                "participantUids" to listOf(uid, otherUid),
+                "type" to type,
+                "text" to text.take(2000),
+                "deliveredBy" to listOf(uid),
+                "readBy" to listOf(uid),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            if (safeDocId.isNotBlank()) payload["clientMessageId"] = safeDocId
+            if (mediaUrl.isNotBlank()) payload["mediaUrl"] = mediaUrl.take(350_000)
+            if (mediaSizeBytes > 0L) payload["mediaSizeBytes"] = mediaSizeBytes
+            if (durationSeconds > 0L) payload["durationSeconds"] = durationSeconds
+            if (lat != null) payload["lat"] = lat
+            if (lng != null) payload["lng"] = lng
+            if (locationLabel.isNotBlank()) payload["locationLabel"] = locationLabel.take(160)
+            if (gameType.isNotBlank()) payload["gameType"] = gameType.take(40)
+            if (gameSessionId.isNotBlank()) payload["gameSessionId"] = gameSessionId.take(128)
+            if (gameStatus.isNotBlank()) payload["gameStatus"] = gameStatus.take(30)
+            if (replyToMessageId.isNotBlank()) payload["replyToMessageId"] = replyToMessageId.take(128)
+            if (replyToText.isNotBlank()) payload["replyToText"] = replyToText.take(240)
+
+            msgRef.set(payload).await()
+
+            val preview = when (type) {
+                "photo" -> "Sent a photo"
+                "video" -> "Shared a video"
+                "gif" -> "Sent a GIF"
+                "location" -> "Shared a location"
+                "meme" -> "Sent a meme"
+                "game_invite" -> "Game invite: $text"
+                else -> text.take(120)
+            }
+            chatRef.update(
+                mapOf(
+                    "lastMessage" to preview,
+                    "lastSenderId" to uid,
+                    "unreadBy" to listOf(otherUid),
+                    "unreadCounts.$otherUid" to FieldValue.increment(1L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "chats/$chatId/messages")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markChatRead(chat: ChatThread): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        val hasUnreadCount = (chat.unreadCounts[uid] ?: 0L) > 0L
+        if (uid !in chat.unreadBy && !hasUnreadCount) return Result.success(Unit)
+        return try {
+            db.collection("chats").document(chat.id).update(
+                mapOf(
+                    "unreadBy" to chat.unreadBy.filterNot { it == uid },
+                    "unreadCounts.$uid" to 0L,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Result.success(Unit)
+        }
+    }
+
+    suspend fun editMessage(chatId: String, messageId: String, newText: String): Result<Unit> {
+        try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val clean = newText.trim().take(2000)
+        if (clean.isBlank()) return Result.failure(IllegalArgumentException("Message cannot be empty."))
+        return try {
+            db.collection("chats").document(chatId).collection("messages").document(messageId)
+                .update(mapOf("text" to clean, "edited" to true))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "chats/$chatId/messages/$messageId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteMessage(chatId: String, messageId: String): Result<Unit> {
+        try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        return try {
+            db.collection("chats").document(chatId).collection("messages").document(messageId)
+                .update(mapOf("text" to "This message was deleted", "deleted" to true))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "chats/$chatId/messages/$messageId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markMessagesDeliveredAndRead(
+        chatId: String,
+        myUid: String,
+        messages: List<ChatMessage>,
+        sendReadReceipts: Boolean = true
+    ) {
+        val pending = messages.filter {
+            it.id.isNotBlank() &&
+                it.senderId != myUid &&
+                (myUid !in it.deliveredBy || (sendReadReceipts && myUid !in it.readBy))
+        }.takeLast(30)
+        if (pending.isEmpty()) return
+        try {
+            val batch = db.batch()
+            val col = db.collection("chats").document(chatId).collection("messages")
+            pending.forEach { msg ->
+                val ref = col.document(msg.id)
+                val nextDelivered = (msg.deliveredBy + myUid).distinct().take(2)
+                if (sendReadReceipts) {
+                    val nextRead = (msg.readBy + myUid).distinct().take(2)
+                    batch.update(
+                        ref,
+                        mapOf(
+                            "deliveredBy" to nextDelivered,
+                            "readBy" to nextRead
+                        )
+                    )
+                } else {
+                    batch.update(ref, mapOf("deliveredBy" to nextDelivered))
+                }
+            }
+            batch.commit().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    suspend fun markChatMessagesDeliveredOnly(chats: List<ChatThread>, myUid: String) {
+        chats.filter { myUid in it.unreadBy }.take(5).forEach { chat ->
+            try {
+                val snap = db.collection("chats").document(chat.id).collection("messages")
+                    .whereArrayContains("participantUids", myUid)
+                    .get().await()
+                val msgs = snap.toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .filter { it.senderId != myUid && myUid !in it.deliveredBy }
+                    .takeLast(15)
+                if (msgs.isNotEmpty()) {
+                    val batch = db.batch()
+                    val col = db.collection("chats").document(chat.id).collection("messages")
+                    msgs.forEach { msg ->
+                        batch.update(col.document(msg.id), "deliveredBy", (msg.deliveredBy + myUid).distinct().take(2))
+                    }
+                    batch.commit().await()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    suspend fun updateChatTheme(chatId: String, themeLabel: String): Result<Unit> {
+        try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        return try {
+            db.collection("chats").document(chatId).update(
+                mapOf("theme" to themeLabel, "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "chats/$chatId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleMuteChat(chat: ChatThread): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        return try {
+            val next = if (uid in chat.mutedBy) chat.mutedBy.filterNot { it == uid } else (chat.mutedBy + uid).distinct().take(2)
+            db.collection("chats").document(chat.id).update(
+                mapOf("mutedBy" to next, "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "chats/${chat.id}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun acceptMessageRequest(chatId: String): Result<Unit> {
+        try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        return try {
+            db.collection("chats").document(chatId).update(
+                mapOf("status" to "active", "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "chats/$chatId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteChat(chatId: String): Result<Unit> {
+        try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        return try {
+            db.collection("chats").document(chatId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "chats/$chatId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateGameInviteStatus(chatId: String, messageId: String, status: String): Result<Unit> {
+        try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        return try {
+            db.collection("chats").document(chatId).collection("messages").document(messageId)
+                .update("gameStatus", status).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "chats/$chatId/messages/$messageId")
+            Result.failure(e)
+        }
+    }
+}

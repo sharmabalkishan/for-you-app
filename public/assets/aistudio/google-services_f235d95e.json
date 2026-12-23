@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "869563328434",
+    "project_id": "for-you-f6027",
+    "storage_bucket": "for-you-f6027.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:869563328434:android:7b7f2c2d526a7bb39c66ab",
+        "android_client_info": {
+          "package_name": "com.aistudio.foryou.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "869563328434-75a79ecq03utbvmc7jtgv7v87mn7vodv.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAHeZU-zwigpnghc0bXqyq31nXhfl1-jIM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "869563328434-75a79ecq03utbvmc7jtgv7v87mn7vodv.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

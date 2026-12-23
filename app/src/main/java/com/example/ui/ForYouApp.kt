@@ -1,0 +1,714 @@
+package com.example.ui
+
+import android.Manifest
+import android.app.Application
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.LaunchDeepLink
+import com.example.R
+import com.example.core.ForYouMessagingService
+import com.example.core.VoiceGreetingManager
+import com.example.data.model.Story
+import com.example.data.model.UiState
+import com.example.data.model.UserProfile
+import com.example.data.repository.AiCompanionRepository
+import com.example.data.repository.ChatRepository
+import com.example.data.repository.GameRepository
+import com.example.data.repository.SocialRepository
+import com.example.data.repository.signOutUser
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.MainBottomBar
+import com.example.ui.components.MainHeader
+import com.example.ui.components.MainNavRail
+import com.example.ui.components.MainTab
+import com.example.ui.components.PrimaryGradientButton
+import com.example.ui.screens.AiChatScreen
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.CameraCaptureScreen
+import com.example.ui.screens.ChatInboxScreen
+import com.example.ui.screens.CreatePostScreen
+import com.example.ui.screens.EditProfileScreen
+import com.example.ui.screens.FriendProfileScreen
+import com.example.ui.screens.FriendsScreen
+import com.example.ui.screens.GamesPickerScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.IndividualChatScreen
+import com.example.ui.screens.LiveGameScreen
+import com.example.ui.screens.NotificationsScreen
+import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.ProfileSetupScreen
+import com.example.ui.screens.RequestsScreen
+import com.example.ui.screens.SearchScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.ShayariFeedScreen
+import com.example.ui.screens.SplashScreen
+import com.example.ui.screens.StoryViewerScreen
+import com.example.ui.theme.SoftLoveBackground
+import com.example.ui.theme.SoftLoveDarkText
+import com.example.ui.theme.SoftLoveDeepPink
+import com.example.ui.theme.SoftLovePrimaryPink
+import com.example.ui.theme.SoftLoveSecondaryText
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.launch
+
+sealed interface AppOverlay {
+    data object CreatePost : AppOverlay
+    data class NewPostDetails(
+        val mediaUris: List<Uri> = emptyList(),
+        val mediaType: String = "photo"
+    ) : AppOverlay
+    data class StoryViewer(val stories: List<Story>, val initialIndex: Int) : AppOverlay
+    data object Search : AppOverlay
+    data object EditProfile : AppOverlay
+    data object Settings : AppOverlay
+    data object Notifications : AppOverlay
+    data object ChatInbox : AppOverlay
+    data class IndividualChat(val chatId: String, val otherUid: String) : AppOverlay
+    data class AiChat(val botId: String) : AppOverlay
+    data class GamesPicker(val chatId: String, val friendUid: String, val friendName: String) : AppOverlay
+    data class LiveGame(val sessionId: String) : AppOverlay
+    data class FriendProfile(val userId: String) : AppOverlay
+    data object ShayariFeed : AppOverlay
+}
+
+@Composable
+fun ForYouAppRoot(
+    voiceManager: VoiceGreetingManager,
+    deepLink: LaunchDeepLink? = null,
+    onConsumeDeepLink: () -> Unit = {}
+) {
+    val auth = remember { Firebase.auth }
+    var currentUser by remember { mutableStateOf<FirebaseUser?>(auth.currentUser) }
+    var isCreatingAccount by remember { mutableStateOf(false) }
+    var showSplash by remember { mutableStateOf(true) }
+
+    DisposableEffect(auth) {
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            currentUser = firebaseAuth.currentUser
+        }
+        auth.addAuthStateListener(listener)
+        onDispose { auth.removeAuthStateListener(listener) }
+    }
+
+    if (showSplash) {
+        SplashScreen(onFinished = { showSplash = false })
+        return
+    }
+
+    val user = currentUser
+    if (user == null || isCreatingAccount) {
+        AuthScreen(
+            onAuthSuccess = {
+                currentUser = auth.currentUser
+            },
+            onAccountCreationInProgress = { inProgress ->
+                isCreatingAccount = inProgress
+            }
+        )
+    } else {
+        key(user.uid) {
+            AuthenticatedSession(
+                uid = user.uid,
+                voiceManager = voiceManager,
+                deepLink = deepLink,
+                onConsumeDeepLink = onConsumeDeepLink,
+                onSignedOut = {
+                    currentUser = auth.currentUser
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedSession(
+    uid: String,
+    voiceManager: VoiceGreetingManager,
+    deepLink: LaunchDeepLink?,
+    onConsumeDeepLink: () -> Unit,
+    onSignedOut: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    val viewModel: MainViewModel = viewModel(
+        key = uid,
+        factory = viewModelFactory {
+            initializer {
+                val app = this[APPLICATION_KEY] as Application
+                val dbId = app.getString(R.string.firestore_database_id)
+                val db = if (dbId.isBlank() || dbId == "(default)") FirebaseFirestore.getInstance() else FirebaseFirestore.getInstance(dbId)
+                val socialRepo = SocialRepository(db)
+                val chatRepo = ChatRepository(db)
+                val gameRepo = GameRepository(db)
+                val aiRepo = AiCompanionRepository(db)
+                MainViewModel(
+                    currentUserId = uid,
+                    socialRepo = socialRepo,
+                    chatRepo = chatRepo,
+                    gameRepo = gameRepo,
+                    aiRepo = aiRepo,
+                    voiceManager = voiceManager
+                )
+            }
+        }
+    )
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.setOnline(true)
+                Lifecycle.Event.ON_STOP -> viewModel.setOnline(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        viewModel.setOnline(true)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.setOnline(false)
+        }
+    }
+
+    val profileState by viewModel.profileState.collectAsStateWithLifecycle()
+    val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(toastMessage) {
+        val msg = toastMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.clearToast()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SoftLoveBackground)
+    ) {
+        when (val state = profileState) {
+            is UiState.Loading -> {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator(
+                        color = SoftLovePrimaryPink,
+                        modifier = Modifier.size(36.dp),
+                        strokeWidth = 3.dp
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = "Loading your FOR YOU space...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = SoftLoveSecondaryText
+                    )
+                }
+            }
+
+            is UiState.Error -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.widthIn(max = 420.dp)
+                    ) {
+                        EmptyStateCard(
+                            title = "Could not load your profile",
+                            subtitle = state.message
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        PrimaryGradientButton(
+                            text = "Sign Out",
+                            onClick = {
+                                signOutUser(credentialManager, scope) { onSignedOut() }
+                            },
+                            modifier = Modifier.widthIn(max = 260.dp)
+                        )
+                    }
+                }
+            }
+
+            is UiState.Success -> {
+                val profile = state.data
+                if (profile == null || !profile.profileCompleted) {
+                    ProfileSetupScreen(
+                        socialRepo = viewModel.socialRepo,
+                        onCompleted = {
+                            viewModel.showToast("Welcome to FOR YOU! Sanvi & Jordan are waiting.")
+                        }
+                    )
+                } else {
+                    ForYouMainShell(
+                        viewModel = viewModel,
+                        me = profile,
+                        deepLink = deepLink,
+                        onConsumeDeepLink = onConsumeDeepLink,
+                        snackbarHostState = snackbarHostState,
+                        onSignedOut = onSignedOut
+                    )
+                }
+            }
+        }
+
+        if (profileState !is UiState.Success || (profileState as UiState.Success<UserProfile?>).data?.profileCompleted != true) {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ForYouMainShell(
+    viewModel: MainViewModel,
+    me: UserProfile,
+    deepLink: LaunchDeepLink?,
+    onConsumeDeepLink: () -> Unit,
+    snackbarHostState: SnackbarHostState,
+    onSignedOut: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var currentTab by remember { mutableStateOf(MainTab.HOME) }
+    val backStack = remember { mutableStateListOf<AppOverlay>() }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* Gracefully continue regardless of grant */ }
+
+    LaunchedEffect(me.userId) {
+        ForYouMessagingService.syncFcmToken(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            if (!granted) notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        viewModel.ensureDailyBotShayari(me)
+        viewModel.checkAndPlayScheduledGreeting(me)
+    }
+
+    val chats by viewModel.chatsState.collectAsStateWithLifecycle()
+    val notifications by viewModel.notificationsState.collectAsStateWithLifecycle()
+    val requests by viewModel.friendRequestsState.collectAsStateWithLifecycle()
+    val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
+
+    // Mark incoming unread messages as delivered when chats sync in foreground
+    LaunchedEffect(chats, me.userId) {
+        viewModel.chatRepo.markChatMessagesDeliveredOnly(chats, me.userId)
+    }
+
+    // Handle FCM notification deep links
+    LaunchedEffect(deepLink?.nonce) {
+        val link = deepLink ?: return@LaunchedEffect
+        if (link.chatId.isNotBlank() && link.otherUid.isNotBlank()) {
+            backStack.add(AppOverlay.IndividualChat(chatId = link.chatId, otherUid = link.otherUid))
+        }
+        onConsumeDeepLink()
+    }
+
+    val unreadMessages = remember(chats, me.userId) {
+        chats.filter { it.status == "active" }.sumOf { chat ->
+            val count = chat.unreadCounts[me.userId]?.toInt() ?: 0
+            if (count > 0) count else if (me.userId in chat.unreadBy) 1 else 0
+        }
+    }
+    val unreadNotifications = remember(notifications) {
+        notifications.count { !it.read }
+    }
+    val pendingRequests = remember(requests, me.userId) {
+        requests.count { it.toUid == me.userId && it.status == "pending" }
+    }
+
+    val push: (AppOverlay) -> Unit = { overlay ->
+        backStack.add(overlay)
+    }
+    val pop: () -> Unit = {
+        if (backStack.isNotEmpty()) {
+            backStack.removeAt(backStack.lastIndex)
+        }
+    }
+
+    val openDirectChat: (String, String) -> Unit = { targetUid, _ ->
+        val friendUids = viewModel.friendUidsFrom(friendships)
+        scope.launch {
+            viewModel.chatRepo.ensureChat(
+                otherUid = targetUid,
+                isFriend = targetUid in friendUids
+            ).onSuccess { chatId ->
+                push(AppOverlay.IndividualChat(chatId = chatId, otherUid = targetUid))
+            }.onFailure { err ->
+                viewModel.showToast(err.localizedMessage ?: "Unable to open chat")
+            }
+        }
+    }
+
+    val currentOverlay = backStack.lastOrNull()
+
+    BackHandler(enabled = currentOverlay != null || currentTab != MainTab.HOME) {
+        if (currentOverlay != null) {
+            pop()
+        } else {
+            currentTab = MainTab.HOME
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (currentOverlay != null) {
+            AnimatedContent(
+                targetState = currentOverlay,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "overlay_transition"
+            ) { overlay ->
+                when (overlay) {
+                    is AppOverlay.CreatePost -> CameraCaptureScreen(
+                        onBack = pop,
+                        onMediaReady = { uris, mediaType ->
+                            pop()
+                            push(AppOverlay.NewPostDetails(mediaUris = uris, mediaType = mediaType))
+                        },
+                        onWriteTextPost = {
+                            pop()
+                            push(AppOverlay.NewPostDetails(mediaUris = emptyList(), mediaType = "text"))
+                        }
+                    )
+
+                    is AppOverlay.NewPostDetails -> CreatePostScreen(
+                        viewModel = viewModel,
+                        me = me,
+                        initialMediaUris = overlay.mediaUris,
+                        initialMediaType = overlay.mediaType,
+                        onBack = pop,
+                        onPublished = {
+                            backStack.clear()
+                            currentTab = MainTab.HOME
+                        }
+                    )
+
+                    is AppOverlay.StoryViewer -> StoryViewerScreen(
+                        stories = overlay.stories,
+                        initialIndex = overlay.initialIndex,
+                        me = me,
+                        viewModel = viewModel,
+                        onClose = pop
+                    )
+
+                    is AppOverlay.Search -> SearchScreen(
+                        viewModel = viewModel,
+                        me = me,
+                        onBack = pop,
+                        onOpenProfile = { targetUid ->
+                            if (targetUid == me.userId) {
+                                backStack.clear()
+                                currentTab = MainTab.PROFILE
+                            } else {
+                                push(AppOverlay.FriendProfile(targetUid))
+                            }
+                        }
+                    )
+
+                    is AppOverlay.EditProfile -> EditProfileScreen(
+                        viewModel = viewModel,
+                        me = me,
+                        onBack = pop
+                    )
+
+                    is AppOverlay.Settings -> SettingsScreen(
+                        viewModel = viewModel,
+                        me = me,
+                        onBack = pop,
+                        onLoggedOut = onSignedOut
+                    )
+
+                    is AppOverlay.Notifications -> NotificationsScreen(
+                        viewModel = viewModel,
+                        onBack = pop
+                    )
+
+                    is AppOverlay.ChatInbox -> ChatInboxScreen(
+                        viewModel = viewModel,
+                        me = me,
+                        onBack = pop,
+                        onOpenAiChat = { botId -> push(AppOverlay.AiChat(botId)) },
+                        onOpenDirectChat = { chatId, otherUid ->
+                            push(AppOverlay.IndividualChat(chatId = chatId, otherUid = otherUid))
+                        },
+                        onOpenSettings = { push(AppOverlay.Settings) }
+                    )
+
+                    is AppOverlay.IndividualChat -> IndividualChatScreen(
+                        chatId = overlay.chatId,
+                        otherUid = overlay.otherUid,
+                        me = me,
+                        viewModel = viewModel,
+                        onBack = pop,
+                        onOpenProfile = { targetUid ->
+                            push(AppOverlay.FriendProfile(targetUid))
+                        },
+                        onOpenGamesPicker = { chatId, friendUid, friendName ->
+                            push(AppOverlay.GamesPicker(chatId, friendUid, friendName))
+                        },
+                        onOpenGameSession = { sessionId ->
+                            push(AppOverlay.LiveGame(sessionId))
+                        }
+                    )
+
+                    is AppOverlay.AiChat -> AiChatScreen(
+                        botId = overlay.botId,
+                        me = me,
+                        viewModel = viewModel,
+                        onBack = pop
+                    )
+
+                    is AppOverlay.GamesPicker -> GamesPickerScreen(
+                        chatId = overlay.chatId,
+                        friendUid = overlay.friendUid,
+                        friendName = overlay.friendName,
+                        me = me,
+                        viewModel = viewModel,
+                        onBack = pop,
+                        onGameCreated = { sessionId ->
+                            pop()
+                            push(AppOverlay.LiveGame(sessionId))
+                        }
+                    )
+
+                    is AppOverlay.LiveGame -> LiveGameScreen(
+                        sessionId = overlay.sessionId,
+                        me = me,
+                        viewModel = viewModel,
+                        onExit = pop
+                    )
+
+                    is AppOverlay.FriendProfile -> FriendProfileScreen(
+                        userId = overlay.userId,
+                        me = me,
+                        viewModel = viewModel,
+                        onBack = pop,
+                        onMessage = openDirectChat,
+                        onPlayGame = { targetUid, targetName ->
+                            val friendUids = viewModel.friendUidsFrom(friendships)
+                            scope.launch {
+                                viewModel.chatRepo.ensureChat(
+                                    otherUid = targetUid,
+                                    isFriend = targetUid in friendUids
+                                ).onSuccess { chatId ->
+                                    push(AppOverlay.GamesPicker(chatId, targetUid, targetName))
+                                }.onFailure { err ->
+                                    viewModel.showToast(err.localizedMessage ?: "Unable to start game")
+                                }
+                            }
+                        }
+                    )
+
+                    is AppOverlay.ShayariFeed -> ShayariFeedScreen(
+                        viewModel = viewModel,
+                        me = me,
+                        onBack = pop,
+                        onOpenProfile = { targetUid ->
+                            push(AppOverlay.FriendProfile(targetUid))
+                        }
+                    )
+                }
+            }
+        } else {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val useNavRail = maxWidth >= 600.dp
+
+                Row(modifier = Modifier.fillMaxSize()) {
+                    if (useNavRail) {
+                        MainNavRail(
+                            currentTab = currentTab,
+                            pendingRequestsCount = pendingRequests,
+                            onSelectTab = { currentTab = it }
+                        )
+                    }
+
+                    Scaffold(
+                        modifier = Modifier.weight(1f),
+                        containerColor = SoftLoveBackground,
+                        topBar = {
+                            MainHeader(
+                                unreadMessages = unreadMessages,
+                                unreadNotifications = unreadNotifications,
+                                onChatClick = { push(AppOverlay.ChatInbox) },
+                                onNotificationsClick = { push(AppOverlay.Notifications) },
+                                onCreatePostClick = { push(AppOverlay.CreatePost) }
+                            )
+                        },
+                        bottomBar = {
+                            if (!useNavRail) {
+                                MainBottomBar(
+                                    currentTab = currentTab,
+                                    pendingRequestsCount = pendingRequests,
+                                    onSelectTab = { currentTab = it }
+                                )
+                            }
+                        },
+                        snackbarHost = {
+                            SnackbarHost(hostState = snackbarHostState) { data ->
+                                Snackbar(
+                                    snackbarData = data,
+                                    containerColor = SoftLoveDarkText,
+                                    contentColor = Color.White,
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                            }
+                        }
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding),
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .widthIn(max = if (useNavRail) 720.dp else 600.dp)
+                            ) {
+                                AnimatedContent(
+                                    targetState = currentTab,
+                                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                                    label = "tab_transition"
+                                ) { tab ->
+                                    when (tab) {
+                                        MainTab.HOME -> HomeScreen(
+                                            viewModel = viewModel,
+                                            me = me,
+                                            onCreatePost = { push(AppOverlay.CreatePost) },
+                                            onOpenStory = { stories, index ->
+                                                push(AppOverlay.StoryViewer(stories, index))
+                                            },
+                                            onOpenProfile = { targetUid ->
+                                                if (targetUid == me.userId) {
+                                                    currentTab = MainTab.PROFILE
+                                                } else {
+                                                    push(AppOverlay.FriendProfile(targetUid))
+                                                }
+                                            }
+                                        )
+
+                                        MainTab.FRIENDS -> FriendsScreen(
+                                            viewModel = viewModel,
+                                            me = me,
+                                            onOpenSearch = { push(AppOverlay.Search) },
+                                            onOpenAiChat = { botId -> push(AppOverlay.AiChat(botId)) },
+                                            onOpenFriendChat = { entry ->
+                                                openDirectChat(entry.userId, entry.fullName)
+                                            },
+                                            onOpenProfile = { targetUid ->
+                                                push(AppOverlay.FriendProfile(targetUid))
+                                            },
+                                            onOpenShayariFeed = {
+                                                push(AppOverlay.ShayariFeed)
+                                            }
+                                        )
+
+                                        MainTab.REQUESTS -> RequestsScreen(
+                                            viewModel = viewModel,
+                                            me = me
+                                        )
+
+                                        MainTab.PROFILE -> ProfileScreen(
+                                            viewModel = viewModel,
+                                            me = me,
+                                            onEditProfile = { push(AppOverlay.EditProfile) },
+                                            onOpenSettings = { push(AppOverlay.Settings) },
+                                            onCreatePost = { push(AppOverlay.CreatePost) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (currentOverlay != null) {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 20.dp)
+            ) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = SoftLoveDarkText,
+                    contentColor = Color.White,
+                    shape = RoundedCornerShape(14.dp)
+                )
+            }
+        }
+    }
+}

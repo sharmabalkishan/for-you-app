@@ -1,0 +1,385 @@
+package com.example.ui.screens
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cake
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.Post
+import com.example.data.model.UiState
+import com.example.data.model.UserProfile
+import com.example.ui.MainViewModel
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.MediaImage
+import com.example.ui.components.UserAvatar
+import com.example.ui.theme.SoftLoveBackground
+import com.example.ui.theme.SoftLoveBorder
+import com.example.ui.theme.SoftLoveDarkText
+import com.example.ui.theme.SoftLoveDeepPink
+import com.example.ui.theme.SoftLoveLightPink
+import com.example.ui.theme.SoftLoveSecondaryText
+
+@Composable
+fun ProfileScreen(
+    viewModel: MainViewModel,
+    me: UserProfile,
+    onEditProfile: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onCreatePost: () -> Unit
+) {
+    val context = LocalContext.current
+    val myPosts by viewModel.myPostsState.collectAsStateWithLifecycle()
+    val feedState by viewModel.feedPostsState.collectAsStateWithLifecycle()
+    val savedIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
+    val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
+    val friendsCount = remember(friendships) { viewModel.friendUidsFrom(friendships).size }
+
+    var showSavedTab by remember { mutableStateOf(false) }
+    var selectedPost by remember { mutableStateOf<Post?>(null) }
+    val savedPosts = remember(feedState, savedIds) {
+        val all = (feedState as? UiState.Success)?.data.orEmpty()
+        all.filter { it.id in savedIds }
+    }
+    val displayedPosts = if (showSavedTab) savedPosts else myPosts
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SoftLoveBackground),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 600.dp),
+            contentPadding = PaddingValues(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            item(span = { GridItemSpan(3) }) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = Color.White,
+                    border = BorderStroke(1.dp, SoftLoveBorder),
+                    modifier = Modifier.padding(bottom = 8.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            IconButton(
+                                onClick = onOpenSettings,
+                                modifier = Modifier.testTag("profile_settings_button")
+                            ) {
+                                Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = SoftLoveDarkText)
+                            }
+                        }
+
+                        UserAvatar(
+                            name = me.fullName,
+                            photoUrl = me.photoUrl,
+                            size = 92.dp,
+                            showStoryRing = true
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = me.fullName,
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = SoftLoveDarkText
+                        )
+                        Text(
+                            text = "@${me.username}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SoftLoveSecondaryText
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = SoftLoveLightPink,
+                            modifier = Modifier.clickable {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("Friend Code", me.friendCode))
+                                viewModel.showToast("Friend Code copied!")
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(me.friendCode, style = MaterialTheme.typography.labelMedium, color = SoftLoveDeepPink)
+                                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy", tint = SoftLoveDeepPink, modifier = Modifier.size(13.dp))
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly
+                        ) {
+                            ProfileStat("Posts", myPosts.size.toString())
+                            ProfileStat("Friends", friendsCount.toString())
+                            ProfileStat("AI Friends", "2")
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = onEditProfile,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = SoftLoveDeepPink),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("edit_profile_button")
+                            ) {
+                                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Edit Profile")
+                            }
+                            OutlinedButton(
+                                onClick = onOpenSettings,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, SoftLoveBorder),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Filled.Settings, contentDescription = null, tint = SoftLoveDarkText, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Settings", color = SoftLoveDarkText)
+                            }
+                        }
+
+                        if (me.bio.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(me.bio, style = MaterialTheme.typography.bodyMedium, color = SoftLoveDarkText)
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${me.gender} • ${me.maritalStatus}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SoftLoveSecondaryText
+                            )
+                        }
+                        if (me.location.isNotBlank() || me.dateOfBirth.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (me.location.isNotBlank()) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Filled.LocationOn, contentDescription = null, tint = SoftLoveDeepPink, modifier = Modifier.size(13.dp))
+                                        Text(me.location, style = MaterialTheme.typography.bodySmall, color = SoftLoveSecondaryText)
+                                    }
+                                }
+                                if (me.dateOfBirth.isNotBlank()) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Filled.Cake, contentDescription = null, tint = SoftLoveDeepPink, modifier = Modifier.size(13.dp))
+                                        Text(me.dateOfBirth, style = MaterialTheme.typography.bodySmall, color = SoftLoveSecondaryText)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(span = { GridItemSpan(3) }) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = !showSavedTab,
+                        onClick = { showSavedTab = false },
+                        label = { Text("My Posts (${myPosts.size})") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = SoftLoveLightPink,
+                            selectedLabelColor = SoftLoveDeepPink
+                        )
+                    )
+                    FilterChip(
+                        selected = showSavedTab,
+                        onClick = { showSavedTab = true },
+                        label = { Text("Saved (${savedPosts.size})") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = SoftLoveLightPink,
+                            selectedLabelColor = SoftLoveDeepPink
+                        )
+                    )
+                }
+            }
+
+            if (displayedPosts.isEmpty()) {
+                item(span = { GridItemSpan(3) }) {
+                    EmptyStateCard(
+                        title = if (showSavedTab) "No saved items yet" else "No posts yet",
+                        subtitle = if (showSavedTab) "Bookmark posts or Shayari to find them here anytime." else "Capture your favorite moments to fill your grid.",
+                        actionLabel = if (showSavedTab) null else "Share a Post",
+                        onAction = if (showSavedTab) null else onCreatePost
+                    )
+                }
+            } else {
+                items(displayedPosts, key = { it.id }) { post ->
+                    Box(
+                        modifier = Modifier
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White)
+                            .clickable {
+                                selectedPost = post
+                            }
+                    ) {
+                        if (post.mediaUrls.isNotEmpty()) {
+                            MediaImage(
+                                mediaUrl = post.mediaUrls.first(),
+                                contentDescription = post.caption,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Brush.linearGradient(listOf(SoftLoveLightPink, Color(0xFFFFE5EE))))
+                                    .padding(8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = post.caption,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SoftLoveDarkText,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(4.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.Black.copy(alpha = 0.4f))
+                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(Icons.Filled.Favorite, contentDescription = null, tint = Color.White, modifier = Modifier.size(10.dp))
+                            Text(post.likesCount.toString(), color = Color.White, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    selectedPost?.let { post ->
+        AlertDialog(
+            onDismissRequest = { selectedPost = null },
+            containerColor = Color.White,
+            title = { Text(me.fullName, color = SoftLoveDarkText) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (post.mediaUrls.isNotEmpty()) {
+                        MediaImage(
+                            mediaUrl = post.mediaUrls.first(),
+                            contentDescription = post.caption,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                        )
+                    }
+                    Text(post.caption, color = SoftLoveDarkText)
+                    Text(
+                        "${post.likesCount} likes • ${post.commentsCount} comments",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SoftLoveSecondaryText
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedPost = null }) { Text("Close", color = SoftLoveDeepPink) }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ProfileStat(label: String, value: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = SoftLoveDarkText)
+        Text(label, style = MaterialTheme.typography.bodySmall, color = SoftLoveSecondaryText)
+    }
+}

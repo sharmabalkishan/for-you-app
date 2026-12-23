@@ -1,0 +1,189 @@
+package com.example.ui
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.core.VoiceGreetingManager
+import com.example.data.model.AppNotification
+import com.example.data.model.BlockedUser
+import com.example.data.model.ChatThread
+import com.example.data.model.DirectoryEntry
+import com.example.data.model.FavoriteMeme
+import com.example.data.model.FriendRequest
+import com.example.data.model.Friendship
+import com.example.data.model.Post
+import com.example.data.model.Story
+import com.example.data.model.UiState
+import com.example.data.model.UserProfile
+import com.example.data.repository.AiCompanionRepository
+import com.example.data.repository.ChatRepository
+import com.example.data.repository.GameRepository
+import com.example.data.repository.SocialRepository
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class MainViewModel(
+    val currentUserId: String,
+    val socialRepo: SocialRepository,
+    val chatRepo: ChatRepository,
+    val gameRepo: GameRepository,
+    val aiRepo: AiCompanionRepository,
+    val voiceManager: VoiceGreetingManager
+) : ViewModel() {
+
+    private fun <T> Flow<T>.toSafeUiState(tag: String): StateFlow<UiState<T>> =
+        this.map<T, UiState<T>> { UiState.Success(it) }
+            .catch { error ->
+                val fsErr = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (fsErr == null && error is CancellationException) throw error
+                val root = fsErr ?: error
+                Log.w("MainVM", "Error in $tag", root)
+                emit(UiState.Error(root.localizedMessage ?: "Failed to load $tag"))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = UiState.Loading
+            )
+
+    private fun <T> Flow<T>.toSafeStateFlow(tag: String, initialValue: T): StateFlow<T> =
+        this.catch { error ->
+            val fsErr = generateSequence<Throwable>(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (fsErr == null && error is CancellationException) throw error
+            Log.w("MainVM", "$tag error", fsErr ?: error)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), initialValue)
+
+    val profileState: StateFlow<UiState<UserProfile?>> =
+        socialRepo.observeProfile(currentUserId).toSafeUiState("profile")
+
+    val directoryState: StateFlow<List<DirectoryEntry>> =
+        socialRepo.observeDirectory().toSafeStateFlow("Directory", emptyList())
+
+    val friendRequestsState: StateFlow<List<FriendRequest>> =
+        socialRepo.observeFriendRequests(currentUserId).toSafeStateFlow("Requests", emptyList())
+
+    val friendshipsState: StateFlow<List<Friendship>> =
+        socialRepo.observeFriendships(currentUserId).toSafeStateFlow("Friendships", emptyList())
+
+    val feedPostsState: StateFlow<UiState<List<Post>>> =
+        combine(
+            socialRepo.observePublicAndFriendsPosts(),
+            socialRepo.observeMyPosts(currentUserId)
+        ) { shared, mine ->
+            (shared + mine)
+                .distinctBy { it.id }
+                .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+        }.toSafeUiState("posts")
+
+    val myPostsState: StateFlow<List<Post>> =
+        socialRepo.observeMyPosts(currentUserId).toSafeStateFlow("MyPosts", emptyList())
+
+    val storiesState: StateFlow<List<Story>> =
+        socialRepo.observeActiveStories().toSafeStateFlow("Stories", emptyList())
+
+    val savedPostIdsState: StateFlow<Set<String>> =
+        socialRepo.observeSavedPostIds(currentUserId).toSafeStateFlow("SavedPosts", emptySet())
+
+    val hiddenPostIdsState: StateFlow<Set<String>> =
+        socialRepo.observeHiddenPostIds(currentUserId).toSafeStateFlow("HiddenPosts", emptySet())
+
+    val notificationsState: StateFlow<List<AppNotification>> =
+        socialRepo.observeNotifications(currentUserId).toSafeStateFlow("Notifications", emptyList())
+
+    val chatsState: StateFlow<List<ChatThread>> =
+        chatRepo.observeChats(currentUserId).toSafeStateFlow("Chats", emptyList())
+
+    val blockedUsersState: StateFlow<List<BlockedUser>> =
+        socialRepo.observeBlockedUsers(currentUserId).toSafeStateFlow("BlockedUsers", emptyList())
+
+    val favoriteMemesState: StateFlow<List<FavoriteMeme>> =
+        socialRepo.observeFavoriteMemes(currentUserId).toSafeStateFlow("FavoriteMemes", emptyList())
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    fun showToast(msg: String) {
+        _toastMessage.value = msg
+    }
+
+    fun clearToast() {
+        _toastMessage.value = null
+    }
+
+    fun setOnline(online: Boolean) {
+        val me = (profileState.value as? UiState.Success)?.data
+        viewModelScope.launch {
+            socialRepo.setOnlinePresence(
+                online = online,
+                showOnline = me?.showOnline ?: true,
+                showLastSeen = me?.showLastSeen ?: true
+            )
+        }
+    }
+
+    fun setTyping(chatId: String?) {
+        viewModelScope.launch { socialRepo.setTypingState(chatId) }
+    }
+
+    fun playAppOpenGreeting(profile: UserProfile) {
+        voiceManager.playAppOpenGreetingIfNeeded(
+            name = profile.fullName,
+            gender = profile.gender,
+            enabled = profile.voiceOpenEnabled && !profile.voiceMuted
+        )
+    }
+
+    fun playPostTapGreeting(profile: UserProfile) {
+        voiceManager.playPostTapGreeting(
+            viewerName = profile.fullName,
+            viewerGender = profile.gender,
+            enabled = profile.voicePostTapEnabled && !profile.voiceMuted
+        )
+    }
+
+    fun ensureDailyBotShayari(profile: UserProfile) {
+        viewModelScope.launch {
+            aiRepo.ensureDailyBotShayariPosts(profile)
+        }
+    }
+
+    fun checkAndPlayScheduledGreeting(profile: UserProfile) {
+        viewModelScope.launch {
+            val played = voiceManager.playScheduledGreetingIfUnplayed(
+                db = socialRepo.firestoreDb,
+                uid = profile.userId,
+                gender = profile.gender,
+                scheduleEnabled = profile.voiceScheduleEnabled,
+                muted = profile.voiceMuted
+            )
+            if (!played.isNullOrBlank()) {
+                showToast(played)
+            }
+        }
+    }
+
+    fun friendUidsFrom(friendships: List<Friendship>): Set<String> =
+        friendships.flatMap { it.participantUids }.filterNot { it == currentUserId }.toSet()
+
+    fun directoryById(directory: List<DirectoryEntry>, uid: String): DirectoryEntry? =
+        directory.firstOrNull { it.userId == uid }
+
+    override fun onCleared() {
+        super.onCleared()
+        voiceManager.resetSessionFlag()
+    }
+}

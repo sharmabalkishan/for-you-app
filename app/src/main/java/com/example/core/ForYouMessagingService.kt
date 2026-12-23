@@ -1,0 +1,134 @@
+package com.example.core
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import com.example.MainActivity
+import com.example.R
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.messaging.FirebaseMessaging
+import com.google.firebase.messaging.FirebaseMessagingService
+import com.google.firebase.messaging.RemoteMessage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+
+/**
+ * Handles incoming Firebase Cloud Messaging (FCM) notifications for chat messages and social updates.
+ * Note: Triggering cross-device pushes requires a trusted server-side sender (e.g., Cloud Functions for Firebase)
+ * using the Firebase Admin SDK — never embed Admin credentials in this Android client.
+ */
+class ForYouMessagingService : FirebaseMessagingService() {
+
+    override fun onNewToken(token: String) {
+        super.onNewToken(token)
+        Log.d(TAG, "FCM token refreshed")
+        val ctx = applicationContext
+        CoroutineScope(Dispatchers.IO).launch {
+            persistTokenToUser(ctx, token)
+        }
+    }
+
+    override fun onMessageReceived(remoteMessage: RemoteMessage) {
+        super.onMessageReceived(remoteMessage)
+        ensureChannels(this)
+        val data = remoteMessage.data
+        if (data.isEmpty() && remoteMessage.notification == null) return
+
+        val chatId = data["chatId"].orEmpty()
+        val otherUid = data["senderId"].orEmpty()
+        val title = remoteMessage.notification?.title ?: data["title"] ?: "For You"
+        val body = remoteMessage.notification?.body ?: data["body"] ?: "New message"
+        val messageId = data["messageId"] ?: body
+        showChatMessageNotification(chatId, otherUid, messageId, title, body)
+    }
+
+    private fun showChatMessageNotification(
+        chatId: String,
+        otherUid: String,
+        messageId: String,
+        title: String,
+        body: String
+    ) {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (chatId.isNotBlank()) putExtra(EXTRA_OPEN_CHAT_ID, chatId)
+            if (otherUid.isNotBlank()) putExtra(EXTRA_OPEN_OTHER_UID, otherUid)
+        }
+        val notifId = ("msg_$messageId").hashCode()
+        val pi = PendingIntent.getActivity(
+            this,
+            notifId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(this, CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(notifId, notification)
+    }
+
+    companion object {
+        private const val TAG = "ForYouFCM"
+        const val CHANNEL_MESSAGES = "foryou_messages"
+        const val EXTRA_OPEN_CHAT_ID = "open_chat_id"
+        const val EXTRA_OPEN_OTHER_UID = "open_other_uid"
+
+        fun ensureChannels(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val msgChannel = NotificationChannel(
+                    CHANNEL_MESSAGES,
+                    "Chat Messages",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Alerts for new messages from friends"
+                }
+                nm.createNotificationChannel(msgChannel)
+            }
+        }
+
+        suspend fun syncFcmToken(context: Context) {
+            try {
+                val token = FirebaseMessaging.getInstance().token.await()
+                persistTokenToUser(context, token)
+            } catch (e: Exception) {
+                Log.d(TAG, "FCM token sync deferred: ${e.message}")
+            }
+        }
+
+        private suspend fun persistTokenToUser(context: Context, token: String) {
+            val uid = Firebase.auth.currentUser?.uid ?: return
+            if (token.isBlank()) return
+            try {
+                val dbId = context.getString(R.string.firestore_database_id)
+                val db = if (dbId.isBlank() || dbId == "(default)") FirebaseFirestore.getInstance() else FirebaseFirestore.getInstance(dbId)
+                db.collection("users").document(uid)
+                    .update(
+                        mapOf(
+                            "fcmToken" to token,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+            } catch (e: Exception) {
+                Log.d(TAG, "Unable to persist FCM token yet: ${e.message}")
+            }
+        }
+    }
+}
