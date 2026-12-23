@@ -33,11 +33,16 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle
+      # This repository has Gradle build files but does not contain gradlew
+      # or gradle-wrapper.jar. Provision the pinned version from
+      # gradle/wrapper/gradle-wrapper.properties instead of calling ./gradlew.
+      - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
 
       - name: Build debug APK
-        run: ./gradlew --no-daemon :app:assembleDebug
+        run: gradle --no-daemon :app:assembleDebug
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
