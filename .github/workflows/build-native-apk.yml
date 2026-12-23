@@ -52,3 +52,5 @@ jobs:
           make_latest: true
           files: app/build/outputs/apk/debug/app-debug.apk
           fail_on_unmatched_files: true
+
+# Trigger the initial public APK build after enabling this release workflow.
