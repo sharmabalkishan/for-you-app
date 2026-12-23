@@ -507,8 +507,12 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(chatId) && request.auth.uid in existing().participantUids;
 
       match /messages/{messageId} {
-        allow get: if isSignedIn() && isValidId(messageId) && request.auth.uid in existing().participantUids;
-        allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+        // Chat membership on the parent document is authoritative. This keeps
+        // legacy message documents readable even if they predate participantUids.
+        allow get: if isSignedIn() && isValidId(messageId) &&
+          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantUids;
+        allow list: if isSignedIn() &&
+          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantUids;
         allow create: if isSignedIn() && isValidId(messageId) &&
           incoming().senderId == request.auth.uid &&
           request.auth.uid in incoming().participantUids &&
