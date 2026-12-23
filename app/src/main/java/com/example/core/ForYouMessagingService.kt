@@ -88,7 +88,7 @@ class ForYouMessagingService : FirebaseMessagingService() {
 
     companion object {
         private const val TAG = "ForYouFCM"
-        const val CHANNEL_MESSAGES = "foryou_messages"
+        const val CHANNEL_MESSAGES = "foryou_messages_v2"
         const val EXTRA_OPEN_CHAT_ID = "open_chat_id"
         const val EXTRA_OPEN_OTHER_UID = "open_other_uid"
 
