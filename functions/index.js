@@ -20,7 +20,6 @@ const db = getFirestore();
 exports.notifyChatMessageCreated = onDocumentCreated(
   {
     document: "chats/{chatId}/messages/{messageId}",
-    region: "asia-south1",
     retry: true,
   },
   async (event) => {
