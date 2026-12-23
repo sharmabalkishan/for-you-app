@@ -1,4 +1,4 @@
-name: Build native For You APK
+name: Build and publish For You APK
 on:
   workflow_dispatch:
   push:
@@ -10,7 +10,7 @@ on:
       - 'gradle.properties'
       - '.github/workflows/build-native-apk.yml'
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -32,9 +32,23 @@ jobs:
           keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug --stacktrace
-      - uses: actions/upload-artifact@v4
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
         with:
           name: for-you-native-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
+      - name: Publish public GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: For You - Latest Android APK
+          body: |
+            Public Android beta build of For You.
+
+            Download For-You.apk below and install it on an Android device.
+            This is a debug-signed beta APK, not a Play Store release.
+          make_latest: true
+          files: app/build/outputs/apk/debug/app-debug.apk
+          fail_on_unmatched_files: true
