@@ -151,8 +151,8 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
         }
 
         val prompt = systemPromptFor(botId, userName)
-        val primary = createModel("gemini-2.5-flash", ThinkingLevel.LOW, prompt)
-        val fallback = createModel("gemini-2.5-flash-lite", ThinkingLevel.MINIMAL, prompt)
+        val primary = createModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, prompt)
+        val fallback = createModel("gemini-3.8-flash", ThinkingLevel.LOW, prompt)
 
         val chatHistory = history.takeLast(14).map { msg ->
             content(if (msg.role == "model") "model" else "user") { text(msg.text) }
@@ -208,8 +208,8 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
             Write ONE completely original, heartfelt 2 to 4 line Shayari in natural Hindi (Devanagari script) with gentle romantic/poetic warmth.
             Return ONLY the Shayari lines — no title, no quotes, no explanation.
         """.trimIndent()
-        val primary = createModel("gemini-2.5-flash", ThinkingLevel.LOW, sys)
-        val fallback = createModel("gemini-2.5-flash-lite", ThinkingLevel.MINIMAL, sys)
+        val primary = createModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, sys)
+        val fallback = createModel("gemini-3.8-flash", ThinkingLevel.LOW, sys)
         return try {
             val text = runWithFallback(primary, fallback) { model ->
                 model.generateContent("Write a fresh original Shayari in category: $category. Today IST date: ${todayIstDateKey()}.").text.orEmpty().trim()
@@ -340,8 +340,8 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
                 Use natural Hindi (Devanagari) mixed naturally with simple English where fitting. Do not repeat clichés.
                 Return ONLY the comment text.
             """.trimIndent()
-            val primary = createModel("gemini-2.5-flash", ThinkingLevel.LOW, sys)
-            val fallback = createModel("gemini-2.5-flash-lite", ThinkingLevel.MINIMAL, sys)
+            val primary = createModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, sys)
+            val fallback = createModel("gemini-3.8-flash", ThinkingLevel.LOW, sys)
             val promptText = "Post author: ${post.authorName}\nCategory: ${post.category.ifBlank { "General" }}\nPost text: ${post.caption.ifBlank { "Photo post" }}"
             val commentText = runWithFallback(primary, fallback) { model ->
                 model.generateContent(promptText).text.orEmpty().trim()
@@ -391,8 +391,8 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
                 A user replied to your public comment on a post. Respond warmly, naturally, and contextually in 1 short sentence (max 160 chars) using Hindi (Devanagari) and/or English.
                 Return ONLY the reply text.
             """.trimIndent()
-            val primary = createModel("gemini-2.5-flash", ThinkingLevel.LOW, sys)
-            val fallback = createModel("gemini-2.5-flash-lite", ThinkingLevel.MINIMAL, sys)
+            val primary = createModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, sys)
+            val fallback = createModel("gemini-3.8-flash", ThinkingLevel.LOW, sys)
             val promptText = "Post: ${post.caption.take(300)}\nYour comment: ${botComment.text}\n${me.fullName}'s reply: $userReplyText"
             val replyText = runWithFallback(primary, fallback) { model ->
                 model.generateContent(promptText).text.orEmpty().trim()
