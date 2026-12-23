@@ -10,6 +10,10 @@ import androidx.activity.compose.setContent
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.lifecycleScope
+import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
@@ -34,11 +38,21 @@ class MainActivity : ComponentActivity() {
     private lateinit var voiceManager: VoiceGreetingManager
     private val deepLinkState = mutableStateOf<LaunchDeepLink?>(null)
     private val debugTokenState = mutableStateOf<String?>(null)
+    private val authStateListener = FirebaseAuth.AuthStateListener { auth ->
+        if (auth.currentUser != null) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                ForYouMessagingService.syncFcmToken(applicationContext)
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Initialize App Check strictly before any Firebase API calls or UI rendering.
         configureAppCheck(this)
+        // Register the current installation's FCM token whenever a user is signed in.
+        // This also covers existing installs where onNewToken() does not fire again.
+        FirebaseAuth.getInstance().addAuthStateListener(authStateListener)
         if (BuildConfig.DEBUG) {
             // Trigger debug attestation so Firebase's generated debug secret is persisted.
             FirebaseAppCheck.getInstance().getToken(true).addOnCompleteListener {
@@ -106,6 +120,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        FirebaseAuth.getInstance().removeAuthStateListener(authStateListener)
         super.onDestroy()
         if (::voiceManager.isInitialized) {
             voiceManager.shutdown()
