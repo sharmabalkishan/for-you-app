@@ -1,0 +1,169 @@
+const { onDocumentCreated } = require("firebase-functions/v2/firestore");
+const { initializeApp } = require("firebase-admin/app");
+const { getFirestore } = require("firebase-admin/firestore");
+const { getMessaging } = require("firebase-admin/messaging");
+const logger = require("firebase-functions/logger");
+
+initializeApp();
+
+const db = getFirestore();
+
+/**
+ * Sends a push for every newly-created chat message in the shared canonical
+ * chats/{chatId}/messages/{messageId} path. It deliberately supports both
+ * current and older app payloads: receiverId is preferred, with participant
+ * IDs from the message or parent chat as a fallback.
+ *
+ * No client/Admin credentials are stored in this repository. The Admin SDK
+ * runs only in the trusted Firebase Functions environment.
+ */
+exports.notifyChatMessageCreated = onDocumentCreated(
+  {
+    document: "chats/{chatId}/messages/{messageId}",
+    region: "asia-south1",
+    retry: true,
+  },
+  async (event) => {
+    const message = event.data?.data();
+    if (!message) return;
+
+    const chatId = event.params.chatId;
+    const senderId = typeof message.senderId === "string" ? message.senderId : "";
+    if (!senderId) {
+      logger.warn("Skipping chat push: message has no senderId", {
+        chatId,
+        messageId: event.params.messageId,
+      });
+      return;
+    }
+
+    const chatSnap = await db.collection("chats").doc(chatId).get();
+    const chat = chatSnap.exists ? chatSnap.data() : {};
+    const participantIds = [
+      ...(Array.isArray(message.participantUids) ? message.participantUids : []),
+      ...(Array.isArray(chat?.participantUids) ? chat.participantUids : []),
+    ].filter((uid) => typeof uid === "string" && uid.length > 0);
+
+    const explicitReceiver =
+      typeof message.receiverId === "string" ? message.receiverId : "";
+    const receiverIds = explicitReceiver && explicitReceiver !== senderId
+      ? [explicitReceiver]
+      : [...new Set(participantIds.filter((uid) => uid !== senderId))];
+
+    if (receiverIds.length === 0) {
+      logger.warn("Skipping chat push: no recipient could be resolved", {
+        chatId,
+        messageId: event.params.messageId,
+      });
+      return;
+    }
+
+    const senderSnap = await db.collection("users").doc(senderId).get();
+    const sender = senderSnap.exists ? senderSnap.data() : {};
+    const senderName =
+      sender?.fullName || sender?.username || sender?.displayName || "New message";
+
+    const preview = getMessagePreview(message);
+    const tokens = new Set();
+
+    for (const receiverId of receiverIds) {
+      const userSnap = await db.collection("users").doc(receiverId).get();
+      if (!userSnap.exists) continue;
+      const user = userSnap.data() || {};
+
+      // Current clients save fcmToken. fcmTokens is accepted for future
+      // multi-device support without requiring old clients to be upgraded.
+      if (typeof user.fcmToken === "string" && user.fcmToken.trim()) {
+        tokens.add(user.fcmToken.trim());
+      }
+      if (Array.isArray(user.fcmTokens)) {
+        for (const token of user.fcmTokens) {
+          if (typeof token === "string" && token.trim()) tokens.add(token.trim());
+        }
+      }
+    }
+
+    if (tokens.size === 0) {
+      logger.info("No registered FCM token for chat recipient", { chatId });
+      return;
+    }
+
+    const tokenList = [...tokens];
+    const result = await getMessaging().sendEachForMulticast({
+      tokens: tokenList,
+      notification: {
+        title: senderName,
+        body: preview,
+      },
+      data: {
+        type: "chat_message",
+        chatId,
+        senderId,
+        messageId: event.params.messageId,
+        title: String(senderName).slice(0, 100),
+        body: String(preview).slice(0, 300),
+      },
+      android: {
+        priority: "high",
+        notification: {
+          channelId: "foryou_messages",
+          sound: "default",
+          clickAction: "FLUTTER_NOTIFICATION_CLICK",
+        },
+      },
+    });
+
+    const invalidTokens = [];
+    result.responses.forEach((response, index) => {
+      if (!response.success) {
+        const code = response.error?.code || "";
+        if (
+          code === "messaging/registration-token-not-registered" ||
+          code === "messaging/invalid-registration-token"
+        ) {
+          invalidTokens.push(tokenList[index]);
+        } else {
+          logger.warn("FCM delivery failed", { code, chatId });
+        }
+      }
+    });
+
+    // Remove only invalid tokens; never delete user accounts, profiles, chats,
+    // messages, or other user-owned data.
+    if (invalidTokens.length > 0) {
+      for (const receiverId of receiverIds) {
+        const userRef = db.collection("users").doc(receiverId);
+        const snap = await userRef.get();
+        if (!snap.exists) continue;
+        const user = snap.data() || {};
+        const patch = {};
+        if (invalidTokens.includes(user.fcmToken)) patch.fcmToken = null;
+        if (Array.isArray(user.fcmTokens)) {
+          patch.fcmTokens = user.fcmTokens.filter((token) => !invalidTokens.includes(token));
+        }
+        if (Object.keys(patch).length > 0) await userRef.update(patch);
+      }
+    }
+
+    logger.info("Chat push processed", {
+      chatId,
+      recipientCount: receiverIds.length,
+      tokenCount: tokenList.length,
+      successCount: result.successCount,
+      failureCount: result.failureCount,
+    });
+  }
+);
+
+function getMessagePreview(message) {
+  const type = typeof message.type === "string" ? message.type : "text";
+  if (type === "photo") return "Sent a photo";
+  if (type === "video") return "Shared a video";
+  if (type === "gif") return "Sent a GIF";
+  if (type === "location") return "Shared a location";
+  if (type === "meme") return "Sent a meme";
+  if (type === "voice" || type === "audio") return "Sent a voice message";
+  if (type === "game_invite") return "Sent a game invite";
+  const text = typeof message.text === "string" ? message.text.trim() : "";
+  return text ? text.slice(0, 300) : "New message";
+}
