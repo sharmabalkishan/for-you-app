@@ -1,9 +1,14 @@
 package com.example
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
@@ -25,6 +30,7 @@ data class LaunchDeepLink(
 )
 
 class MainActivity : ComponentActivity() {
+    companion object { private const val REQUEST_POST_NOTIFICATIONS = 4102 }
     private lateinit var voiceManager: VoiceGreetingManager
     private val deepLinkState = mutableStateOf<LaunchDeepLink?>(null)
     private val debugTokenState = mutableStateOf<String?>(null)
@@ -40,6 +46,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         ForYouMessagingService.ensureChannels(this)
+        requestChatNotificationPermissionIfNeeded()
         handleIncomingIntent(intent)
         voiceManager = VoiceGreetingManager(this)
         enableEdgeToEdge()
@@ -68,6 +75,18 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    private fun requestChatNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQUEST_POST_NOTIFICATIONS
+            )
         }
     }
 
