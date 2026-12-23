@@ -47,7 +47,9 @@ class ChatRepository(
      */
     fun observeMessages(chatId: String, userId: String, pageLimit: Int = 50): Flow<List<ChatMessage>> =
         db.collection("chats").document(chatId).collection("messages")
-            .whereArrayContains("participantUids", userId)
+            // The parent chat document is the membership authority. Older message
+            // documents may not contain participantUids, so filtering on that
+            // field would silently hide legacy messages from realtime listeners.
             .snapshots()
             .map { snap ->
                 val all = snap.toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -57,7 +59,6 @@ class ChatRepository(
 
     fun observeMessageCount(chatId: String, userId: String): Flow<Int> =
         db.collection("chats").document(chatId).collection("messages")
-            .whereArrayContains("participantUids", userId)
             .snapshots()
             .map { it.size() }
 
