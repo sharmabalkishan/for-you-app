@@ -31,5 +31,11 @@ jobs:
           project_id: for-you-f6027
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
 
+      - name: Show authenticated service account email
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          node -e 'const c = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT); if (!c.client_email) process.exit(1); console.log("Authenticated service account:", c.client_email)'
+
       - name: Deploy Cloud Functions only
         run: npx --yes firebase-tools@latest deploy --only functions --project for-you-f6027 --non-interactive
