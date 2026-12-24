@@ -3,6 +3,8 @@ const { initializeApp } = require("firebase-admin/app");
 const { getFirestore } = require("firebase-admin/firestore");
 const { getMessaging } = require("firebase-admin/messaging");
 const logger = require("firebase-functions/logger");
+const { defineSecret } = require("firebase-functions/params");
+const { onCall, HttpsError } = require("firebase-functions/v2/https");
 
 initializeApp();
 
@@ -90,10 +92,6 @@ exports.notifyChatMessageCreated = onDocumentCreated(
     const tokenList = [...tokens];
     const result = await getMessaging().sendEachForMulticast({
       tokens: tokenList,
-      notification: {
-        title: senderName,
-        body: preview,
-      },
       data: {
         type: "chat_message",
         chatId,
@@ -104,11 +102,6 @@ exports.notifyChatMessageCreated = onDocumentCreated(
       },
       android: {
         priority: "high",
-        notification: {
-          channelId: "foryou_messages_v2",
-          sound: "default",
-          clickAction: "FLUTTER_NOTIFICATION_CLICK",
-        },
       },
     });
 
@@ -166,3 +159,143 @@ function getMessagePreview(message) {
   const text = typeof message.text === "string" ? message.text.trim() : "";
   return text ? text.slice(0, 300) : "New message";
 }
+
+
+/**
+ * Alerts the receiver when a voice-only call is created. The notification is
+ * data-only so the Android client can open the correct chat and render its
+ * incoming-call experience. No call media or credentials are sent in FCM.
+ */
+exports.notifyIncomingAudioCallCreated = onDocumentCreated(
+  {
+    document: "calls/{callId}",
+    retry: true,
+  },
+  async (event) => {
+    const call = event.data?.data();
+    if (!call || call.callType !== "audio" || call.status !== "ringing") return;
+
+    const receiverId = typeof call.receiverId === "string" ? call.receiverId : "";
+    const callerId = typeof call.callerId === "string" ? call.callerId : "";
+    const chatId = typeof call.chatId === "string" ? call.chatId : "";
+    if (!receiverId || !callerId || !chatId || receiverId === callerId) {
+      logger.warn("Skipping incoming-call push: invalid call participants", {
+        callId: event.params.callId,
+      });
+      return;
+    }
+
+    const [receiverSnap, callerSnap] = await Promise.all([
+      db.collection("users").doc(receiverId).get(),
+      db.collection("users").doc(callerId).get(),
+    ]);
+    if (!receiverSnap.exists) return;
+
+    const receiver = receiverSnap.data() || {};
+    const caller = callerSnap.exists ? callerSnap.data() || {} : {};
+    const tokens = new Set();
+    if (typeof receiver.fcmToken === "string" && receiver.fcmToken.trim()) {
+      tokens.add(receiver.fcmToken.trim());
+    }
+    if (Array.isArray(receiver.fcmTokens)) {
+      for (const token of receiver.fcmTokens) {
+        if (typeof token === "string" && token.trim()) tokens.add(token.trim());
+      }
+    }
+    if (tokens.size === 0) {
+      logger.info("No registered FCM token for incoming-call recipient", {
+        callId: event.params.callId,
+      });
+      return;
+    }
+
+    const callerName = String(
+      caller.fullName || caller.username || caller.displayName || "Your friend"
+    ).slice(0, 100);
+    const result = await getMessaging().sendEachForMulticast({
+      tokens: [...tokens],
+      data: {
+        type: "incoming_audio_call",
+        callId: event.params.callId,
+        chatId,
+        callerId,
+        title: "Incoming voice call",
+        body: callerName + " is calling you",
+      },
+      android: { priority: "high" },
+    });
+
+    logger.info("Incoming voice-call push processed", {
+      callId: event.params.callId,
+      tokenCount: tokens.size,
+      successCount: result.successCount,
+      failureCount: result.failureCount,
+    });
+  }
+);
+
+
+// Cloudflare TURN credentials are generated only on the trusted server.
+// Never place TURN_KEY_ID or TURN_KEY_API_TOKEN in the Android app or source.
+const turnKeyId = defineSecret("TURN_KEY_ID");
+const turnKeyApiToken = defineSecret("TURN_KEY_API_TOKEN");
+
+exports.getVoiceCallIceServers = onCall(
+  {
+    secrets: [turnKeyId, turnKeyApiToken],
+    timeoutSeconds: 15,
+    memory: "256MiB",
+  },
+  async (request) => {
+    if (!request.auth?.uid) {
+      throw new HttpsError("unauthenticated", "Sign in before requesting call credentials.");
+    }
+
+    const keyId = turnKeyId.value();
+    const keySecret = turnKeyApiToken.value();
+    if (!keyId || !keySecret) {
+      logger.error("TURN credentials are not configured.");
+      throw new HttpsError("failed-precondition", "Voice relay service is not configured.");
+    }
+
+    let response;
+    try {
+      response = await fetch(
+        `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(keyId)}/credentials/generate-ice-servers`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${keySecret}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ ttl: 3600 }),
+          signal: AbortSignal.timeout(10000),
+        }
+      );
+    } catch (error) {
+      logger.warn("TURN credential provider request failed.", {
+        uid: request.auth.uid,
+        message: error?.message || "network error",
+      });
+      throw new HttpsError("unavailable", "Could not prepare secure voice-call networking.");
+    }
+
+    if (!response.ok) {
+      logger.error("TURN provider rejected credential request.", {
+        status: response.status,
+        uid: request.auth.uid,
+      });
+      throw new HttpsError("unavailable", "Secure voice-call networking is temporarily unavailable.");
+    }
+
+    const payload = await response.json();
+    if (!Array.isArray(payload?.iceServers) || payload.iceServers.length === 0) {
+      logger.error("TURN provider returned an invalid ICE server response.");
+      throw new HttpsError("internal", "Voice relay returned an invalid configuration.");
+    }
+
+    // Return only the short-lived ICE server configuration. The long-lived
+    // Cloudflare key secret is never returned to the caller.
+    return { iceServers: payload.iceServers, expiresInSeconds: 3600 };
+  }
+);

@@ -1,0 +1,36 @@
+name: Verify Firestore security rules
+on:
+  push:
+    branches: [fix/restore-social-features-dec-2026]
+    paths:
+      - 'firestore.rules'
+      - 'firestore.test.js'
+      - 'firebase.json'
+      - '.github/workflows/verify-firestore-rules.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'firestore.rules'
+      - 'firestore.test.js'
+      - 'firebase.json'
+      - '.github/workflows/verify-firestore-rules.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  firestore-rules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install Firebase Emulator and rules test dependencies
+        run: npm install --no-save firebase-tools @firebase/rules-unit-testing firebase
+      - name: Run Firestore rules tests in the emulator
+        run: npx firebase emulators:exec --only firestore --project demo-no-project "node --test firestore.test.js"

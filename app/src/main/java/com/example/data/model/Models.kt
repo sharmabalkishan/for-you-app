@@ -235,6 +235,7 @@ data class ChatMessage(
     val replyToText: String = "",
     val edited: Boolean = false,
     val deleted: Boolean = false,
+    val reactions: Map<String, String> = emptyMap(),
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
@@ -358,12 +359,23 @@ enum class ChatThemeOption(
     val outgoingTextColor: Color,
     val incomingTextColor: Color
 ) {
-    SOFT_LOVE("Soft Love", SoftLoveBackground, SoftLoveDeepPink, SoftLoveCard, Color.White, SoftLoveDarkText),
+    SOFT_LOVE("Soft Love", Color(0xFFFFF1F5), Color(0xFFDA789A), Color(0xFFFFE2EB), Color.White, Color(0xFF633B4B)),
     PINK("Pink", SoftLoveLightPink, SoftLovePrimaryPink, Color.White, Color.White, SoftLoveDarkText),
     PURPLE("Purple", ChatPurpleBg, ChatPurpleBubble, Color.White, Color.White, SoftLoveDarkText),
     BLUE("Blue", ChatBlueBg, ChatBlueBubble, Color.White, Color.White, SoftLoveDarkText),
     DARK("Dark", ChatDarkBg, ChatDarkBubble, ChatDarkIncoming, Color.White, Color(0xFFF6E7EE)),
-    CLASSIC("Classic", ChatClassicBg, ChatClassicBubble, Color.White, Color.White, Color(0xFF222222));
+    CLASSIC("Classic", ChatClassicBg, ChatClassicBubble, Color.White, Color.White, Color(0xFF222222)),
+    ROSE_GOLD("Rose Gold", Color(0xFFFFF0EA), Color(0xFFC77C78), Color(0xFFFFDDD5), Color.White, Color(0xFF704743)),
+    LAVENDER_DREAM("Lavender Dream", Color(0xFFF3EEFF), Color(0xFF9B83D6), Color(0xFFE7DEFF), Color.White, Color(0xFF4F426F)),
+    PEACH_BLOSSOM("Peach Blossom", Color(0xFFFFF2E8), Color(0xFFE69A78), Color(0xFFFFE2CE), Color.White, Color(0xFF754D3D)),
+    SAGE_GARDEN("Sage Garden", Color(0xFFEEF5ED), Color(0xFF789C83), Color(0xFFDDEBDD), Color.White, Color(0xFF3F5D48)),
+    MIDNIGHT_LOVE("Midnight Love", Color(0xFF211D35), Color(0xFF8B73C7), Color(0xFF39304F), Color.White, Color(0xFFF2ECFF)),
+    CHERRY_BLOSSOM("Cherry Blossom", Color(0xFFFFF3F7), Color(0xFFD66D91), Color(0xFFFFE0EA), Color.White, Color(0xFF6E4051)),
+    OCEAN_KISS("Ocean Kiss", Color(0xFFEDF7FA), Color(0xFF5C9FB1), Color(0xFFD9EEF3), Color.White, Color(0xFF315966)),
+    BUTTER_CREAM("Butter Cream", Color(0xFFFFF8E8), Color(0xFFD6AA54), Color(0xFFFFEFC7), Color.White, Color(0xFF69552F)),
+    MOCHA_HEART("Mocha Heart", Color(0xFFF6EEE9), Color(0xFF9C7461), Color(0xFFE8D8CD), Color.White, Color(0xFF5B4034)),
+    COTTON_CANDY("Cotton Candy", Color(0xFFF4F0FF), Color(0xFF9D8FE0), Color(0xFFE7E2FF), Color.White, Color(0xFF4D4677)),
+    AURORA("Aurora", Color(0xFFEAF7F4), Color(0xFF5C9E91), Color(0xFFD5EEE8), Color.White, Color(0xFF315B53));
 
     companion object {
         fun fromLabel(label: String): ChatThemeOption =

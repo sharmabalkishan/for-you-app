@@ -77,6 +77,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -231,11 +232,11 @@ fun CreatePostScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(SoftLoveBackground)
+            .background(Brush.verticalGradient(listOf(Color(0xFFFFF2F7), Color(0xFFF4F0FF), Color(0xFFFFF7ED))))
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
         // Top bar
-        Surface(color = Color.White, shadowElevation = 2.dp) {
+        Surface(color = Color(0xFFFFFBFD), shadowElevation = 2.dp, border = BorderStroke(1.dp, Color(0xFFF2DCE5))) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

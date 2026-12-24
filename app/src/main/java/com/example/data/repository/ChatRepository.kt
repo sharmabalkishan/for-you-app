@@ -328,6 +328,23 @@ class ChatRepository(
         }
     }
 
+    suspend fun reactToMessage(chatId: String, messageId: String, emoji: String?): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val allowed = setOf("❤️", "😍", "😂", "🥹", "🔥", "👍", "😘", "💋")
+        if (emoji != null && emoji !in allowed) return Result.failure(IllegalArgumentException("Invalid reaction"))
+        return try {
+            val ref = db.collection("chats").document(chatId).collection("messages").document(messageId)
+            if (emoji == null) ref.update("reactions.$uid", FieldValue.delete()).await()
+            else ref.update("reactions.$uid", emoji).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "chats/$chatId/messages/$messageId")
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateChatTheme(chatId: String, themeLabel: String): Result<Unit> {
         try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         return try {

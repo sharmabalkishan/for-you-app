@@ -35,8 +35,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,7 +59,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.Post
-import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.ui.MainViewModel
 import com.example.ui.components.EmptyStateCard
@@ -84,18 +81,10 @@ fun ProfileScreen(
 ) {
     val context = LocalContext.current
     val myPosts by viewModel.myPostsState.collectAsStateWithLifecycle()
-    val feedState by viewModel.feedPostsState.collectAsStateWithLifecycle()
-    val savedIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
     val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
     val friendsCount = remember(friendships) { viewModel.friendUidsFrom(friendships).size }
 
-    var showSavedTab by remember { mutableStateOf(false) }
     var selectedPost by remember { mutableStateOf<Post?>(null) }
-    val savedPosts = remember(feedState, savedIds) {
-        val all = (feedState as? UiState.Success)?.data.orEmpty()
-        all.filter { it.id in savedIds }
-    }
-    val displayedPosts = if (showSavedTab) savedPosts else myPosts
 
     Box(
         modifier = Modifier
@@ -254,45 +243,17 @@ fun ProfileScreen(
                 }
             }
 
-            item(span = { GridItemSpan(3) }) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = !showSavedTab,
-                        onClick = { showSavedTab = false },
-                        label = { Text("My Posts (${myPosts.size})") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = SoftLoveLightPink,
-                            selectedLabelColor = SoftLoveDeepPink
-                        )
-                    )
-                    FilterChip(
-                        selected = showSavedTab,
-                        onClick = { showSavedTab = true },
-                        label = { Text("Saved (${savedPosts.size})") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = SoftLoveLightPink,
-                            selectedLabelColor = SoftLoveDeepPink
-                        )
-                    )
-                }
-            }
-
-            if (displayedPosts.isEmpty()) {
+            if (myPosts.isEmpty()) {
                 item(span = { GridItemSpan(3) }) {
                     EmptyStateCard(
-                        title = if (showSavedTab) "No saved items yet" else "No posts yet",
-                        subtitle = if (showSavedTab) "Bookmark posts or Shayari to find them here anytime." else "Capture your favorite moments to fill your grid.",
-                        actionLabel = if (showSavedTab) null else "Share a Post",
-                        onAction = if (showSavedTab) null else onCreatePost
+                        title = "No posts yet",
+                        subtitle = "Capture your favorite moments to fill your grid.",
+                        actionLabel = "Share a Post",
+                        onAction = onCreatePost
                     )
                 }
             } else {
-                items(displayedPosts, key = { it.id }) { post ->
+                items(myPosts, key = { it.id }) { post ->
                     Box(
                         modifier = Modifier
                             .aspectRatio(1f)

@@ -78,6 +78,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -112,7 +114,9 @@ fun HomeScreen(
     me: UserProfile,
     onCreatePost: () -> Unit,
     onOpenStory: (List<Story>, Int) -> Unit,
-    onOpenProfile: (String) -> Unit
+    onOpenProfile: (String) -> Unit,
+    openPostId: String? = null,
+    onPostOpened: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -122,12 +126,29 @@ fun HomeScreen(
     val savedIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
     val hiddenIds by viewModel.hiddenPostIdsState.collectAsStateWithLifecycle()
     val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
+    val directory by viewModel.directoryState.collectAsStateWithLifecycle()
     val blockedUsers by viewModel.blockedUsersState.collectAsStateWithLifecycle()
+
+    var openedPost by remember { mutableStateOf<Post?>(null) }
+
+    LaunchedEffect(openPostId, postsState) {
+        val requestedId = openPostId ?: return@LaunchedEffect
+        val loadedPosts = (postsState as? UiState.Success)?.data ?: return@LaunchedEffect
+        val match = loadedPosts.firstOrNull { it.id == requestedId }
+        if (match != null) {
+            openedPost = match
+            onPostOpened()
+        } else {
+            viewModel.showToast("This post is not available to your account.")
+            onPostOpened()
+        }
+    }
 
     val friendUids = remember(friendships) { viewModel.friendUidsFrom(friendships) }
     val blockedUids = remember(blockedUsers) { blockedUsers.map { it.blockedUid }.toSet() }
 
     var commentTargetPost by remember { mutableStateOf<Post?>(null) }
+    var shareTargetPost by remember { mutableStateOf<Post?>(null) }
     var deleteTargetPost by remember { mutableStateOf<Post?>(null) }
     var reportTargetPost by remember { mutableStateOf<Post?>(null) }
     var reportReason by remember { mutableStateOf("Spam or inappropriate content") }
@@ -159,7 +180,7 @@ fun HomeScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SoftLoveBackground),
+            .background(Brush.verticalGradient(listOf(Color(0xFFFFF4F8), Color(0xFFF7F1FF), Color(0xFFFFF8F0)))),
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
@@ -308,13 +329,7 @@ fun HomeScreen(
                                     cm.setPrimaryClip(ClipData.newPlainText("For You Post", "foryou://post/${post.id}"))
                                     viewModel.showToast("Post link copied!")
                                 },
-                                onShare = {
-                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, "${post.authorName}: ${post.caption}")
-                                    }
-                                    context.startActivity(Intent.createChooser(shareIntent, "Share post"))
-                                },
+                                onShare = { shareTargetPost = post },
                                 onReport = { reportTargetPost = post },
                                 onDelete = { deleteTargetPost = post }
                             )
@@ -374,6 +389,91 @@ fun HomeScreen(
             },
             dismissButton = {
                 TextButton(onClick = { storyCaptionDialogUri = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    openedPost?.let { post ->
+        AlertDialog(
+            onDismissRequest = { openedPost = null },
+            containerColor = Color.White,
+            title = { Text(post.authorName, color = SoftLoveDarkText) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (post.mediaUrls.isNotEmpty()) {
+                        MediaImage(
+                            mediaUrl = post.mediaUrls.first(),
+                            contentDescription = post.caption,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                        )
+                    }
+                    Text(post.caption, color = SoftLoveDarkText)
+                    Text(
+                        "${post.likesCount} likes • ${post.commentsCount} comments",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SoftLoveSecondaryText
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { openedPost = null }) {
+                    Text("Close", color = SoftLoveDeepPink)
+                }
+            }
+        )
+    }
+
+    // Share post internally with a friend or externally through Android's share sheet.
+    shareTargetPost?.let { post ->
+        val shareFriends = remember(directory, friendUids) {
+            directory.filter { it.userId in friendUids }.sortedBy { it.fullName.lowercase() }
+        }
+        AlertDialog(
+            onDismissRequest = { shareTargetPost = null },
+            containerColor = Color.White,
+            title = { Text("Share post", color = SoftLoveDarkText) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Share with a For You friend", color = SoftLoveSecondaryText)
+                    if (shareFriends.isEmpty()) {
+                        Text("Add a friend to share posts inside For You.", color = SoftLoveSecondaryText)
+                    } else {
+                        shareFriends.take(12).forEach { friend ->
+                            TextButton(
+                                onClick = {
+                                    scope.launch {
+                                        val chat = viewModel.chatRepo.ensureChat(friend.userId, true)
+                                        chat.onSuccess { chatId ->
+                                            val body = "Shared a post by ${post.authorName}: ${post.caption}\nPost: foryou://post/${post.id}"
+                                            viewModel.chatRepo.sendMessage(chatId, friend.userId, "text", body)
+                                                .onSuccess { viewModel.showToast("Post shared with ${friend.fullName}.") }
+                                                .onFailure { viewModel.showToast("Could not share post.") }
+                                        }.onFailure { viewModel.showToast("Could not open chat.") }
+                                        shareTargetPost = null
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(friend.fullName, color = SoftLoveDeepPink) }
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, "${post.authorName}: ${post.caption}\nPost: foryou://post/${post.id}")
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, "Share post"))
+                            shareTargetPost = null
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Share to other apps", color = SoftLoveDeepPink) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { shareTargetPost = null }) { Text("Close", color = SoftLoveSecondaryText) }
             }
         )
     }
@@ -464,6 +564,9 @@ fun PostFeedCard(
     val likesFlow = remember(post.id) { viewModel.socialRepo.observePostLikes(post.id) }
     val likedBy by likesFlow.collectAsStateWithLifecycle(initialValue = emptySet())
     val serverLiked = viewer.userId in likedBy
+    val postReactionsFlow = remember(post.id) { viewModel.socialRepo.observePostReactions(post.id) }
+    val postReactions by postReactionsFlow.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val myReaction = postReactions[viewer.userId]
 
     var optimisticLiked by remember(post.id) { mutableStateOf<Boolean?>(null) }
     var optimisticCount by remember(post.id) { mutableStateOf<Long?>(null) }
@@ -479,6 +582,30 @@ fun PostFeedCard(
     val isLiked = optimisticLiked ?: serverLiked
     val displayLikeCount = (optimisticCount ?: post.likesCount).coerceAtLeast(0L)
     var menuExpanded by remember { mutableStateOf(false) }
+    var showPostReactionPicker by remember { mutableStateOf(false) }
+
+    val performLike: () -> Unit = {
+        if (!likeInFlight) {
+            val targetLiked = !isLiked
+            val prevCount = displayLikeCount
+            val nextCount = if (targetLiked) prevCount + 1L else (prevCount - 1L).coerceAtLeast(0L)
+            optimisticLiked = targetLiked
+            optimisticCount = nextCount
+            likeInFlight = true
+            scope.launch {
+                val res = viewModel.socialRepo.toggleLike(post, viewer, isLiked)
+                likeInFlight = false
+                res.onSuccess { persistedLiked ->
+                    optimisticLiked = persistedLiked
+                    optimisticCount = if (persistedLiked == targetLiked) nextCount else prevCount
+                }.onFailure { err ->
+                    optimisticLiked = null
+                    optimisticCount = null
+                    viewModel.showToast(err.localizedMessage ?: "Could not update like.")
+                }
+            }
+        }
+    }
 
     val heartScale by animateFloatAsState(
         targetValue = if (isLiked) 1.18f else 1f,
@@ -491,8 +618,8 @@ fun PostFeedCard(
             .fillMaxWidth()
             .clickable { onPostTapped() },
         shape = RoundedCornerShape(22.dp),
-        color = Color.White,
-        border = BorderStroke(1.dp, SoftLoveBorder),
+        color = Color(0xFFFFFBFD),
+        border = BorderStroke(1.dp, Color(0xFFF2DCE5)),
         shadowElevation = 2.dp
     ) {
         Column {
@@ -611,6 +738,11 @@ fun PostFeedCard(
                         .fillMaxWidth()
                         .aspectRatio(1f)
                         .background(SoftLoveLightPink.copy(alpha = 0.3f))
+                        .pointerInput(post.id, isLiked, likeInFlight) {
+                            detectTapGestures(
+                                onDoubleTap = { if (!isLiked) performLike() }
+                            )
+                        }
                 ) {
                     HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
                         MediaImage(
@@ -667,37 +799,23 @@ fun PostFeedCard(
                     .padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    modifier = Modifier.testTag("like_post_button_${post.id}"),
-                    onClick = {
-                        if (likeInFlight) return@IconButton
-                        val targetLiked = !isLiked
-                        val prevCount = displayLikeCount
-                        val nextCount = if (targetLiked) prevCount + 1L else (prevCount - 1L).coerceAtLeast(0L)
-                        optimisticLiked = targetLiked
-                        optimisticCount = nextCount
-                        likeInFlight = true
-                        scope.launch {
-                            val res = viewModel.socialRepo.toggleLike(post, viewer, isLiked)
-                            likeInFlight = false
-                            res.onSuccess { persistedLiked ->
-                                optimisticLiked = persistedLiked
-                                optimisticCount = if (persistedLiked == targetLiked) nextCount else prevCount
-                            }.onFailure { err ->
-                                optimisticLiked = null
-                                optimisticCount = null
-                                viewModel.showToast(err.localizedMessage ?: "Could not update like.")
-                            }
-                        }
-                    }
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("like_post_button_${post.id}")
+                        .pointerInput(post.id, isLiked, likeInFlight) {
+                            detectTapGestures(
+                                onTap = { performLike() },
+                                onLongPress = { showPostReactionPicker = true }
+                            )
+                        },
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                         contentDescription = if (isLiked) "Unlike" else "Like",
                         tint = if (isLiked) SoftLoveDeepPink else SoftLoveDarkText,
-                        modifier = Modifier
-                            .size(24.dp)
-                            .scale(heartScale)
+                        modifier = Modifier.size(24.dp).scale(heartScale)
                     )
                 }
                 IconButton(onClick = onOpenComments) {
@@ -745,6 +863,38 @@ fun PostFeedCard(
                     style = MaterialTheme.typography.titleSmall,
                     color = SoftLoveDarkText
                 )
+                if (showPostReactionPicker) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf("❤️", "😍", "😂", "🥹", "🔥", "👏", "✨").forEach { emoji ->
+                            Surface(
+                                modifier = Modifier.clickable {
+                                    scope.launch {
+                                        viewModel.socialRepo.reactToPost(post, viewer, emoji)
+                                            .onFailure { viewModel.showToast("Could not add reaction.") }
+                                    }
+                                    showPostReactionPicker = false
+                                },
+                                color = if (myReaction == emoji) Color(0xFFFFE0EA) else Color(0xFFF8F1F5),
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, if (myReaction == emoji) SoftLoveDeepPink else Color(0xFFEEDDE5))
+                            ) {
+                                Text(emoji, modifier = Modifier.padding(8.dp), fontSize = 19.sp)
+                            }
+                        }
+                    }
+                }
+                if (postReactions.isNotEmpty()) {
+                    Text(
+                        text = postReactions.values.groupingBy { it }.eachCount()
+                            .entries.sortedByDescending { it.value }.joinToString("  ") { "${it.key} ${it.value}" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SoftLoveSecondaryText
+                    )
+                }
                 if (post.mediaUrls.isNotEmpty() && post.caption.isNotBlank()) {
                     Text(
                         text = "${post.authorUsername}  ${post.caption}",

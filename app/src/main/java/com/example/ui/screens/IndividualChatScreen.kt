@@ -12,6 +12,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -37,11 +40,17 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.EmojiEmotions
@@ -93,10 +102,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.FirebaseWebRtcCallSession
 import com.example.core.MediaUtils
 import com.example.data.model.ChatMessage
+import com.example.data.repository.CallSession
 import com.example.data.model.ChatThemeOption
 import com.example.data.model.LocalDeliveryState
 import com.example.data.model.PendingChatMessage
@@ -128,7 +140,6 @@ fun IndividualChatScreen(
     onOpenGamesPicker: (String, String, String) -> Unit,
     onOpenGameSession: (String) -> Unit
 ) {
-    BackHandler { onBack() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -198,6 +209,115 @@ fun IndividualChatScreen(
     var mediaUploadProgress by remember { mutableStateOf<Float?>(null) }
     var replyingTo by remember { mutableStateOf<ChatMessage?>(null) }
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
+
+    var activeCallId by remember(chatId) { mutableStateOf<String?>(null) }
+    var isStartingCall by remember(chatId) { mutableStateOf(false) }
+    var callStatus by remember { mutableStateOf("idle") }
+    var callError by remember { mutableStateOf<String?>(null) }
+    var muted by remember { mutableStateOf(false) }
+    var callSession by remember { mutableStateOf<FirebaseWebRtcCallSession?>(null) }
+    var pendingIncomingCall by remember { mutableStateOf<CallSession?>(null) }
+
+    fun handleCallState(state: String) {
+        when {
+            state.startsWith("failed:") -> {
+                callError = state.removePrefix("failed:").trim()
+                callStatus = "failed"
+            }
+            state == "rejected" || state == "ended" -> {
+                callSession?.close()
+                callSession = null
+                activeCallId = null
+                callStatus = "idle"
+                muted = false
+            }
+            else -> callStatus = state
+        }
+    }
+    val incomingCalls by viewModel.incomingCallsState.collectAsStateWithLifecycle()
+    val incomingForChat = incomingCalls.firstOrNull { it.chatId == chatId && it.callerId == otherUid }
+    val microphonePermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val incoming = pendingIncomingCall
+        pendingIncomingCall = null
+        if (!granted) {
+            isStartingCall = false
+            viewModel.showToast("Microphone permission is required for audio calls.")
+            if (incoming != null) {
+                scope.launch {
+                    runCatching { viewModel.callRepo.updateStatus(incoming.id, "rejected") }
+                        .onFailure { callError = it.localizedMessage ?: "Could not decline call." }
+                }
+            }
+        } else if (incoming != null) {
+            scope.launch {
+                runCatching { viewModel.callRepo.updateStatus(incoming.id, "accepted") }
+                    .onSuccess {
+                        activeCallId = incoming.id
+                        callStatus = "connecting"
+                        callError = null
+                        callSession = FirebaseWebRtcCallSession.create(
+                            context, incoming.id, me.userId, false, viewModel.callRepo, scope,
+                            onState = ::handleCallState,
+                            onError = { error -> callError = error; callStatus = "failed" }
+                        ).also { it.connect() }
+                    }
+                    .onFailure { callError = it.localizedMessage ?: "Could not accept call."; viewModel.showToast(callError!!) }
+                isStartingCall = false
+            }
+        } else {
+            scope.launch {
+                runCatching { viewModel.callRepo.startCall(chatId, otherUid, "audio") }
+                    .onSuccess { id ->
+                        activeCallId = id
+                        callStatus = "connecting"
+                        callError = null
+                        callSession = FirebaseWebRtcCallSession.create(
+                            context, id, me.userId, true, viewModel.callRepo, scope,
+                            onState = ::handleCallState,
+                            onError = { error -> callError = error; callStatus = "failed" }
+                        ).also { it.connect() }
+                    }
+                    .onFailure { callError = it.localizedMessage ?: "Could not start call."; viewModel.showToast(callError!!) }
+                isStartingCall = false
+            }
+        }
+    }
+
+    fun requestAudioCall(incoming: CallSession? = null) {
+        if (isStartingCall || activeCallId != null) return
+        isStartingCall = true
+        pendingIncomingCall = incoming
+        // RequestPermission immediately returns GRANTED when permission is already held,
+        // so one path safely handles both first-time and repeat calls.
+        microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    fun endAudioCall(status: String = "ended", onFinished: (() -> Unit)? = null) {
+        val id = activeCallId
+        callSession?.close()
+        callSession = null
+        activeCallId = null
+        callStatus = "idle"
+        muted = false
+        if (id != null) {
+            scope.launch {
+                runCatching { viewModel.callRepo.updateStatus(id, status) }
+                    .onFailure { callError = it.localizedMessage ?: "Could not update call status." }
+                onFinished?.invoke()
+            }
+        } else {
+            onFinished?.invoke()
+        }
+    }
+
+    fun leaveChat() {
+        if (activeCallId != null) endAudioCall(onFinished = onBack)
+        else onBack()
+    }
+
+    BackHandler { leaveChat() }
 
     val pendingMessages = remember(chatId) { mutableStateListOf<PendingChatMessage>() }
 
@@ -382,7 +502,7 @@ fun IndividualChatScreen(
                         .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { leaveChat() }) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
@@ -423,6 +543,13 @@ fun IndividualChatScreen(
                                 maxLines = 1
                             )
                         }
+                    }
+
+                    IconButton(
+                        onClick = { requestAudioCall() },
+                        enabled = activeCallId == null && !isStartingCall
+                    ) {
+                        Icon(Icons.Filled.Call, contentDescription = "Start audio call", tint = if (isDark) SoftLoveLightPink else SoftLoveDeepPink)
                     }
 
                     // Two-player partner games button
@@ -595,6 +722,12 @@ fun IndividualChatScreen(
                     },
                     onOpenGame = {
                         if (msg.gameSessionId.isNotBlank()) onOpenGameSession(msg.gameSessionId)
+                    },
+                    onReact = { emoji ->
+                        scope.launch {
+                            viewModel.chatRepo.reactToMessage(chatId, msg.id, emoji)
+                                .onFailure { viewModel.showToast("Could not react to message.") }
+                        }
                     },
                     onOpenLocation = { lat, lng ->
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lng?q=$lat,$lng"))
@@ -854,7 +987,10 @@ fun IndividualChatScreen(
             containerColor = Color.White,
             title = { Text("Choose Chat Theme", color = SoftLoveDarkText) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     ChatThemeOption.entries.forEach { option ->
                         val selected = option == theme
                         Surface(
@@ -914,6 +1050,65 @@ fun IndividualChatScreen(
             },
             dismissButton = { TextButton(onClick = { confirmLocation = null }) { Text("Cancel") } }
         )
+    }
+
+
+    if (incomingForChat != null && activeCallId == null) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("Incoming audio call") },
+            text = { Text("${other?.fullName ?: "Your friend"} is calling you.") },
+            confirmButton = {
+                TextButton(onClick = { requestAudioCall(incomingForChat) }) { Text("Accept") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        runCatching { viewModel.callRepo.updateStatus(incomingForChat.id, "rejected") }
+                            .onFailure { callError = it.localizedMessage ?: "Could not reject call." }
+                    }
+                }) { Text("Decline") }
+            }
+        )
+    }
+
+    if (activeCallId != null) {
+        AlertDialog(
+            onDismissRequest = { endAudioCall() },
+            title = { Text("Audio call") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(when (callStatus) {
+                        "connected" -> "Connected"
+                        "reconnecting" -> "Reconnecting…"
+                        "failed" -> "Connection failed"
+                        else -> "Calling…"
+                    })
+                    if (callError != null) Text(callError!!, color = SoftLoveDeepPink)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    muted = !muted
+                    callSession?.setMuted(muted)
+                }) {
+                    Icon(if (muted) Icons.Filled.MicOff else Icons.Filled.Mic, contentDescription = null)
+                    Text(if (muted) "Unmute" else "Mute")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { endAudioCall() }) {
+                    Icon(Icons.Filled.CallEnd, contentDescription = null, tint = SoftLoveDeepPink)
+                    Text("End call")
+                }
+            }
+        )
+    }
+
+    DisposableEffect(activeCallId) {
+        onDispose {
+            callSession?.close()
+        }
     }
 
     if (showMemesSheet) {
@@ -1026,9 +1221,11 @@ private fun ChatBubble(
     onAcceptGame: () -> Unit,
     onDeclineGame: () -> Unit,
     onOpenGame: () -> Unit,
+    onReact: (String?) -> Unit,
     onOpenLocation: (Double, Double) -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    var showReactionPicker by remember { mutableStateOf(false) }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1038,7 +1235,12 @@ private fun ChatBubble(
             Surface(
                 modifier = Modifier
                     .widthIn(max = 280.dp)
-                    .clickable(enabled = !msg.deleted) { menuExpanded = true },
+                    .pointerInput(msg.id, msg.deleted) {
+                        detectTapGestures(
+                            onTap = { if (!msg.deleted) menuExpanded = true },
+                            onLongPress = { if (!msg.deleted) showReactionPicker = true }
+                        )
+                    },
                 shape = RoundedCornerShape(
                     topStart = 18.dp,
                     topEnd = 18.dp,
@@ -1084,6 +1286,7 @@ private fun ChatBubble(
                                         .fillMaxWidth()
                                         .height(180.dp)
                                         .clip(RoundedCornerShape(12.dp))
+                                        
                                 )
                             }
                             if (msg.text.isNotBlank()) {
@@ -1182,6 +1385,42 @@ private fun ChatBubble(
                             }
                         }
                     }
+                    if (msg.reactions.isNotEmpty()) {
+                        Text(
+                            text = msg.reactions.values.joinToString("  "),
+                            color = txtColor,
+                            fontSize = 13.sp,
+                            modifier = Modifier.align(Alignment.End)
+                        )
+                    }
+                }
+            }
+
+            if (showReactionPicker) {
+                Surface(
+                    modifier = Modifier.align(if (isMine) Alignment.CenterEnd else Alignment.CenterStart)
+                        .padding(top = 6.dp),
+                    color = Color.White,
+                    shape = RoundedCornerShape(999.dp),
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(1.dp, Color(0xFFF0DCE5))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf("❤️", "😍", "😂", "🥹", "🔥", "👍", "😘", "💋").forEach { emoji ->
+                            Text(
+                                text = emoji,
+                                fontSize = 21.sp,
+                                modifier = Modifier.clickable {
+                                    showReactionPicker = false
+                                    onReact(emoji)
+                                }
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1194,6 +1433,12 @@ private fun ChatBubble(
                     text = { Text("Reply") },
                     onClick = { menuExpanded = false; onReply() }
                 )
+                if (msg.reactions.isNotEmpty()) {
+                    DropdownMenuItem(
+                        text = { Text("Remove my reaction") },
+                        onClick = { menuExpanded = false; onReact(null) }
+                    )
+                }
                 if (isMine && msg.type == "text") {
                     DropdownMenuItem(
                         text = { Text("Edit") },

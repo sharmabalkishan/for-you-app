@@ -17,6 +17,8 @@ import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.data.repository.AiCompanionRepository
 import com.example.data.repository.ChatRepository
+import com.example.data.repository.CallSignalingRepository
+import com.example.data.repository.CallSession
 import com.example.data.repository.GameRepository
 import com.example.data.repository.SocialRepository
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -36,6 +38,7 @@ class MainViewModel(
     val currentUserId: String,
     val socialRepo: SocialRepository,
     val chatRepo: ChatRepository,
+    val callRepo: CallSignalingRepository,
     val gameRepo: GameRepository,
     val aiRepo: AiCompanionRepository,
     val voiceManager: VoiceGreetingManager
@@ -98,6 +101,9 @@ class MainViewModel(
     val savedPostIdsState: StateFlow<Set<String>> =
         socialRepo.observeSavedPostIds(currentUserId).toSafeStateFlow("SavedPosts", emptySet())
 
+    val likedPostIdsState: StateFlow<Set<String>> =
+        socialRepo.observeLikedPostIds(currentUserId).toSafeStateFlow("LikedPosts", emptySet())
+
     val hiddenPostIdsState: StateFlow<Set<String>> =
         socialRepo.observeHiddenPostIds(currentUserId).toSafeStateFlow("HiddenPosts", emptySet())
 
@@ -106,6 +112,9 @@ class MainViewModel(
 
     val chatsState: StateFlow<List<ChatThread>> =
         chatRepo.observeChats(currentUserId).toSafeStateFlow("Chats", emptyList())
+
+    val incomingCallsState: StateFlow<List<CallSession>> =
+        callRepo.observeIncomingCalls(currentUserId).toSafeStateFlow("IncomingCalls", emptyList())
 
     val blockedUsersState: StateFlow<List<BlockedUser>> =
         socialRepo.observeBlockedUsers(currentUserId).toSafeStateFlow("BlockedUsers", emptyList())

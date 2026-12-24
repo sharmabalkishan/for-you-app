@@ -45,10 +45,21 @@ class ForYouMessagingService : FirebaseMessagingService() {
         val data = remoteMessage.data
         if (data.isEmpty() && remoteMessage.notification == null) return
 
-        val chatId = data["chatId"].orEmpty()
-        val otherUid = data["senderId"].orEmpty()
         val title = remoteMessage.notification?.title ?: data["title"] ?: "For You"
         val body = remoteMessage.notification?.body ?: data["body"] ?: "New message"
+        if (data["type"] == "incoming_audio_call") {
+            showIncomingCallNotification(
+                callId = data["callId"].orEmpty(),
+                chatId = data["chatId"].orEmpty(),
+                callerUid = data["callerId"].orEmpty(),
+                title = title,
+                body = body
+            )
+            return
+        }
+
+        val chatId = data["chatId"].orEmpty()
+        val otherUid = data["senderId"].orEmpty()
         val messageId = data["messageId"] ?: body
         showChatMessageNotification(chatId, otherUid, messageId, title, body)
     }
@@ -86,9 +97,44 @@ class ForYouMessagingService : FirebaseMessagingService() {
         nm.notify(notifId, notification)
     }
 
+    private fun showIncomingCallNotification(
+        callId: String,
+        chatId: String,
+        callerUid: String,
+        title: String,
+        body: String
+    ) {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (chatId.isNotBlank()) putExtra(EXTRA_OPEN_CHAT_ID, chatId)
+            if (callerUid.isNotBlank()) putExtra(EXTRA_OPEN_OTHER_UID, callerUid)
+        }
+        val notifId = ("call_$callId").hashCode()
+        val pi = PendingIntent.getActivity(
+            this,
+            notifId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(this, CHANNEL_CALLS)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setDefaults(NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_VIBRATE)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(notifId, notification)
+    }
+
     companion object {
         private const val TAG = "ForYouFCM"
         const val CHANNEL_MESSAGES = "foryou_messages_v2"
+        const val CHANNEL_CALLS = "foryou_calls_v1"
         const val EXTRA_OPEN_CHAT_ID = "open_chat_id"
         const val EXTRA_OPEN_OTHER_UID = "open_other_uid"
 
@@ -111,6 +157,23 @@ class ForYouMessagingService : FirebaseMessagingService() {
                     enableVibration(true)
                 }
                 nm.createNotificationChannel(msgChannel)
+
+                val callChannel = NotificationChannel(
+                    CHANNEL_CALLS,
+                    "Incoming Voice Calls",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Alerts for incoming voice calls"
+                    setSound(
+                        android.provider.Settings.System.DEFAULT_RINGTONE_URI,
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    enableVibration(true)
+                }
+                nm.createNotificationChannel(callChannel)
             }
         }
 

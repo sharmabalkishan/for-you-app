@@ -558,6 +558,38 @@ class SocialRepository(
         }
     }
 
+    fun observePostReactions(postId: String): Flow<Map<String, String>> =
+        db.collection("posts").document(postId).collection("reactions")
+            .snapshots()
+            .map { snap -> snap.documents.mapNotNull { doc ->
+                (doc.getString("emoji")?.let { doc.id to it })
+            }.toMap() }
+
+    suspend fun reactToPost(post: Post, me: UserProfile, emoji: String?): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val allowed = setOf("❤️", "😍", "😂", "🥹", "🔥", "👏", "💯", "✨")
+        if (emoji != null && emoji !in allowed) return Result.failure(IllegalArgumentException("Invalid reaction"))
+        return try {
+            val ref = db.collection("posts").document(post.id).collection("reactions").document(uid)
+            if (emoji == null) ref.delete().await()
+            else ref.set(mapOf(
+                "userId" to uid,
+                "emoji" to emoji,
+                "actorName" to me.fullName.take(80),
+                "createdAt" to FieldValue.serverTimestamp()
+            )).await()
+            if (post.authorId != uid && emoji != null) {
+                sendNotification(post.authorId, me, "like", "${me.fullName} reacted $emoji to your post", post.id)
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "posts/${post.id}/reactions")
+            Result.failure(e)
+        }
+    }
+
     fun observeComments(postId: String): Flow<List<PostComment>> =
         db.collection("posts").document(postId).collection("comments")
             .orderBy("createdAt", Query.Direction.ASCENDING)
@@ -614,6 +646,14 @@ class SocialRepository(
         db.collection("users").document(userId).collection("savedPosts")
             .snapshots()
             .map { snap -> snap.documents.map { it.id }.toSet() }
+
+    fun observeLikedPostIds(userId: String): Flow<Set<String>> =
+        db.collectionGroup("likes")
+            .whereEqualTo("userId", userId)
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { it.reference.parent.parent?.id }.toSet()
+            }
 
     fun observeHiddenPostIds(userId: String): Flow<Set<String>> =
         db.collection("users").document(userId).collection("hiddenPosts")
