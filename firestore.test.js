@@ -380,6 +380,13 @@ test("Peer-to-peer call signaling is limited to the two chat participants", asyn
   }));
   await assertSucceeds(aliceDb.collection("calls").doc(callId).set(call));
   await assertSucceeds(bobDb.collection("calls").doc(callId).get());
+  await assertSucceeds(
+    bobDb.collection("calls")
+      .where("receiverId", "==", BOB)
+      .where("status", "==", "ringing")
+      .where("participantUids", "array-contains", BOB)
+      .get()
+  );
   await assertFails(charlieDb.collection("calls").doc(callId).get());
 
   await assertSucceeds(
@@ -387,6 +394,14 @@ test("Peer-to-peer call signaling is limited to the two chat participants", asyn
       senderId: ALICE, participantUids: [ALICE, BOB],
       type: "offer", payload: "v=0...", createdAt: now,
     })
+  );
+  await assertSucceeds(
+    bobDb.collection("calls").doc(callId).collection("signals")
+      .where("participantUids", "array-contains", BOB).get()
+  );
+  await assertFails(
+    charlieDb.collection("calls").doc(callId).collection("signals")
+      .where("participantUids", "array-contains", CHARLIE).get()
   );
   await assertFails(
     charlieDb.collection("calls").doc(callId).collection("signals").doc("fake").set({
