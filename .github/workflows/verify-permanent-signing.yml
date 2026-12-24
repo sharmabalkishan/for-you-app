@@ -47,7 +47,7 @@ jobs:
         run: gradle --no-daemon :app:assembleRelease --stacktrace
       - name: Verify APK certificate
         run: |
-          apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
       - name: Upload signed APK for verification only
         uses: actions/upload-artifact@v4
         with:
