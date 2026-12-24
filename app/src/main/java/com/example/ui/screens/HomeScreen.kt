@@ -122,6 +122,7 @@ fun HomeScreen(
     val savedIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
     val hiddenIds by viewModel.hiddenPostIdsState.collectAsStateWithLifecycle()
     val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
+    val directory by viewModel.directoryState.collectAsStateWithLifecycle()
     val blockedUsers by viewModel.blockedUsersState.collectAsStateWithLifecycle()
 
     val friendUids = remember(friendships) { viewModel.friendUidsFrom(friendships) }
