@@ -26,8 +26,8 @@ class WebRtcCallClient(
     private val audioModule = JavaAudioDeviceModule.builder(appContext).createAudioDeviceModule()
     private val factory: PeerConnectionFactory
     private val peer: PeerConnection
-    private lateinit var audioSource: AudioSource
-    private lateinit var audioTrack: AudioTrack
+    private var audioSource: AudioSource? = null
+    private var audioTrack: AudioTrack? = null
     private val seenCandidates = mutableSetOf<String>()
     private var closed = false
 
@@ -82,10 +82,12 @@ class WebRtcCallClient(
             override fun onAddTrack(receiver: RtpReceiver, streams: Array<out org.webrtc.MediaStream>) = Unit
             override fun onTrack(transceiver: org.webrtc.RtpTransceiver) = Unit
         }) ?: error("Could not create WebRTC peer connection.")
-        audioSource = factory.createAudioSource(MediaConstraints())
-        audioTrack = factory.createAudioTrack("foryou-audio", audioSource)
-        audioTrack.setEnabled(true)
-        peer.addTrack(audioTrack, listOf("foryou-stream"))
+        val source = factory.createAudioSource(MediaConstraints())
+        val track = factory.createAudioTrack("foryou-audio", source)
+        audioSource = source
+        audioTrack = track
+        track.setEnabled(true)
+        peer.addTrack(track, listOf("foryou-stream"))
     }
 
     fun createOffer() {
@@ -153,14 +155,14 @@ class WebRtcCallClient(
     }
 
     fun setMuted(muted: Boolean) {
-        if (!closed) audioTrack.setEnabled(!muted)
+        if (!closed) audioTrack?.setEnabled(!muted)
     }
 
     fun close() {
         if (closed) return
         closed = true
-        runCatching { audioTrack.setEnabled(false); audioTrack.dispose() }
-        runCatching { audioSource.dispose() }
+        runCatching { audioTrack?.setEnabled(false); audioTrack?.dispose() }
+        runCatching { audioSource?.dispose() }
         runCatching { peer.close(); peer.dispose() }
         runCatching { factory.dispose() }
         runCatching { audioModule.release() }
