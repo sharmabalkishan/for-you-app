@@ -156,21 +156,29 @@ fun FriendsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "My Friend Code",
+                                text = "My Referral Link",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = SoftLoveSecondaryText
                             )
                             Text(
-                                text = me.friendCode.ifBlank { "FY-NEW" },
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = SoftLoveDarkText
+                                text = "foryou://invite?ref=${me.friendCode}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SoftLoveDarkText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Friend Code: ${me.friendCode.ifBlank { "FY-NEW" }}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SoftLoveSecondaryText
                             )
                         }
                         IconButton(
                             onClick = {
+                                val inviteLink = "foryou://invite?ref=${me.friendCode}"
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("Friend Code", me.friendCode))
-                                viewModel.showToast("Friend Code copied!")
+                                cm.setPrimaryClip(ClipData.newPlainText("FOR YOU referral link", inviteLink))
+                                viewModel.showToast("Referral link copied!")
                             }
                         ) {
                             Icon(Icons.Filled.ContentCopy, contentDescription = "Copy Friend Code", tint = SoftLoveDeepPink)
@@ -179,7 +187,13 @@ fun FriendsScreen(
                             onClick = {
                                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, "Add me on FOR YOU! My Friend Code is: ${me.friendCode}")
+                                    putExtra(
+                                        Intent.EXTRA_TEXT,
+                                        "Join me on FOR YOU!\n" +
+                                            "My referral code: ${me.friendCode}\n" +
+                                            "Open invite in FOR YOU: foryou://invite?ref=${me.friendCode}\n" +
+                                            "If you don't have the app yet, download it here: https://github.com/sharmabalkishan/for-you-app/releases/tag/beta"
+                                    )
                                 }
                                 context.startActivity(Intent.createChooser(sendIntent, "Share Friend Code"))
                             }
