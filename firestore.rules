@@ -567,6 +567,61 @@ service cloud.firestore {
         incoming().keys().hasOnly(['reporterId', 'targetType', 'targetId', 'reason', 'createdAt']);
     }
 
+    // 11. Peer-to-peer audio/video call signaling.
+    // Media is never relayed or stored by Firestore; only SDP/ICE setup metadata is exchanged.
+    match /calls/{callId} {
+      function callChat() {
+        return get(/databases/$(database)/documents/chats/$(incoming().chatId)).data;
+      }
+      function isCallParticipant() {
+        return isSignedIn() && request.auth.uid in existing().participantUids;
+      }
+      allow get, list: if isCallParticipant();
+      allow create: if isSignedIn() && isValidId(callId) &&
+        incoming().callerId == request.auth.uid &&
+        incoming().participantUids is list &&
+        incoming().participantUids.size() == 2 &&
+        incoming().receiverId in incoming().participantUids &&
+        request.auth.uid in incoming().participantUids &&
+        incoming().receiverId != request.auth.uid &&
+        incoming().chatId is string &&
+        incoming().callType in ['audio', 'video'] &&
+        incoming().status == 'ringing' &&
+        isValidTs(incoming().createdAt) &&
+        isValidTs(incoming().updatedAt) &&
+        callChat().participantUids == incoming().participantUids &&
+        incoming().keys().hasOnly(['chatId', 'callerId', 'receiverId', 'participantUids', 'callType', 'status', 'createdAt', 'updatedAt']);
+      allow update: if isCallParticipant() &&
+        incoming().participantUids == existing().participantUids &&
+        incoming().callerId == existing().callerId &&
+        incoming().receiverId == existing().receiverId &&
+        incoming().chatId == existing().chatId &&
+        incoming().callType == existing().callType &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTs(incoming().updatedAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        (
+          (request.auth.uid == existing().receiverId && incoming().status in ['accepted', 'rejected']) ||
+          (request.auth.uid == existing().callerId && incoming().status in ['cancelled', 'ended']) ||
+          (request.auth.uid in existing().participantUids && incoming().status == 'ended')
+        );
+      allow delete: if false;
+
+      match /signals/{signalId} {
+        allow get, list: if isSignedIn() &&
+          request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participantUids;
+        allow create: if isSignedIn() && isValidId(signalId) &&
+          request.auth.uid in incoming().participantUids &&
+          incoming().participantUids == get(/databases/$(database)/documents/calls/$(callId)).data.participantUids &&
+          incoming().senderId == request.auth.uid &&
+          incoming().type in ['offer', 'answer', 'candidate'] &&
+          incoming().payload is string && incoming().payload.size() <= 20000 &&
+          isValidTs(incoming().createdAt) &&
+          incoming().keys().hasOnly(['senderId', 'participantUids', 'type', 'payload', 'createdAt']);
+        allow update, delete: if false;
+      }
+    }
+
     // 10. Real-Time User Presence & Ephemeral Typing Indicators
     match /userPresence/{userId} {
       allow get, list: if isSignedIn() && isValidId(userId);
