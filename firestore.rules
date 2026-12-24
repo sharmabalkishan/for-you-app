@@ -182,7 +182,7 @@ service cloud.firestore {
 
     function isValidChat(data) {
       return data.participantUids is list && data.participantUids.size() == 2 &&
-        data.theme in ['Soft Love', 'Pink', 'Purple', 'Blue', 'Dark', 'Classic'] &&
+        data.theme in ['Soft Love', 'Pink', 'Purple', 'Blue', 'Dark', 'Classic', 'Rose Gold', 'Lavender Dream', 'Peach Blossom', 'Sage Garden', 'Midnight Love', 'Cherry Blossom', 'Ocean Kiss', 'Butter Cream', 'Mocha Heart', 'Cotton Candy', 'Aurora'] &&
         data.status in ['active', 'request'] &&
         isOptString(data, 'lastMessage', 500) &&
         isOptString(data, 'lastSenderId', 128) &&
@@ -213,6 +213,7 @@ service cloud.firestore {
         isOptString(data, 'replyToText', 240) &&
         isOptBool(data, 'edited') &&
         isOptBool(data, 'deleted') &&
+        (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 2)) &&
         (!('deliveredBy' in data) || (data.deliveredBy is list && data.deliveredBy.size() <= 2)) &&
         (!('readBy' in data) || (data.readBy is list && data.readBy.size() <= 2));
     }
@@ -444,6 +445,16 @@ service cloud.firestore {
         allow create: if isOwner(userId) && isValidId(userId) &&
           incoming().userId == userId && isValidTs(incoming().createdAt) &&
           incoming().keys().hasOnly(['userId', 'createdAt']);
+        allow delete: if isOwner(userId) && isValidId(userId);
+      }
+
+      match /reactions/{userId} {
+        allow get, list: if isSignedIn();
+        allow create, update: if isOwner(userId) && isValidId(userId) &&
+          incoming().userId == userId &&
+          incoming().emoji in ['❤️', '😍', '😂', '🥹', '🔥', '👏', '💯', '✨'] &&
+          isValidTs(incoming().createdAt) &&
+          incoming().keys().hasOnly(['userId', 'emoji', 'actorName', 'createdAt']);
         allow delete: if isOwner(userId) && isValidId(userId);
       }
 
