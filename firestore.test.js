@@ -410,6 +410,34 @@ test("Peer-to-peer call signaling is limited to the two chat participants", asyn
   await assertSucceeds(bobDb.collection("calls").doc(callId).update({
     status: "accepted", updatedAt: pastTs(),
   }));
+
+  // Only the caller may cancel/end; the receiver cannot impersonate the caller.
+  await assertFails(bobDb.collection("calls").doc(callId).update({
+    status: "cancelled", updatedAt: pastTs(),
+  }));
+  // The caller cannot accept/reject on behalf of the receiver.
+  await assertFails(aliceDb.collection("calls").doc(callId).update({
+    status: "rejected", updatedAt: pastTs(),
+  }));
+  // Call participants and media type are immutable after creation.
+  await assertFails(bobDb.collection("calls").doc(callId).update({
+    receiverId: CHARLIE, updatedAt: pastTs(),
+  }));
+  await assertFails(bobDb.collection("calls").doc(callId).update({
+    callType: "video", updatedAt: pastTs(),
+  }));
+  // Signaling records are append-only and cannot be changed or removed.
+  await assertFails(
+    aliceDb.collection("calls").doc(callId).collection("signals").doc("offer_1")
+      .update({ payload: "tampered" })
+  );
+  await assertFails(
+    aliceDb.collection("calls").doc(callId).collection("signals").doc("offer_1").delete()
+  );
+
+  await assertSucceeds(aliceDb.collection("calls").doc(callId).update({
+    status: "ended", updatedAt: pastTs(),
+  }));
   await assertFails(charlieDb.collection("calls").doc(callId).update({
     status: "ended", updatedAt: pastTs(),
   }));
