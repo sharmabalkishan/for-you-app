@@ -1,8 +1,8 @@
-name: Build and publish For You APK
+name: Build and publish For You public beta
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [appcheck-play-integrity]
     paths:
       - 'app/**'
       - 'gradle/**'
@@ -26,31 +26,30 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
-      - name: Generate CI debug keystore
+      - name: Generate CI debug signing key
         run: |
           rm -f debug.keystore
           keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-      - name: Build debug APK
+      - name: Assemble debug APK
         run: gradle --no-daemon :app:assembleDebug --stacktrace
+      - name: Run unit tests
+        run: gradle --no-daemon :app:testDebugUnitTest
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: for-you-native-debug-apk
+          name: for-you-public-beta-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
-      - name: Publish public GitHub Release
+      - name: Publish public GitHub beta release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest
-          name: For You - Latest Android APK
+          tag_name: beta
+          name: For You - Public Beta
           body: |
-            Public Android beta build of For You.
-
-            Download For-You.apk below and install it on an Android device.
-            This is a debug-signed beta APK, not a Play Store release.
-          make_latest: true
+            Public beta build for testing. This is a debug-signed APK, not a Play Store release.
+            Device compatibility and live Firebase/Play Integrity configuration still require real-device verification.
+          prerelease: true
+          make_latest: false
           files: app/build/outputs/apk/debug/app-debug.apk
           fail_on_unmatched_files: true
-
-# Trigger the initial public APK build after enabling this release workflow.
