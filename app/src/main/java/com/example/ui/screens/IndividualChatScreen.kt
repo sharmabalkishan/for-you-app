@@ -93,6 +93,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.MediaUtils
@@ -596,6 +597,12 @@ fun IndividualChatScreen(
                     onOpenGame = {
                         if (msg.gameSessionId.isNotBlank()) onOpenGameSession(msg.gameSessionId)
                     },
+                    onReact = { emoji ->
+                        scope.launch {
+                            viewModel.chatRepo.reactToMessage(chatId, msg.id, emoji)
+                                .onFailure { viewModel.showToast("Could not react to message.") }
+                        }
+                    },
                     onOpenLocation = { lat, lng ->
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lng?q=$lat,$lng"))
                         context.startActivity(intent)
@@ -1026,9 +1033,11 @@ private fun ChatBubble(
     onAcceptGame: () -> Unit,
     onDeclineGame: () -> Unit,
     onOpenGame: () -> Unit,
+    onReact: (String?) -> Unit,
     onOpenLocation: (Double, Double) -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    var showFullMedia by remember { mutableStateOf(false) }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1084,6 +1093,7 @@ private fun ChatBubble(
                                         .fillMaxWidth()
                                         .height(180.dp)
                                         .clip(RoundedCornerShape(12.dp))
+                                        .clickable { showFullMedia = true }
                                 )
                             }
                             if (msg.text.isNotBlank()) {
@@ -1194,6 +1204,18 @@ private fun ChatBubble(
                     text = { Text("Reply") },
                     onClick = { menuExpanded = false; onReply() }
                 )
+                listOf("❤️", "😍", "😂", "🥹", "🔥", "👍", "😘", "💋").forEach { emoji ->
+                    DropdownMenuItem(
+                        text = { Text("$emoji  React") },
+                        onClick = { menuExpanded = false; onReact(emoji) }
+                    )
+                }
+                if (msg.reactions.isNotEmpty()) {
+                    DropdownMenuItem(
+                        text = { Text("Remove my reaction") },
+                        onClick = { menuExpanded = false; onReact(null) }
+                    )
+                }
                 if (isMine && msg.type == "text") {
                     DropdownMenuItem(
                         text = { Text("Edit") },
