@@ -6,13 +6,16 @@ import com.example.BuildConfig
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
-import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
+import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
 
 private const val TAG = "AppCheckInit"
 private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
-private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
+/**
+ * Returns the SDK-generated debug token only in debug builds.
+ * Production builds use Play Integrity and never expose a debug token.
+ */
 fun getAppCheckDebugSecret(context: Context): String? {
     if (!BuildConfig.DEBUG) return null
     val persistenceKey = FirebaseApp.getInstance().persistenceKey
@@ -28,35 +31,15 @@ fun configureAppCheck(context: Context) {
             FirebaseApp.initializeApp(context)
         }
 
-        if (BuildConfig.DEBUG) {
-            // The Firebase SDK generates and persists its debug secret in its own
-            // app-private SharedPreferences. Do not overwrite it from an Intent:
-            // doing so can make the registered secret change between launches.
-            Log.d(TAG, "Using the Firebase SDK's persisted App Check debug secret.")
-            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                DebugAppCheckProviderFactory.getInstance()
-            )
-            Log.d(TAG, "DebugAppCheckProviderFactory installed.")
+        val providerFactory = if (BuildConfig.DEBUG) {
+            Log.d(TAG, "Installing App Check debug provider for development builds.")
+            DebugAppCheckProviderFactory.getInstance()
         } else {
-            val resId = context.resources.getIdentifier(
-                RECAPTCHA_SITE_KEY_RES,
-                "string",
-                context.packageName
-            )
-            if (resId != 0) {
-                val siteKey = context.getString(resId)
-                if (siteKey.isNotBlank() && siteKey != "recaptcha-site-key-pending-publish") {
-                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                        RecaptchaAppCheckProviderFactory.getInstance(siteKey)
-                    )
-                    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
-                } else {
-                    Log.w(TAG, "recaptcha_site_key is blank or pending publish.")
-                }
-            } else {
-                Log.e(TAG, "recaptcha_site_key string resource not found.")
-            }
+            Log.d(TAG, "Installing Play Integrity App Check provider for production builds.")
+            PlayIntegrityAppCheckProviderFactory.getInstance()
         }
+
+        FirebaseAppCheck.getInstance().installAppCheckProviderFactory(providerFactory)
     } catch (e: Exception) {
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
     }
