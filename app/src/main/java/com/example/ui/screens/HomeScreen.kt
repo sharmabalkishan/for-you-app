@@ -128,6 +128,7 @@ fun HomeScreen(
     val blockedUids = remember(blockedUsers) { blockedUsers.map { it.blockedUid }.toSet() }
 
     var commentTargetPost by remember { mutableStateOf<Post?>(null) }
+    var shareTargetPost by remember { mutableStateOf<Post?>(null) }
     var deleteTargetPost by remember { mutableStateOf<Post?>(null) }
     var reportTargetPost by remember { mutableStateOf<Post?>(null) }
     var reportReason by remember { mutableStateOf("Spam or inappropriate content") }
@@ -308,13 +309,7 @@ fun HomeScreen(
                                     cm.setPrimaryClip(ClipData.newPlainText("For You Post", "foryou://post/${post.id}"))
                                     viewModel.showToast("Post link copied!")
                                 },
-                                onShare = {
-                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, "${post.authorName}: ${post.caption}")
-                                    }
-                                    context.startActivity(Intent.createChooser(shareIntent, "Share post"))
-                                },
+                                onShare = { shareTargetPost = post },
                                 onReport = { reportTargetPost = post },
                                 onDelete = { deleteTargetPost = post }
                             )
@@ -374,6 +369,58 @@ fun HomeScreen(
             },
             dismissButton = {
                 TextButton(onClick = { storyCaptionDialogUri = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Share post internally with a friend or externally through Android's share sheet.
+    shareTargetPost?.let { post ->
+        val shareFriends = remember(directory, friendUids) {
+            directory.filter { it.userId in friendUids }.sortedBy { it.fullName.lowercase() }
+        }
+        AlertDialog(
+            onDismissRequest = { shareTargetPost = null },
+            containerColor = Color.White,
+            title = { Text("Share post", color = SoftLoveDarkText) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Share with a For You friend", color = SoftLoveSecondaryText)
+                    if (shareFriends.isEmpty()) {
+                        Text("Add a friend to share posts inside For You.", color = SoftLoveSecondaryText)
+                    } else {
+                        shareFriends.take(12).forEach { friend ->
+                            TextButton(
+                                onClick = {
+                                    scope.launch {
+                                        val chat = viewModel.chatRepo.ensureChat(friend.userId, true)
+                                        chat.onSuccess { chatId ->
+                                            val body = "Shared a post by ${post.authorName}: ${post.caption}\nPost: foryou://post/${post.id}"
+                                            viewModel.chatRepo.sendMessage(chatId, friend.userId, "text", body)
+                                                .onSuccess { viewModel.showToast("Post shared with ${friend.fullName}.") }
+                                                .onFailure { viewModel.showToast("Could not share post.") }
+                                        }.onFailure { viewModel.showToast("Could not open chat.") }
+                                        shareTargetPost = null
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(friend.fullName, color = SoftLoveDeepPink) }
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, "${post.authorName}: ${post.caption}\nPost: foryou://post/${post.id}")
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, "Share post"))
+                            shareTargetPost = null
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Share to other apps", color = SoftLoveDeepPink) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { shareTargetPost = null }) { Text("Close", color = SoftLoveSecondaryText) }
             }
         )
     }
