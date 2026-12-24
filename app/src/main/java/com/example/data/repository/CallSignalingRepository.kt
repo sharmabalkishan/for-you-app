@@ -12,7 +12,7 @@ import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
 /**
- * Firestore is used only for WebRTC call setup/signaling. Audio and video travel
+ * Firestore is used only for WebRTC voice-call setup/signaling. Audio travels
  * peer-to-peer; no media is uploaded to Firestore or a paid relay.
  */
 data class CallSession(
@@ -61,7 +61,7 @@ class CallSignalingRepository(
             } }
 
     suspend fun startCall(chatId: String, receiverId: String, callType: String): String {
-        require(callType == "audio" || callType == "video") { "Unsupported call type." }
+        require(callType == "audio") { "Only voice calls are supported." }
         val callerId = uid()
         require(receiverId.isNotBlank() && receiverId != callerId) { "Invalid call recipient." }
         val callId = "call_${UUID.randomUUID().toString().replace("-", "")}"
