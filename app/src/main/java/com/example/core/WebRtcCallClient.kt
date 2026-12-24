@@ -26,8 +26,8 @@ class WebRtcCallClient(
     private val audioModule = JavaAudioDeviceModule.builder(appContext).createAudioDeviceModule()
     private val factory: PeerConnectionFactory
     private val peer: PeerConnection
-    private val audioSource: AudioSource
-    private val audioTrack: AudioTrack
+    private lateinit var audioSource: AudioSource
+    private lateinit var audioTrack: AudioTrack
     private val seenCandidates = mutableSetOf<String>()
     private var closed = false
 
