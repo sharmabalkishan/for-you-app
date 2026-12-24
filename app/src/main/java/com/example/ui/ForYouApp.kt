@@ -157,6 +157,7 @@ fun ForYouAppRoot(
     val user = currentUser
     if (user == null || isCreatingAccount) {
         AuthScreen(
+            initialReferralCode = deepLink?.referralCode.orEmpty(),
             onAuthSuccess = {
                 currentUser = auth.currentUser
             },
