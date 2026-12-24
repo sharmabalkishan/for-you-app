@@ -26,8 +26,18 @@ jobs:
           keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
       - name: Assemble debug APK
         run: gradle :app:assembleDebug
-      - name: Run unit tests
-        run: gradle :app:testDebugUnitTest
+      - name: Run unit tests (retry transient Maven rate limits)
+        run: |
+          for attempt in 1 2 3; do
+            if gradle --no-configuration-cache :app:testDebugUnitTest; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Unit test dependency download failed; retrying in $((attempt * 20)) seconds..."
+              sleep $((attempt * 20))
+            fi
+          done
+          exit 1
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
