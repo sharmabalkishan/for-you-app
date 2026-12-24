@@ -1198,6 +1198,14 @@ private fun ChatBubble(
                             }
                         }
                     }
+                    if (msg.reactions.isNotEmpty()) {
+                        Text(
+                            text = msg.reactions.values.joinToString("  "),
+                            color = txtColor,
+                            fontSize = 13.sp,
+                            modifier = Modifier.align(Alignment.End)
+                        )
+                    }
                 }
             }
 
