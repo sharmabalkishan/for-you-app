@@ -690,8 +690,7 @@ fun PostFeedCard(
                         .background(SoftLoveLightPink.copy(alpha = 0.3f))
                         .pointerInput(post.id, isLiked, likeInFlight) {
                             detectTapGestures(
-                                onDoubleTap = { if (!isLiked) performLike() },
-                                onLongPress = { showPostReactionPicker = true }
+                                onDoubleTap = { if (!isLiked) performLike() }
                             )
                         }
                 ) {
@@ -750,9 +749,17 @@ fun PostFeedCard(
                     .padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    modifier = Modifier.testTag("like_post_button_${post.id}"),
-                    onClick = { performLike() }
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("like_post_button_${post.id}")
+                        .pointerInput(post.id, isLiked, likeInFlight) {
+                            detectTapGestures(
+                                onTap = { performLike() },
+                                onLongPress = { showPostReactionPicker = true }
+                            )
+                        },
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
