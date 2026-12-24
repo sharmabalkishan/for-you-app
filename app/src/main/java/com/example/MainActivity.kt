@@ -36,6 +36,7 @@ import com.google.firebase.appcheck.FirebaseAppCheck
 data class LaunchDeepLink(
     val chatId: String = "",
     val otherUid: String = "",
+    val postId: String = "",
     val nonce: Long = System.currentTimeMillis()
 )
 
@@ -140,8 +141,17 @@ class MainActivity : ComponentActivity() {
         intent ?: return
         val chatId = intent.getStringExtra(ForYouMessagingService.EXTRA_OPEN_CHAT_ID).orEmpty()
         val otherUid = intent.getStringExtra(ForYouMessagingService.EXTRA_OPEN_OTHER_UID).orEmpty()
-        if (chatId.isNotBlank()) {
-            deepLinkState.value = LaunchDeepLink(chatId = chatId, otherUid = otherUid)
+        val postId = intent.data
+            ?.takeIf { it.scheme == "foryou" && it.host == "post" }
+            ?.pathSegments
+            ?.firstOrNull()
+            .orEmpty()
+        if (chatId.isNotBlank() || postId.isNotBlank()) {
+            deepLinkState.value = LaunchDeepLink(
+                chatId = chatId,
+                otherUid = otherUid,
+                postId = postId
+            )
         }
     }
 
