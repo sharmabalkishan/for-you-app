@@ -75,11 +75,15 @@ class CallSignalingRepository(
         require(type in setOf("offer", "answer", "candidate")) { "Invalid call signal." }
         require(payload.isNotBlank() && payload.length <= 20_000) { "Call signal is too large." }
         val senderId = uid()
+        val call = db.collection("calls").document(callId).get().await()
+        val participants = call.get("participantUids") as? List<*>
+            ?: throw IllegalStateException("Call session not found.")
+        require(senderId in participants.filterIsInstance<String>()) { "You are not a participant in this call." }
         db.collection("calls").document(callId).collection("signals").document()
             .set(
                 mapOf(
                     "senderId" to senderId,
-                    "participantUids" to listOfNotNull(senderId),
+                    "participantUids" to participants,
                     "type" to type,
                     "payload" to payload,
                     "createdAt" to FieldValue.serverTimestamp()
