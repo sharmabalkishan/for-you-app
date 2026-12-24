@@ -215,6 +215,15 @@ fun IndividualChatScreen(
     var muted by remember { mutableStateOf(false) }
     var callSession by remember { mutableStateOf<FirebaseWebRtcCallSession?>(null) }
     var pendingIncomingCall by remember { mutableStateOf<CallSession?>(null) }
+
+    fun handleCallState(state: String) {
+        if (state.startsWith("failed:")) {
+            callError = state.removePrefix("failed:").trim()
+            callStatus = "failed"
+        } else {
+            callStatus = state
+        }
+    }
     val incomingCalls by viewModel.incomingCallsState.collectAsStateWithLifecycle()
     val incomingForChat = incomingCalls.firstOrNull { it.chatId == chatId && it.callerId == otherUid }
     val microphonePermission = rememberLauncherForActivityResult(
@@ -232,7 +241,7 @@ fun IndividualChatScreen(
                         callStatus = "connecting"
                         callSession = FirebaseWebRtcCallSession.create(
                             context, incoming.id, me.userId, false, viewModel.callRepo, scope,
-                            onState = { callStatus = it },
+                            onState = ::handleCallState
                             onError = { callError = it }
                         ).also { it.connect() }
                     }
