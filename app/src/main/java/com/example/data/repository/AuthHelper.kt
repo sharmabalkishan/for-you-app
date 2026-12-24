@@ -148,7 +148,8 @@ suspend fun signUpWithEmail(
     fullName: String,
     username: String,
     email: String,
-    password: String
+    password: String,
+    referralCode: String = ""
 ): Result<Unit> {
     val cleanName = fullName.trim().take(80)
     val cleanUser = username.trim().lowercase().replace(Regex("[^a-z0-9._]"), "").take(40)
@@ -172,8 +173,25 @@ suspend fun signUpWithEmail(
 
         val db = getAppFirestore(context)
         val friendCode = generateFriendCode()
+        val cleanReferralCode = referralCode.trim().uppercase(Locale.ROOT).take(24)
+        val referrerUid = if (cleanReferralCode.isNotBlank()) {
+            try {
+                val match = db.collection("directory")
+                    .whereEqualTo("friendCode", cleanReferralCode)
+                    .limit(1)
+                    .get()
+                    .await()
+                    .documents
+                    .firstOrNull()
+                match?.getString("userId")?.takeIf { it.isNotBlank() && it != uid }
+            } catch (lookupError: Exception) {
+                Log.w("Auth", "Referral lookup skipped: ${lookupError.message}")
+                null
+            }
+        } else null
 
-        // Fields strictly compatible with both current and hardened firestore.rules (no voice_* fields)
+        // Fields strictly compatible with current firestore.rules; referral fields are added only for a valid inviter.
+
         val userMap = hashMapOf<String, Any>(
             "userId" to uid,
             "fullName" to cleanName,
@@ -218,9 +236,25 @@ suspend fun signUpWithEmail(
             "updatedAt" to FieldValue.serverTimestamp()
         )
 
+        referrerUid?.let { inviterUid ->
+            userMap["referredByUid"] = inviterUid
+            userMap["referredByCode"] = cleanReferralCode
+        }
+
         val batch = db.batch()
         batch.set(db.collection("users").document(uid), userMap)
         batch.set(db.collection("directory").document(uid), dirMap)
+        referrerUid?.let { inviterUid ->
+            batch.set(
+                db.collection("referrals").document(uid),
+                mapOf(
+                    "referrerUid" to inviterUid,
+                    "refereeUid" to uid,
+                    "referralCode" to cleanReferralCode,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }
         batch.commit().await()
 
         // Initialize AI companions Sanvi & Jordan welcome chats (best-effort)
