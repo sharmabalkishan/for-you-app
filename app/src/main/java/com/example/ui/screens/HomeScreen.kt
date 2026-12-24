@@ -129,6 +129,8 @@ fun HomeScreen(
     val directory by viewModel.directoryState.collectAsStateWithLifecycle()
     val blockedUsers by viewModel.blockedUsersState.collectAsStateWithLifecycle()
 
+    var openedPost by remember { mutableStateOf<Post?>(null) }
+
     LaunchedEffect(openPostId, postsState) {
         val requestedId = openPostId ?: return@LaunchedEffect
         val loadedPosts = (postsState as? UiState.Success)?.data ?: return@LaunchedEffect
@@ -146,7 +148,6 @@ fun HomeScreen(
     val blockedUids = remember(blockedUsers) { blockedUsers.map { it.blockedUid }.toSet() }
 
     var commentTargetPost by remember { mutableStateOf<Post?>(null) }
-    var openedPost by remember { mutableStateOf<Post?>(null) }
     var shareTargetPost by remember { mutableStateOf<Post?>(null) }
     var deleteTargetPost by remember { mutableStateOf<Post?>(null) }
     var reportTargetPost by remember { mutableStateOf<Post?>(null) }
