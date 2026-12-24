@@ -596,7 +596,7 @@ service cloud.firestore {
         request.auth.uid in incoming().participantUids &&
         incoming().receiverId != request.auth.uid &&
         incoming().chatId is string &&
-        incoming().callType in ['audio', 'video'] &&
+        incoming().callType == 'audio' &&
         incoming().status == 'ringing' &&
         isValidTs(incoming().createdAt) &&
         isValidTs(incoming().updatedAt) &&
