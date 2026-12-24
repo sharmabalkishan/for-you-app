@@ -382,8 +382,6 @@ test("Peer-to-peer call signaling is limited to the two chat participants", asyn
   await assertSucceeds(bobDb.collection("calls").doc(callId).get());
   await assertSucceeds(
     bobDb.collection("calls")
-      .where("receiverId", "==", BOB)
-      .where("status", "==", "ringing")
       .where("participantUids", "array-contains", BOB)
       .get()
   );
