@@ -257,11 +257,9 @@ fun IndividualChatScreen(
 
     fun requestAudioCall(incoming: CallSession? = null) {
         pendingIncomingCall = incoming
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
-        } else {
-            microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
-        }
+        // RequestPermission immediately returns GRANTED when permission is already held,
+        // so one path safely handles both first-time and repeat calls.
+        microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
     }
 
     fun endAudioCall(status: String = "ended") {
