@@ -81,7 +81,7 @@ class WebRtcCallClient(
             override fun onRenegotiationNeeded() = Unit
             override fun onAddTrack(receiver: RtpReceiver, streams: Array<out org.webrtc.MediaStream>) = Unit
             override fun onTrack(transceiver: org.webrtc.RtpTransceiver) = Unit
-        }) ?: error("Could not create WebRTC peer connection.")
+        }) ?: error("Could not create WebRTC peer connection."))
         val source = factory.createAudioSource(MediaConstraints())
         val track = factory.createAudioTrack("foryou-audio", source)
         audioSource = source
