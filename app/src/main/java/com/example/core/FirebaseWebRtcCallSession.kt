@@ -42,9 +42,13 @@ class FirebaseWebRtcCallSession private constructor(
         callStateJob = scope.launch {
             signaling.observeCall(callId).collect { call ->
                 when (call?.status) {
-                    "rejected", "cancelled", "ended" -> {
+                    "rejected" -> {
                         close()
-                        reportState(if (call.status == "rejected") "rejected" else "ended")
+                        reportState("rejected")
+                    }
+                    "cancelled", "ended" -> {
+                        close()
+                        reportState("ended")
                     }
                 }
             }
