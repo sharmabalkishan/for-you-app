@@ -54,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,6 +108,7 @@ private fun sanitizeUsername(input: String): String =
 
 @Composable
 fun AuthScreen(
+    initialReferralCode: String = "",
     onAuthSuccess: () -> Unit,
     onAccountCreationInProgress: (Boolean) -> Unit = {}
 ) {
@@ -127,6 +129,13 @@ fun AuthScreen(
     var signUpEmail by rememberSaveable { mutableStateOf("") }
     var signUpPassword by rememberSaveable { mutableStateOf("") }
     var confirmPassword by rememberSaveable { mutableStateOf("") }
+    var referralCode by rememberSaveable { mutableStateOf(initialReferralCode) }
+    LaunchedEffect(initialReferralCode) {
+        if (initialReferralCode.isNotBlank()) {
+            referralCode = initialReferralCode.uppercase(Locale.ROOT).take(24)
+            activeTab = AuthTab.CREATE_ACCOUNT
+        }
+    }
     var signUpPasswordVisible by remember { mutableStateOf(false) }
     var confirmPasswordVisible by remember { mutableStateOf(false) }
 
@@ -187,7 +196,8 @@ fun AuthScreen(
                         fullName = cleanName,
                         username = cleanUser,
                         email = email,
-                        password = signUpPassword
+                        password = signUpPassword,
+                        referralCode = referralCode
                     )
                     isLoading = false
                     result.fold(
@@ -519,6 +529,25 @@ fun AuthScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("auth_username_input")
+                                )
+
+                                OutlinedTextField(
+                                    value = referralCode,
+                                    onValueChange = { referralCode = it.uppercase(Locale.ROOT).take(24) },
+                                    label = { Text("Referral Code (optional)") },
+                                    singleLine = true,
+                                    enabled = !isLoading,
+                                    leadingIcon = { Icon(Icons.Filled.AlternateEmail, contentDescription = null) },
+                                    keyboardOptions = KeyboardOptions(
+                                        capitalization = KeyboardCapitalization.Characters,
+                                        keyboardType = KeyboardType.Ascii,
+                                        imeAction = ImeAction.Next
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = fieldColors,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("auth_referral_code_input")
                                 )
 
                                 OutlinedTextField(
