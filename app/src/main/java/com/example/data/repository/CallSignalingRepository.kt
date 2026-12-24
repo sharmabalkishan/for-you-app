@@ -43,6 +43,7 @@ class CallSignalingRepository(
         db.collection("calls")
             .whereEqualTo("receiverId", myUid)
             .whereEqualTo("status", "ringing")
+            .whereArrayContains("participantUids", myUid)
             .snapshots()
             .map { snap -> snap.documents.mapNotNull { doc ->
                 doc.toObject(CallSession::class.java)?.copy(id = doc.id)
@@ -55,6 +56,7 @@ class CallSignalingRepository(
 
     fun observeSignals(callId: String): Flow<List<CallSignal>> =
         db.collection("calls").document(callId).collection("signals")
+            .whereArrayContains("participantUids", uid())
             .snapshots()
             .map { snap -> snap.documents.mapNotNull { doc ->
                 doc.toObject(CallSignal::class.java)?.copy(id = doc.id)
