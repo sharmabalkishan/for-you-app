@@ -1,0 +1,57 @@
+name: Verify permanent signing key
+on:
+  push:
+    branches: [fix/restore-social-features-dec-2026]
+    paths:
+      - '.github/workflows/verify-permanent-signing.yml'
+      - 'app/**'
+      - 'gradle/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  signed-apk:
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+      - name: Require permanent signing secrets
+        shell: bash
+        run: |
+          test -n "$KEYSTORE_BASE64"
+          test -n "$STORE_PASSWORD"
+          test -n "$KEY_PASSWORD"
+      - name: Restore and verify permanent keystore
+        shell: bash
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+          keytool -list -keystore my-upload-key.jks -storepass "$STORE_PASSWORD" -alias upload >/dev/null
+          keytool -exportcert -keystore my-upload-key.jks -storepass "$STORE_PASSWORD" -alias upload -file signing-cert.der
+          sha256sum signing-cert.der
+      - name: Build release APK signed with permanent key
+        run: gradle --no-daemon :app:assembleRelease --stacktrace
+      - name: Verify APK certificate
+        run: |
+          apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
+      - name: Upload signed APK for verification only
+        uses: actions/upload-artifact@v4
+        with:
+          name: for-you-new-key-verification
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 7
