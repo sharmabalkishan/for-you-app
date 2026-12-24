@@ -3,6 +3,8 @@ const { initializeApp } = require("firebase-admin/app");
 const { getFirestore } = require("firebase-admin/firestore");
 const { getMessaging } = require("firebase-admin/messaging");
 const logger = require("firebase-functions/logger");
+const { defineSecret } = require("firebase-functions/params");
+const { onCall, HttpsError } = require("firebase-functions/v2/https");
 
 initializeApp();
 
@@ -229,5 +231,71 @@ exports.notifyIncomingAudioCallCreated = onDocumentCreated(
       successCount: result.successCount,
       failureCount: result.failureCount,
     });
+  }
+);
+
+
+// Cloudflare TURN credentials are generated only on the trusted server.
+// Never place TURN_KEY_ID or TURN_KEY_API_TOKEN in the Android app or source.
+const turnKeyId = defineSecret("TURN_KEY_ID");
+const turnKeyApiToken = defineSecret("TURN_KEY_API_TOKEN");
+
+exports.getVoiceCallIceServers = onCall(
+  {
+    secrets: [turnKeyId, turnKeyApiToken],
+    timeoutSeconds: 15,
+    memory: "256MiB",
+  },
+  async (request) => {
+    if (!request.auth?.uid) {
+      throw new HttpsError("unauthenticated", "Sign in before requesting call credentials.");
+    }
+
+    const keyId = turnKeyId.value();
+    const keySecret = turnKeyApiToken.value();
+    if (!keyId || !keySecret) {
+      logger.error("TURN credentials are not configured.");
+      throw new HttpsError("failed-precondition", "Voice relay service is not configured.");
+    }
+
+    let response;
+    try {
+      response = await fetch(
+        `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(keyId)}/credentials/generate-ice-servers`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${keySecret}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ ttl: 3600 }),
+          signal: AbortSignal.timeout(10000),
+        }
+      );
+    } catch (error) {
+      logger.warn("TURN credential provider request failed.", {
+        uid: request.auth.uid,
+        message: error?.message || "network error",
+      });
+      throw new HttpsError("unavailable", "Could not prepare secure voice-call networking.");
+    }
+
+    if (!response.ok) {
+      logger.error("TURN provider rejected credential request.", {
+        status: response.status,
+        uid: request.auth.uid,
+      });
+      throw new HttpsError("unavailable", "Secure voice-call networking is temporarily unavailable.");
+    }
+
+    const payload = await response.json();
+    if (!Array.isArray(payload?.iceServers) || payload.iceServers.length === 0) {
+      logger.error("TURN provider returned an invalid ICE server response.");
+      throw new HttpsError("internal", "Voice relay returned an invalid configuration.");
+    }
+
+    // Return only the short-lived ICE server configuration. The long-lived
+    // Cloudflare key secret is never returned to the caller.
+    return { iceServers: payload.iceServers, expiresInSeconds: 3600 };
   }
 );
