@@ -114,7 +114,9 @@ fun HomeScreen(
     me: UserProfile,
     onCreatePost: () -> Unit,
     onOpenStory: (List<Story>, Int) -> Unit,
-    onOpenProfile: (String) -> Unit
+    onOpenProfile: (String) -> Unit,
+    openPostId: String? = null,
+    onPostOpened: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -127,10 +129,24 @@ fun HomeScreen(
     val directory by viewModel.directoryState.collectAsStateWithLifecycle()
     val blockedUsers by viewModel.blockedUsersState.collectAsStateWithLifecycle()
 
+    LaunchedEffect(openPostId, postsState) {
+        val requestedId = openPostId ?: return@LaunchedEffect
+        val loadedPosts = (postsState as? UiState.Success)?.data ?: return@LaunchedEffect
+        val match = loadedPosts.firstOrNull { it.id == requestedId }
+        if (match != null) {
+            openedPost = match
+            onPostOpened()
+        } else {
+            viewModel.showToast("This post is not available to your account.")
+            onPostOpened()
+        }
+    }
+
     val friendUids = remember(friendships) { viewModel.friendUidsFrom(friendships) }
     val blockedUids = remember(blockedUsers) { blockedUsers.map { it.blockedUid }.toSet() }
 
     var commentTargetPost by remember { mutableStateOf<Post?>(null) }
+    var openedPost by remember { mutableStateOf<Post?>(null) }
     var shareTargetPost by remember { mutableStateOf<Post?>(null) }
     var deleteTargetPost by remember { mutableStateOf<Post?>(null) }
     var reportTargetPost by remember { mutableStateOf<Post?>(null) }
@@ -372,6 +388,39 @@ fun HomeScreen(
             },
             dismissButton = {
                 TextButton(onClick = { storyCaptionDialogUri = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    openedPost?.let { post ->
+        AlertDialog(
+            onDismissRequest = { openedPost = null },
+            containerColor = Color.White,
+            title = { Text(post.authorName, color = SoftLoveDarkText) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (post.mediaUrls.isNotEmpty()) {
+                        MediaImage(
+                            mediaUrl = post.mediaUrls.first(),
+                            contentDescription = post.caption,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                        )
+                    }
+                    Text(post.caption, color = SoftLoveDarkText)
+                    Text(
+                        "${post.likesCount} likes • ${post.commentsCount} comments",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SoftLoveSecondaryText
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { openedPost = null }) {
+                    Text("Close", color = SoftLoveDeepPink)
+                }
             }
         )
     }
