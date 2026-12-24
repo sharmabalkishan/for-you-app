@@ -464,6 +464,9 @@ fun PostFeedCard(
     val likesFlow = remember(post.id) { viewModel.socialRepo.observePostLikes(post.id) }
     val likedBy by likesFlow.collectAsStateWithLifecycle(initialValue = emptySet())
     val serverLiked = viewer.userId in likedBy
+    val postReactionsFlow = remember(post.id) { viewModel.socialRepo.observePostReactions(post.id) }
+    val postReactions by postReactionsFlow.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val myReaction = postReactions[viewer.userId]
 
     var optimisticLiked by remember(post.id) { mutableStateOf<Boolean?>(null) }
     var optimisticCount by remember(post.id) { mutableStateOf<Long?>(null) }
@@ -491,8 +494,8 @@ fun PostFeedCard(
             .fillMaxWidth()
             .clickable { onPostTapped() },
         shape = RoundedCornerShape(22.dp),
-        color = Color.White,
-        border = BorderStroke(1.dp, SoftLoveBorder),
+        color = Color(0xFFFFFBFD),
+        border = BorderStroke(1.dp, Color(0xFFF2DCE5)),
         shadowElevation = 2.dp
     ) {
         Column {
@@ -745,6 +748,35 @@ fun PostFeedCard(
                     style = MaterialTheme.typography.titleSmall,
                     color = SoftLoveDarkText
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf("❤️", "😍", "😂", "🥹", "🔥", "👏", "✨").forEach { emoji ->
+                        val selected = myReaction == emoji
+                        Surface(
+                            modifier = Modifier.clickable {
+                                scope.launch {
+                                    viewModel.socialRepo.reactToPost(post, viewer, if (selected) null else emoji)
+                                        .onFailure { viewModel.showToast("Could not add reaction.") }
+                                }
+                            },
+                            color = if (selected) Color(0xFFFFE0EA) else Color(0xFFF8F1F5),
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, if (selected) SoftLoveDeepPink else Color(0xFFEEDDE5))
+                        ) {
+                            Text(emoji, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp), fontSize = 16.sp)
+                        }
+                    }
+                }
+                if (postReactions.isNotEmpty()) {
+                    Text(
+                        text = postReactions.values.groupingBy { it }.eachCount()
+                            .entries.sortedByDescending { it.value }.joinToString("  ") { "${it.key} ${it.value}" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SoftLoveSecondaryText
+                    )
+                }
                 if (post.mediaUrls.isNotEmpty() && post.caption.isNotBlank()) {
                     Text(
                         text = "${post.authorUsername}  ${post.caption}",
