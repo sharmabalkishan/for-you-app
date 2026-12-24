@@ -211,6 +211,7 @@ fun IndividualChatScreen(
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
 
     var activeCallId by remember(chatId) { mutableStateOf<String?>(null) }
+    var isStartingCall by remember(chatId) { mutableStateOf(false) }
     var callStatus by remember { mutableStateOf("idle") }
     var callError by remember { mutableStateOf<String?>(null) }
     var muted by remember { mutableStateOf(false) }
@@ -241,6 +242,7 @@ fun IndividualChatScreen(
         val incoming = pendingIncomingCall
         pendingIncomingCall = null
         if (!granted) {
+            isStartingCall = false
             viewModel.showToast("Microphone permission is required for audio calls.")
             if (incoming != null) {
                 scope.launch {
@@ -261,7 +263,8 @@ fun IndividualChatScreen(
                             onError = { error -> callError = error; callStatus = "failed" }
                         ).also { it.connect() }
                     }
-                    .onFailure { callError = it.localizedMessage ?: "Could not accept call." }
+                    .onFailure { callError = it.localizedMessage ?: "Could not accept call."; viewModel.showToast(callError!!) }
+                isStartingCall = false
             }
         } else {
             scope.launch {
@@ -276,12 +279,15 @@ fun IndividualChatScreen(
                             onError = { error -> callError = error; callStatus = "failed" }
                         ).also { it.connect() }
                     }
-                    .onFailure { callError = it.localizedMessage ?: "Could not start call." }
+                    .onFailure { callError = it.localizedMessage ?: "Could not start call."; viewModel.showToast(callError!!) }
+                isStartingCall = false
             }
         }
     }
 
     fun requestAudioCall(incoming: CallSession? = null) {
+        if (isStartingCall || activeCallId != null) return
+        isStartingCall = true
         pendingIncomingCall = incoming
         // RequestPermission immediately returns GRANTED when permission is already held,
         // so one path safely handles both first-time and repeat calls.
@@ -541,7 +547,7 @@ fun IndividualChatScreen(
 
                     IconButton(
                         onClick = { requestAudioCall() },
-                        enabled = activeCallId == null
+                        enabled = activeCallId == null && !isStartingCall
                     ) {
                         Icon(Icons.Filled.Call, contentDescription = "Start audio call", tint = if (isDark) SoftLoveLightPink else SoftLoveDeepPink)
                     }
