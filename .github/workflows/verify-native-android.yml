@@ -1,5 +1,7 @@
 name: Verify native Android app
 on:
+  push:
+    branches: [fix/restore-social-features-dec-2026]
   pull_request:
     branches: [main]
   workflow_dispatch:
