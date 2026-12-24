@@ -19,6 +19,7 @@ class FirebaseWebRtcCallSession private constructor(
     private val signaling: CallSignalingRepository,
     private val scope: CoroutineScope,
     private val client: WebRtcCallClient,
+    private val onState: (String) -> Unit,
     private val onError: (String) -> Unit
 ) {
     private val seenSignalIds = mutableSetOf<String>()
@@ -124,7 +125,7 @@ class FirebaseWebRtcCallSession private constructor(
                 onState = onState
             )
             return FirebaseWebRtcCallSession(
-                callId, myUid, isCaller, signaling, scope, client, onError
+                callId, myUid, isCaller, signaling, scope, client, onState, onError
             )
         }
     }
