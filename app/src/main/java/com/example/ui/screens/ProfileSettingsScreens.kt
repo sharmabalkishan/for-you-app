@@ -266,7 +266,7 @@ fun SettingsScreen(
         ) {
             SettingsCard("App Updates") {
                 Text(
-                    "Check the official FOR YOU release page for the latest version. Checking does not change your account or cloud data.",
+                    "Open the latest signed Android build. Download its APK artifact and install it over this app; your account and cloud data stay on Firebase.",
                     color = SoftLoveSecondaryText,
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -274,14 +274,14 @@ fun SettingsScreen(
                     onClick = {
                         val updateIntent = Intent(
                             Intent.ACTION_VIEW,
-                            Uri.parse("https://github.com/sharmabalkishan/for-you-app/releases/latest")
+                            Uri.parse("https://github.com/sharmabalkishan/for-you-app/actions/workflows/android-apk.yml")
                         )
                         context.startActivity(updateIntent)
                     },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Check for updates", color = SoftLoveDeepPink)
+                    Text("Open latest update build", color = SoftLoveDeepPink)
                 }
                 Text(
                     "Updates are signed with the same certificate as the recent APK you provided. Install over the existing app; do not uninstall it. If Android reports a signature conflict, cancel the install and keep your current app.",
