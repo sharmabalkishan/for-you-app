@@ -1231,4 +1231,21 @@ private fun ChatBubble(
             }
         }
     }
+    if (showFullMedia && msg.mediaUrl.isNotBlank()) {
+        Dialog(onDismissRequest = { showFullMedia = false }) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .clickable { showFullMedia = false },
+                contentAlignment = Alignment.Center
+            ) {
+                MediaImage(
+                    mediaUrl = msg.mediaUrl,
+                    contentDescription = "Full size media",
+                    modifier = Modifier.fillMaxWidth().fillMaxSize()
+                )
+            }
+        }
+    }
 }
