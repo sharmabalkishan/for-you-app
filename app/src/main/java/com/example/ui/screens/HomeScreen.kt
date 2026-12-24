@@ -188,7 +188,7 @@ fun HomeScreen(
                 .fillMaxSize()
                 .widthIn(max = 600.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp, start = 12.dp, end = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             // 1. Stories Row
             item(key = "stories_row") {
@@ -617,8 +617,8 @@ fun PostFeedCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onPostTapped() },
-        shape = RoundedCornerShape(22.dp),
-        color = Color(0xFFFFFBFD),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, Color(0xFFF2DCE5)),
         shadowElevation = 2.dp
     ) {
@@ -627,13 +627,13 @@ fun PostFeedCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 UserAvatar(
                     name = post.authorName,
                     photoUrl = post.authorPhotoUrl,
-                    size = 42.dp,
+                    size = 38.dp,
                     modifier = Modifier.clickable { onOpenProfile() }
                 )
                 Spacer(modifier = Modifier.width(10.dp))
@@ -855,7 +855,7 @@ fun PostFeedCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                    .padding(start = 11.dp, end = 11.dp, bottom = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
