@@ -78,6 +78,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.input.pointer.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -530,6 +532,30 @@ fun PostFeedCard(
     val isLiked = optimisticLiked ?: serverLiked
     val displayLikeCount = (optimisticCount ?: post.likesCount).coerceAtLeast(0L)
     var menuExpanded by remember { mutableStateOf(false) }
+    var showPostReactionPicker by remember { mutableStateOf(false) }
+
+    val performLike: () -> Unit = {
+        if (!likeInFlight) {
+            val targetLiked = !isLiked
+            val prevCount = displayLikeCount
+            val nextCount = if (targetLiked) prevCount + 1L else (prevCount - 1L).coerceAtLeast(0L)
+            optimisticLiked = targetLiked
+            optimisticCount = nextCount
+            likeInFlight = true
+            scope.launch {
+                val res = viewModel.socialRepo.toggleLike(post, viewer, isLiked)
+                likeInFlight = false
+                res.onSuccess { persistedLiked ->
+                    optimisticLiked = persistedLiked
+                    optimisticCount = if (persistedLiked == targetLiked) nextCount else prevCount
+                }.onFailure { err ->
+                    optimisticLiked = null
+                    optimisticCount = null
+                    viewModel.showToast(err.localizedMessage ?: "Could not update like.")
+                }
+            }
+        }
+    }
 
     val heartScale by animateFloatAsState(
         targetValue = if (isLiked) 1.18f else 1f,
@@ -662,6 +688,12 @@ fun PostFeedCard(
                         .fillMaxWidth()
                         .aspectRatio(1f)
                         .background(SoftLoveLightPink.copy(alpha = 0.3f))
+                        .pointerInput(post.id, isLiked, likeInFlight) {
+                            detectTapGestures(
+                                onDoubleTap = { if (!isLiked) performLike() },
+                                onLongPress = { showPostReactionPicker = true }
+                            )
+                        }
                 ) {
                     HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
                         MediaImage(
@@ -720,35 +752,13 @@ fun PostFeedCard(
             ) {
                 IconButton(
                     modifier = Modifier.testTag("like_post_button_${post.id}"),
-                    onClick = {
-                        if (likeInFlight) return@IconButton
-                        val targetLiked = !isLiked
-                        val prevCount = displayLikeCount
-                        val nextCount = if (targetLiked) prevCount + 1L else (prevCount - 1L).coerceAtLeast(0L)
-                        optimisticLiked = targetLiked
-                        optimisticCount = nextCount
-                        likeInFlight = true
-                        scope.launch {
-                            val res = viewModel.socialRepo.toggleLike(post, viewer, isLiked)
-                            likeInFlight = false
-                            res.onSuccess { persistedLiked ->
-                                optimisticLiked = persistedLiked
-                                optimisticCount = if (persistedLiked == targetLiked) nextCount else prevCount
-                            }.onFailure { err ->
-                                optimisticLiked = null
-                                optimisticCount = null
-                                viewModel.showToast(err.localizedMessage ?: "Could not update like.")
-                            }
-                        }
-                    }
+                    onClick = { performLike() }
                 ) {
                     Icon(
                         imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                         contentDescription = if (isLiked) "Unlike" else "Like",
                         tint = if (isLiked) SoftLoveDeepPink else SoftLoveDarkText,
-                        modifier = Modifier
-                            .size(24.dp)
-                            .scale(heartScale)
+                        modifier = Modifier.size(24.dp).scale(heartScale)
                     )
                 }
                 IconButton(onClick = onOpenComments) {
@@ -796,24 +806,27 @@ fun PostFeedCard(
                     style = MaterialTheme.typography.titleSmall,
                     color = SoftLoveDarkText
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf("❤️", "😍", "😂", "🥹", "🔥", "👏", "✨").forEach { emoji ->
-                        val selected = myReaction == emoji
-                        Surface(
-                            modifier = Modifier.clickable {
-                                scope.launch {
-                                    viewModel.socialRepo.reactToPost(post, viewer, if (selected) null else emoji)
-                                        .onFailure { viewModel.showToast("Could not add reaction.") }
-                                }
-                            },
-                            color = if (selected) Color(0xFFFFE0EA) else Color(0xFFF8F1F5),
-                            shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(1.dp, if (selected) SoftLoveDeepPink else Color(0xFFEEDDE5))
-                        ) {
-                            Text(emoji, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp), fontSize = 16.sp)
+                if (showPostReactionPicker) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf("❤️", "😍", "😂", "🥹", "🔥", "👏", "✨").forEach { emoji ->
+                            Surface(
+                                modifier = Modifier.clickable {
+                                    scope.launch {
+                                        viewModel.socialRepo.reactToPost(post, viewer, emoji)
+                                            .onFailure { viewModel.showToast("Could not add reaction.") }
+                                    }
+                                    showPostReactionPicker = false
+                                },
+                                color = if (myReaction == emoji) Color(0xFFFFE0EA) else Color(0xFFF8F1F5),
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, if (myReaction == emoji) SoftLoveDeepPink else Color(0xFFEEDDE5))
+                            ) {
+                                Text(emoji, modifier = Modifier.padding(8.dp), fontSize = 19.sp)
+                            }
                         }
                     }
                 }
