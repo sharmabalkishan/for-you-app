@@ -207,7 +207,7 @@ class ChatRepository(
                     .toString()
                 connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                 val stream = if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream
-                stream?.use { it.copyTo(java.io.OutputStream.nullOutputStream()) }
+                stream?.use { input -> while (input.read() != -1) { /* drain response */ } }
             } finally {
                 connection.disconnect()
             }
