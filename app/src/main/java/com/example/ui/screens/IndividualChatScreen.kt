@@ -241,7 +241,7 @@ fun IndividualChatScreen(
                         callStatus = "connecting"
                         callSession = FirebaseWebRtcCallSession.create(
                             context, incoming.id, me.userId, false, viewModel.callRepo, scope,
-                            onState = ::handleCallState
+                            onState = ::handleCallState,
                             onError = { callError = it }
                         ).also { it.connect() }
                     }
@@ -255,7 +255,7 @@ fun IndividualChatScreen(
                         callStatus = "connecting"
                         callSession = FirebaseWebRtcCallSession.create(
                             context, id, me.userId, true, viewModel.callRepo, scope,
-                            onState = ::handleCallState
+                            onState = ::handleCallState,
                             onError = { callError = it }
                         ).also { it.connect() }
                     }
