@@ -13,9 +13,14 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 
 class ChatRepository(
     private val db: FirebaseFirestore,
@@ -166,12 +171,46 @@ class ChatRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+
+            // Push delivery is best-effort: a relay outage must never fail or undo a sent message.
+            try {
+                sendPushNotification(chatId, msgRef.id)
+            } catch (_: Exception) {
+                // The Firestore message remains sent; push can be retried independently.
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, "chats/$chatId/messages")
             Result.failure(e)
+        }
+    }
+
+    private suspend fun sendPushNotification(chatId: String, messageId: String) {
+        val user = auth.currentUser ?: return
+        val idToken = user.getIdToken(false).await().token ?: return
+        withContext(Dispatchers.IO) {
+            val connection = (URL("https://jazewxhaendzxqqnnxyb.supabase.co/functions/v1/send-chat-push")
+                .openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $idToken")
+                setRequestProperty("Content-Type", "application/json")
+            }
+            try {
+                val body = JSONObject()
+                    .put("chatId", chatId)
+                    .put("messageId", messageId)
+                    .toString()
+                connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                val stream = if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream
+                stream?.use { it.copyTo(java.io.OutputStream.nullOutputStream()) }
+            } finally {
+                connection.disconnect()
+            }
         }
     }
 
