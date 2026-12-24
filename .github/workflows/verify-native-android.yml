@@ -28,5 +28,14 @@ jobs:
         run: gradle :app:assembleDebug
       - name: Run unit tests
         run: gradle :app:testDebugUnitTest
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install Firebase Emulator and rules test dependencies
+        run: npm install --no-save firebase-tools @firebase/rules-unit-testing firebase
+      - name: Run Firestore rules tests in the emulator
+        run: npx firebase emulators:exec --only firestore --project demo-no-project "node --test firestore.test.js"
+      - name: Check Firebase Functions syntax
+        run: node --check functions/index.js
 
 # Trigger verification after Firebase WebRTC UI wiring.
