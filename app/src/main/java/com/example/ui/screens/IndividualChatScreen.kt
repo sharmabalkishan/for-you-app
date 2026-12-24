@@ -138,7 +138,6 @@ fun IndividualChatScreen(
     onOpenGamesPicker: (String, String, String) -> Unit,
     onOpenGameSession: (String) -> Unit
 ) {
-    BackHandler { onBack() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -287,17 +286,27 @@ fun IndividualChatScreen(
         microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
     }
 
-    fun endAudioCall(status: String = "ended") {
+    fun endAudioCall(status: String = "ended", onFinished: (() -> Unit)? = null) {
         val id = activeCallId
         callSession?.close()
         callSession = null
         activeCallId = null
         callStatus = "idle"
         muted = false
-        if (id != null) scope.launch {
-            runCatching { viewModel.callRepo.updateStatus(id, status) }
-                .onFailure { callError = it.localizedMessage ?: "Could not update call status." }
+        if (id != null) {
+            scope.launch {
+                runCatching { viewModel.callRepo.updateStatus(id, status) }
+                    .onFailure { callError = it.localizedMessage ?: "Could not update call status." }
+                onFinished?.invoke()
+            }
+        } else {
+            onFinished?.invoke()
         }
+    }
+
+    BackHandler {
+        if (activeCallId != null) endAudioCall(onFinished = onBack)
+        else onBack()
     }
 
     val pendingMessages = remember(chatId) { mutableStateListOf<PendingChatMessage>() }
