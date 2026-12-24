@@ -4,13 +4,14 @@ import android.content.Context
 import com.example.data.repository.CallSignalingRepository
 import com.example.data.repository.CallSignal
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
 /**
- * Connects the peer-to-peer WebRTC engine to Firebase Firestore signaling.
- * Firestore stores only SDP/ICE metadata; call media remains peer-to-peer.
+ * Connects the peer-to-peer voice engine to Firebase Firestore signaling.
+ * Firestore stores only SDP/ICE metadata; voice media remains peer-to-peer.
  */
 class FirebaseWebRtcCallSession private constructor(
     private val callId: String,
@@ -38,13 +39,12 @@ class FirebaseWebRtcCallSession private constructor(
                     .forEach(::handleSignal)
             }
         }
-        // Stop the peer connection when the other participant rejects/ends the call.
         callStateJob = scope.launch {
             signaling.observeCall(callId).collect { call ->
                 when (call?.status) {
                     "rejected", "cancelled", "ended" -> {
                         close()
-                        onRemoteEnded(call.status)
+                        reportState(if (call.status == "rejected") "rejected" else "ended")
                     }
                 }
             }
@@ -52,24 +52,25 @@ class FirebaseWebRtcCallSession private constructor(
         if (isCaller) client.createOffer()
     }
 
-    private fun onRemoteEnded(status: String) {
-        // ICE callbacks can arrive on WebRTC's worker thread; the caller owns UI dispatch.
-        onState(if (status == "rejected") "rejected" else "ended")
-    }
-
     private fun handleSignal(signal: CallSignal) {
         if (closed) return
         try {
             when (signal.type) {
                 "offer" -> if (!isCaller) {
-                    client.acceptOffer(signal.payload)
-                    remoteDescriptionReady = true
-                    flushCandidates()
+                    client.acceptOffer(signal.payload) {
+                        scope.launch {
+                            remoteDescriptionReady = true
+                            flushCandidates()
+                        }
+                    }
                 }
                 "answer" -> if (isCaller) {
-                    client.acceptAnswer(signal.payload)
-                    remoteDescriptionReady = true
-                    flushCandidates()
+                    client.acceptAnswer(signal.payload) {
+                        scope.launch {
+                            remoteDescriptionReady = true
+                            flushCandidates()
+                        }
+                    }
                 }
                 "candidate" -> if (remoteDescriptionReady) {
                     client.addRemoteCandidate(signal.payload)
@@ -78,16 +79,26 @@ class FirebaseWebRtcCallSession private constructor(
                 }
             }
         } catch (error: Exception) {
-            onError(error.localizedMessage ?: "Could not process call signaling.")
+            reportError(error.localizedMessage ?: "Could not process call signaling.")
         }
     }
 
     private fun flushCandidates() {
-        pendingCandidates.toList().forEach { payload ->
-            runCatching { client.addRemoteCandidate(payload) }
-                .onFailure { onError(it.localizedMessage ?: "Could not add network candidate.") }
-        }
+        if (!remoteDescriptionReady || closed) return
+        val queued = pendingCandidates.toList()
         pendingCandidates.clear()
+        queued.forEach { payload ->
+            runCatching { client.addRemoteCandidate(payload) }
+                .onFailure { reportError(it.localizedMessage ?: "Could not add network candidate.") }
+        }
+    }
+
+    private fun reportState(value: String) {
+        scope.launch(Dispatchers.Main.immediate) { onState(value) }
+    }
+
+    private fun reportError(value: String) {
+        scope.launch(Dispatchers.Main.immediate) { onError(value) }
     }
 
     fun setMuted(muted: Boolean) = client.setMuted(muted)
@@ -119,10 +130,12 @@ class FirebaseWebRtcCallSession private constructor(
                 onSignal = { type, payload ->
                     scope.launch {
                         runCatching { signaling.sendSignal(callId, type, payload) }
-                            .onFailure { onError(it.localizedMessage ?: "Could not send call signal to Firebase.") }
+                            .onFailure { scope.launch(Dispatchers.Main.immediate) {
+                                onError(it.localizedMessage ?: "Could not send call signal to Firebase.")
+                            } }
                     }
                 },
-                onState = onState
+                onState = { state -> scope.launch(Dispatchers.Main.immediate) { onState(state) } }
             )
             return FirebaseWebRtcCallSession(
                 callId, myUid, isCaller, signaling, scope, client, onState, onError
