@@ -14,6 +14,10 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -26,31 +30,55 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
-      - name: Generate CI debug keystore
+      - name: Check release signing secrets
+        id: signing
+        shell: bash
         run: |
-          rm -f debug.keystore
-          keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-      - name: Build debug APK
-        run: gradle --no-daemon :app:assembleDebug --stacktrace
-      - name: Upload APK artifact
+          if [[ -n "$KEYSTORE_BASE64" && -n "$STORE_PASSWORD" && -n "$KEY_PASSWORD" ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets are not configured; no public release will be published."
+          fi
+      - name: Restore permanent release keystore
+        if: steps.signing.outputs.available == 'true'
+        shell: bash
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+          keytool -list -keystore my-upload-key.jks -storepass "$STORE_PASSWORD" -alias upload >/dev/null
+      - name: Build release APK with permanent signing key
+        if: steps.signing.outputs.available == 'true'
+        run: gradle --no-daemon :app:assembleRelease --stacktrace
+      - name: Upload signed release APK
+        if: steps.signing.outputs.available == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: for-you-native-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: for-you-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
+      - name: Build debug APK (verification only)
+        if: steps.signing.outputs.available != 'true'
+        run: |
+          keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          gradle --no-daemon :app:assembleDebug --stacktrace
+      - name: Upload debug verification APK
+        if: steps.signing.outputs.available != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: for-you-debug-verification-only
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
       - name: Publish public GitHub Release
+        if: steps.signing.outputs.available == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
           name: For You - Latest Android APK
           body: |
-            Public Android beta build of For You.
-
-            Download For-You.apk below and install it on an Android device.
-            This is a debug-signed beta APK, not a Play Store release.
+            FOR YOU Android release, signed with the project's permanent release key.
+            Install as a fresh app if replacing an older differently-signed build.
           make_latest: true
-          files: app/build/outputs/apk/debug/app-debug.apk
+          files: app/build/outputs/apk/release/app-release.apk
           fail_on_unmatched_files: true
-
-# Trigger the initial public APK build after enabling this release workflow.
