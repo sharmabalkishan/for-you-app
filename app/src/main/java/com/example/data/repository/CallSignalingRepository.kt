@@ -39,6 +39,15 @@ class CallSignalingRepository(
     private fun uid(): String = auth.currentUser?.uid
         ?: throw IllegalStateException("Please sign in before calling.")
 
+    fun observeIncomingCalls(myUid: String): Flow<List<CallSession>> =
+        db.collection("calls")
+            .whereEqualTo("receiverId", myUid)
+            .whereEqualTo("status", "ringing")
+            .snapshots()
+            .map { snap -> snap.documents.mapNotNull { doc ->
+                doc.toObject(CallSession::class.java)?.copy(id = doc.id)
+            } }
+
     fun observeCall(callId: String): Flow<CallSession?> =
         db.collection("calls").document(callId).snapshots().map { snap ->
             snap.toObject(CallSession::class.java)?.copy(id = snap.id)
