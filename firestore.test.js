@@ -357,46 +357,46 @@ test("User presence and ephemeral typing indicators are owner-write only", async
   );
 });
 
-test("Calling collections and call_log messages are denied after calling removal", async () => {
+test("Peer-to-peer call signaling is limited to the two chat participants", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
   const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE).firestore();
   const now = pastTs();
   const chatId = `${ALICE}_${BOB}`;
-  const callId = "call_removed_01";
+  const callId = "call_peer_01";
 
-  await assertFails(
-    aliceDb.collection("calls").doc(callId).set({
-      callId,
-      chatId,
-      callerId: ALICE,
-      receiverId: BOB,
-      participantUids: [ALICE, BOB],
-      callType: "video",
-      status: "ringing",
-      createdAt: now,
-      updatedAt: now,
-    })
-  );
-  await assertFails(bobDb.collection("calls").doc(callId).get());
-  await assertFails(
-    aliceDb.collection("calls").doc(callId).collection("signals").doc("sig_1").set({
-      senderId: ALICE,
-      participantUids: [ALICE, BOB],
-      type: "offer",
-      sdp: "v=0...",
-      createdAt: now,
+  await aliceDb.collection("chats").doc(chatId).set({
+    participantUids: [ALICE, BOB], theme: "Soft Love", status: "active",
+    createdAt: now, updatedAt: now,
+  });
+
+  const call = {
+    chatId, callerId: ALICE, receiverId: BOB,
+    participantUids: [ALICE, BOB], callType: "video",
+    status: "ringing", createdAt: now, updatedAt: now,
+  };
+  await assertSucceeds(aliceDb.collection("calls").doc(callId).set(call));
+  await assertSucceeds(bobDb.collection("calls").doc(callId).get());
+  await assertFails(charlieDb.collection("calls").doc(callId).get());
+
+  await assertSucceeds(
+    aliceDb.collection("calls").doc(callId).collection("signals").doc("offer_1").set({
+      senderId: ALICE, participantUids: [ALICE, BOB],
+      type: "offer", payload: "v=0...", createdAt: now,
     })
   );
   await assertFails(
-    aliceDb.collection("chats").doc(chatId).collection("messages").doc("legacy_call_log").set({
-      senderId: ALICE,
-      receiverId: BOB,
-      participantUids: [ALICE, BOB],
-      type: "call_log",
-      text: "Missed call",
-      createdAt: now,
+    charlieDb.collection("calls").doc(callId).collection("signals").doc("fake").set({
+      senderId: CHARLIE, participantUids: [ALICE, BOB],
+      type: "candidate", payload: "candidate", createdAt: now,
     })
   );
+  await assertSucceeds(bobDb.collection("calls").doc(callId).update({
+    status: "accepted", updatedAt: pastTs(),
+  }));
+  await assertFails(charlieDb.collection("calls").doc(callId).update({
+    status: "ended", updatedAt: pastTs(),
+  }));
 });
 
 test("Blocked users cannot send messages", async () => {
