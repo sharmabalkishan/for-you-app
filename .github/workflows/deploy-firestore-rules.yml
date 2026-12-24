@@ -26,5 +26,10 @@ jobs:
         with:
           project_id: for-you-f6027
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - name: Identify the exact Firebase deploy principal
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          node -e 'const c = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT); if (!c.client_email) process.exit(1); console.log("Firebase deploy principal:", c.client_email)'
       - name: Deploy Firestore rules only
         run: npx firebase-tools deploy --only firestore:rules --project for-you-f6027 --non-interactive
