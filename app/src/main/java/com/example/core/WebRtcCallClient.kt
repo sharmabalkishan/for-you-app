@@ -107,11 +107,12 @@ class WebRtcCallClient(
         }, MediaConstraints())
     }
 
-    fun acceptOffer(sdp: String) {
+    fun acceptOffer(sdp: String, onRemoteDescriptionSet: () -> Unit) {
         checkOpen()
         val offer = SessionDescription(SessionDescription.Type.OFFER, sdp)
         peer.setRemoteDescription(object : SdpObserver {
             override fun onSetSuccess() {
+                onRemoteDescriptionSet()
                 peer.createAnswer(object : SdpObserver {
                     override fun onCreateSuccess(description: SessionDescription) {
                         peer.setLocalDescription(object : SdpObserver {
@@ -132,10 +133,10 @@ class WebRtcCallClient(
         }, offer)
     }
 
-    fun acceptAnswer(sdp: String) {
+    fun acceptAnswer(sdp: String, onRemoteDescriptionSet: () -> Unit) {
         checkOpen()
         peer.setRemoteDescription(object : SdpObserver {
-            override fun onSetSuccess() = Unit
+            override fun onSetSuccess() = onRemoteDescriptionSet()
             override fun onSetFailure(error: String) { onState("failed: $error") }
             override fun onCreateSuccess(sdp: SessionDescription) = Unit
             override fun onCreateFailure(error: String) = Unit
