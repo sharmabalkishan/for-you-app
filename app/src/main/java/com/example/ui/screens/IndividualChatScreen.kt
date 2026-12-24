@@ -304,10 +304,12 @@ fun IndividualChatScreen(
         }
     }
 
-    BackHandler {
+    fun leaveChat() {
         if (activeCallId != null) endAudioCall(onFinished = onBack)
         else onBack()
     }
+
+    BackHandler { leaveChat() }
 
     val pendingMessages = remember(chatId) { mutableStateListOf<PendingChatMessage>() }
 
@@ -492,7 +494,7 @@ fun IndividualChatScreen(
                         .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { leaveChat() }) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
