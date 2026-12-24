@@ -589,7 +589,7 @@ service cloud.firestore {
         incoming().status == 'ringing' &&
         isValidTs(incoming().createdAt) &&
         isValidTs(incoming().updatedAt) &&
-        callChat().participantUids == incoming().participantUids &&
+        callChat().participantUids.size() == 2 && callChat().participantUids.hasAll(incoming().participantUids) &&
         incoming().keys().hasOnly(['chatId', 'callerId', 'receiverId', 'participantUids', 'callType', 'status', 'createdAt', 'updatedAt']);
       allow update: if isCallParticipant() &&
         incoming().participantUids == existing().participantUids &&
