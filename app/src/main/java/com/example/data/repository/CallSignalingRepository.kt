@@ -41,13 +41,11 @@ class CallSignalingRepository(
 
     fun observeIncomingCalls(myUid: String): Flow<List<CallSession>> =
         db.collection("calls")
-            .whereEqualTo("receiverId", myUid)
-            .whereEqualTo("status", "ringing")
             .whereArrayContains("participantUids", myUid)
             .snapshots()
             .map { snap -> snap.documents.mapNotNull { doc ->
                 doc.toObject(CallSession::class.java)?.copy(id = doc.id)
-            } }
+            }.filter { it.receiverId == myUid && it.status == "ringing" } }
 
     fun observeCall(callId: String): Flow<CallSession?> =
         db.collection("calls").document(callId).snapshots().map { snap ->
