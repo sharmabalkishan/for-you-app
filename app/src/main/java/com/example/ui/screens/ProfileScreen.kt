@@ -81,6 +81,9 @@ fun ProfileScreen(
 ) {
     val context = LocalContext.current
     val myPosts by viewModel.myPostsState.collectAsStateWithLifecycle()
+    // Keep the profile grid strictly scoped to posts authored by this profile owner.
+    // Likes are feed interactions and must never populate the profile grid.
+    val profilePosts = remember(myPosts, me.userId) { myPosts.filter { it.authorId == me.userId } }
     val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
     val friendsCount = remember(friendships) { viewModel.friendUidsFrom(friendships).size }
 
@@ -168,7 +171,7 @@ fun ProfileScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceEvenly
                         ) {
-                            ProfileStat("Posts", myPosts.size.toString())
+                            ProfileStat("Posts", profilePosts.size.toString())
                             ProfileStat("Friends", friendsCount.toString())
                             ProfileStat("AI Friends", "2")
                         }
@@ -243,7 +246,7 @@ fun ProfileScreen(
                 }
             }
 
-            if (myPosts.isEmpty()) {
+            if (profilePosts.isEmpty()) {
                 item(span = { GridItemSpan(3) }) {
                     EmptyStateCard(
                         title = "No posts yet",
@@ -253,7 +256,7 @@ fun ProfileScreen(
                     )
                 }
             } else {
-                items(myPosts, key = { it.id }) { post ->
+                items(profilePosts, key = { it.id }) { post ->
                     Box(
                         modifier = Modifier
                             .aspectRatio(1f)
