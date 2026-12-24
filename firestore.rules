@@ -79,8 +79,24 @@ service cloud.firestore {
         isOptBool(data, 'voiceScheduleEnabled') &&
         isOptBool(data, 'voiceMuted') &&
         isOptString(data, 'fcmToken', 4096) &&
+        isOptString(data, 'referredByUid', 128) &&
+        isOptString(data, 'referredByCode', 24) &&
         isOptBool(data, 'aiInitialized') &&
         isOptBool(data, 'profileCompleted');
+    }
+
+    function hasValidReferral(data) {
+      return (!('referredByUid' in data) && !('referredByCode' in data)) ||
+        (
+          data.referredByUid is string &&
+          data.referredByUid.size() > 0 &&
+          data.referredByUid != request.auth.uid &&
+          data.referredByCode is string &&
+          data.referredByCode.size() >= 4 &&
+          data.referredByCode.size() <= 24 &&
+          exists(/databases/$(database)/documents/directory/$(data.referredByUid)) &&
+          get(/databases/$(database)/documents/directory/$(data.referredByUid)).data.friendCode == data.referredByCode
+        );
     }
 
     function isValidDirectoryEntry(data) {
@@ -258,9 +274,9 @@ service cloud.firestore {
       allow create: if isOwner(userId) && isValidId(userId) &&
         incoming().userId == request.auth.uid &&
         incoming().keys().hasAll(['userId', 'fullName', 'username', 'gender', 'friendCode', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'fullName', 'username', 'email', 'gender', 'friendCode', 'photoUrl', 'bio', 'maritalStatus', 'location', 'dateOfBirth', 'privateProfile', 'voiceOpenEnabled', 'voicePostTapEnabled', 'voiceScheduleEnabled', 'voiceMuted', 'notificationsEnabled', 'showOnline', 'showLastSeen', 'showReadReceipts', 'fcmToken', 'aiInitialized', 'profileCompleted', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'fullName', 'username', 'email', 'gender', 'friendCode', 'photoUrl', 'bio', 'maritalStatus', 'location', 'dateOfBirth', 'privateProfile', 'voiceOpenEnabled', 'voicePostTapEnabled', 'voiceScheduleEnabled', 'voiceMuted', 'notificationsEnabled', 'showOnline', 'showLastSeen', 'showReadReceipts', 'fcmToken', 'aiInitialized', 'profileCompleted', 'referredByUid', 'referredByCode', 'createdAt', 'updatedAt']) &&
         isValidTs(incoming().createdAt) && isValidTs(incoming().updatedAt) &&
-        isValidUserProfile(incoming());
+        isValidUserProfile(incoming()) && hasValidReferral(incoming());
       allow update: if isOwner(userId) && isValidId(userId) &&
         isValidUserProfile(incoming()) &&
         incoming().userId == existing().userId &&
@@ -371,6 +387,26 @@ service cloud.firestore {
         isValidTs(incoming().updatedAt) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'username', 'usernameLower', 'fullNameLower', 'photoUrl', 'bio', 'gender', 'maritalStatus', 'location', 'online', 'privateProfile', 'postsCount', 'friendsCount', 'lastSeenAt', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // Referral attribution: one immutable record per newly created account.
+    match /referrals/{refereeUid} {
+      allow get: if isSignedIn() &&
+        (request.auth.uid == resource.data.referrerUid || request.auth.uid == resource.data.refereeUid);
+      allow list: if isSignedIn() && resource.data.referrerUid == request.auth.uid;
+      allow create: if isSignedIn() &&
+        refereeUid == request.auth.uid &&
+        incoming().refereeUid == request.auth.uid &&
+        incoming().referrerUid is string &&
+        incoming().referrerUid != request.auth.uid &&
+        incoming().referralCode is string &&
+        incoming().referralCode.size() >= 4 &&
+        incoming().referralCode.size() <= 24 &&
+        exists(/databases/$(database)/documents/directory/$(incoming().referrerUid)) &&
+        get(/databases/$(database)/documents/directory/$(incoming().referrerUid)).data.friendCode == incoming().referralCode &&
+        isValidTs(incoming().createdAt) &&
+        incoming().keys().hasOnly(['referrerUid', 'refereeUid', 'referralCode', 'createdAt']);
+      allow update, delete: if false;
     }
 
     // 3. Friend Requests
