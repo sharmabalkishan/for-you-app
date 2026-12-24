@@ -18,10 +18,13 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -58,6 +61,8 @@ import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.MediaUtils
 import com.example.core.VoiceGreetingManager
+import com.example.data.model.Post
+import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.data.repository.signOutUser
 import com.example.ui.MainViewModel
@@ -218,10 +223,18 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val blockedUsers by viewModel.blockedUsersState.collectAsStateWithLifecycle()
+    val feedState by viewModel.feedPostsState.collectAsStateWithLifecycle()
+    val savedPostIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
+    val likedPostIds by viewModel.likedPostIdsState.collectAsStateWithLifecycle()
+    val availablePosts = (feedState as? UiState.Success)?.data.orEmpty()
+    val savedPosts = availablePosts.filter { it.id in savedPostIds }
+    val likedPosts = availablePosts.filter { it.id in likedPostIds }
 
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
     var showHelp by remember { mutableStateOf(false) }
+    var showSavedPosts by remember { mutableStateOf(false) }
+    var showLikedPosts by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -275,6 +288,36 @@ fun SettingsScreen(
                     color = SoftLoveSecondaryText,
                     style = MaterialTheme.typography.bodySmall
                 )
+            }
+
+            SettingsCard("Your Posts") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showSavedPosts = true }
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Saved Posts", color = SoftLoveDarkText, fontWeight = FontWeight.Medium)
+                        Text("Posts and Shayari you bookmarked", color = SoftLoveSecondaryText, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text(savedPostIds.size.toString(), color = SoftLoveDeepPink, fontWeight = FontWeight.SemiBold)
+                }
+                HorizontalDivider(color = SoftLoveBorder)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showLikedPosts = true }
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Liked Posts", color = SoftLoveDarkText, fontWeight = FontWeight.Medium)
+                        Text("Posts you have liked", color = SoftLoveSecondaryText, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text(likedPostIds.size.toString(), color = SoftLoveDeepPink, fontWeight = FontWeight.SemiBold)
+                }
             }
 
             SettingsCard("Voice Preferences") {
@@ -466,6 +509,24 @@ fun SettingsScreen(
         )
     }
 
+    if (showSavedPosts) {
+        PostCollectionDialog(
+            title = "Saved Posts",
+            posts = savedPosts,
+            emptyMessage = "You have not saved any posts yet.",
+            onDismiss = { showSavedPosts = false }
+        )
+    }
+
+    if (showLikedPosts) {
+        PostCollectionDialog(
+            title = "Liked Posts",
+            posts = likedPosts,
+            emptyMessage = "You have not liked any posts yet.",
+            onDismiss = { showLikedPosts = false }
+        )
+    }
+
     if (showAbout) {
         AlertDialog(
             onDismissRequest = { showAbout = false },
@@ -475,6 +536,58 @@ fun SettingsScreen(
             confirmButton = { TextButton(onClick = { showAbout = false }) { Text("Close", color = SoftLoveDeepPink) } }
         )
     }
+}
+
+
+@Composable
+private fun PostCollectionDialog(
+    title: String,
+    posts: List<Post>,
+    emptyMessage: String,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color.White,
+        title = { Text(title, color = SoftLoveDarkText) },
+        text = {
+            if (posts.isEmpty()) {
+                Text(emptyMessage, color = SoftLoveSecondaryText)
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                ) {
+                    items(posts, key = { it.id }) { post ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp)
+                        ) {
+                            Text(
+                                post.caption.ifBlank { "Photo / video post" },
+                                color = SoftLoveDarkText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 4
+                            )
+                            Text(
+                                "${post.likesCount} likes • ${post.commentsCount} comments",
+                                color = SoftLoveSecondaryText,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        HorizontalDivider(color = SoftLoveBorder)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = SoftLoveDeepPink)
+            }
+        }
+    )
 }
 
 @Composable
