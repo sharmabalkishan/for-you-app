@@ -235,7 +235,7 @@ fun IndividualChatScreen(
         }
     }
     val incomingCalls by viewModel.incomingCallsState.collectAsStateWithLifecycle()
-    val incomingForChat = incomingCalls.firstOrNull { it.chatId == chatId && it.callerId == otherUid }
+    val incomingForChat = incomingCalls.firstOrNull { it.chatId == chatId && it.receiverId == me.userId && it.callerId == otherUid && it.status == "ringing" }
     val microphonePermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
