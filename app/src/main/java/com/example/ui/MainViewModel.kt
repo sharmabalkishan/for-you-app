@@ -101,6 +101,9 @@ class MainViewModel(
     val savedPostIdsState: StateFlow<Set<String>> =
         socialRepo.observeSavedPostIds(currentUserId).toSafeStateFlow("SavedPosts", emptySet())
 
+    val likedPostIdsState: StateFlow<Set<String>> =
+        socialRepo.observeLikedPostIds(currentUserId).toSafeStateFlow("LikedPosts", emptySet())
+
     val hiddenPostIdsState: StateFlow<Set<String>> =
         socialRepo.observeHiddenPostIds(currentUserId).toSafeStateFlow("HiddenPosts", emptySet())
 
