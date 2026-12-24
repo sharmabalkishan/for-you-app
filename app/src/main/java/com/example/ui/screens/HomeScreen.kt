@@ -159,7 +159,7 @@ fun HomeScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SoftLoveBackground),
+            .background(Brush.verticalGradient(listOf(Color(0xFFFFF4F8), Color(0xFFF7F1FF), Color(0xFFFFF8F0)))),
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
