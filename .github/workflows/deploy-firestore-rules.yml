@@ -1,6 +1,10 @@
 name: Deploy Firestore security rules
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/deploy-firestore-rules.yml'
 permissions:
   contents: read
 concurrency:
