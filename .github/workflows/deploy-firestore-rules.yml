@@ -26,7 +26,5 @@ jobs:
         with:
           project_id: for-you-f6027
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-      - name: Enable Firestore API
-        run: gcloud services enable firestore.googleapis.com --project=for-you-f6027
       - name: Deploy Firestore rules only
         run: npx firebase-tools deploy --only firestore:rules --project for-you-f6027 --non-interactive
