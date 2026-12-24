@@ -90,10 +90,6 @@ exports.notifyChatMessageCreated = onDocumentCreated(
     const tokenList = [...tokens];
     const result = await getMessaging().sendEachForMulticast({
       tokens: tokenList,
-      notification: {
-        title: senderName,
-        body: preview,
-      },
       data: {
         type: "chat_message",
         chatId,
@@ -104,11 +100,6 @@ exports.notifyChatMessageCreated = onDocumentCreated(
       },
       android: {
         priority: "high",
-        notification: {
-          channelId: "foryou_messages_v2",
-          sound: "default",
-          clickAction: "FLUTTER_NOTIFICATION_CLICK",
-        },
       },
     });
 
