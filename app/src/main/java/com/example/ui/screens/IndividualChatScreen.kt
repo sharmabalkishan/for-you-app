@@ -45,6 +45,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.EmojiEmotions
@@ -100,6 +104,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.MediaUtils
+import com.example.core.FirebaseWebRtcCallSession
+import com.example.core.MediaUtils
+import com.example.data.model.ChatMessage
+import com.example.data.repository.CallSession
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatThemeOption
 import com.example.data.model.LocalDeliveryState
@@ -202,6 +210,74 @@ fun IndividualChatScreen(
     var mediaUploadProgress by remember { mutableStateOf<Float?>(null) }
     var replyingTo by remember { mutableStateOf<ChatMessage?>(null) }
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
+
+    var activeCallId by remember(chatId) { mutableStateOf<String?>(null) }
+    var callStatus by remember { mutableStateOf("idle") }
+    var callError by remember { mutableStateOf<String?>(null) }
+    var muted by remember { mutableStateOf(false) }
+    var callSession by remember { mutableStateOf<FirebaseWebRtcCallSession?>(null) }
+    var pendingIncomingCall by remember { mutableStateOf<CallSession?>(null) }
+    val incomingCalls by viewModel.incomingCallsState.collectAsStateWithLifecycle()
+    val incomingForChat = incomingCalls.firstOrNull { it.chatId == chatId && it.callerId == otherUid }
+    val microphonePermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val incoming = pendingIncomingCall
+        pendingIncomingCall = null
+        if (!granted) {
+            viewModel.showToast("Microphone permission is required for audio calls.")
+        } else if (incoming != null) {
+            scope.launch {
+                runCatching { viewModel.callRepo.updateStatus(incoming.id, "accepted") }
+                    .onSuccess {
+                        activeCallId = incoming.id
+                        callStatus = "connecting"
+                        callSession = FirebaseWebRtcCallSession.create(
+                            context, incoming.id, me.userId, false, viewModel.callRepo, scope,
+                            onState = { callStatus = it },
+                            onError = { callError = it }
+                        ).also { it.connect() }
+                    }
+                    .onFailure { callError = it.localizedMessage ?: "Could not accept call." }
+            }
+        } else {
+            scope.launch {
+                runCatching { viewModel.callRepo.startCall(chatId, otherUid, "audio") }
+                    .onSuccess { id ->
+                        activeCallId = id
+                        callStatus = "connecting"
+                        callSession = FirebaseWebRtcCallSession.create(
+                            context, id, me.userId, true, viewModel.callRepo, scope,
+                            onState = { callStatus = it },
+                            onError = { callError = it }
+                        ).also { it.connect() }
+                    }
+                    .onFailure { callError = it.localizedMessage ?: "Could not start call." }
+            }
+        }
+    }
+
+    fun requestAudioCall(incoming: CallSession? = null) {
+        pendingIncomingCall = incoming
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun endAudioCall(status: String = "ended") {
+        val id = activeCallId
+        callSession?.close()
+        callSession = null
+        activeCallId = null
+        callStatus = "idle"
+        muted = false
+        if (id != null) scope.launch {
+            runCatching { viewModel.callRepo.updateStatus(id, status) }
+                .onFailure { callError = it.localizedMessage ?: "Could not update call status." }
+        }
+    }
 
     val pendingMessages = remember(chatId) { mutableStateListOf<PendingChatMessage>() }
 
@@ -427,6 +503,13 @@ fun IndividualChatScreen(
                                 maxLines = 1
                             )
                         }
+                    }
+
+                    IconButton(
+                        onClick = { requestAudioCall() },
+                        enabled = activeCallId == null
+                    ) {
+                        Icon(Icons.Filled.Call, contentDescription = "Start audio call", tint = if (isDark) SoftLoveLightPink else SoftLoveDeepPink)
                     }
 
                     // Two-player partner games button
@@ -927,6 +1010,65 @@ fun IndividualChatScreen(
             },
             dismissButton = { TextButton(onClick = { confirmLocation = null }) { Text("Cancel") } }
         )
+    }
+
+
+    if (incomingForChat != null && activeCallId == null) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("Incoming audio call") },
+            text = { Text("${other?.fullName ?: "Your friend"} is calling you.") },
+            confirmButton = {
+                TextButton(onClick = { requestAudioCall(incomingForChat) }) { Text("Accept") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        runCatching { viewModel.callRepo.updateStatus(incomingForChat.id, "rejected") }
+                            .onFailure { callError = it.localizedMessage ?: "Could not reject call." }
+                    }
+                }) { Text("Decline") }
+            }
+        )
+    }
+
+    if (activeCallId != null) {
+        AlertDialog(
+            onDismissRequest = { endAudioCall() },
+            title = { Text("Audio call") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(when (callStatus) {
+                        "connected" -> "Connected"
+                        "reconnecting" -> "Reconnecting…"
+                        "failed" -> "Connection failed"
+                        else -> "Calling…"
+                    })
+                    if (callError != null) Text(callError!!, color = SoftLoveDeepPink)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    muted = !muted
+                    callSession?.setMuted(muted)
+                }) {
+                    Icon(if (muted) Icons.Filled.MicOff else Icons.Filled.Mic, contentDescription = null)
+                    Text(if (muted) "Unmute" else "Mute")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { endAudioCall() }) {
+                    Icon(Icons.Filled.CallEnd, contentDescription = null, tint = SoftLoveDeepPink)
+                    Text("End call")
+                }
+            }
+        )
+    }
+
+    DisposableEffect(activeCallId) {
+        onDispose {
+            callSession?.close()
+        }
     }
 
     if (showMemesSheet) {
