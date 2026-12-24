@@ -1,0 +1,30 @@
+name: Deploy Firestore security rules
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: firestore-rules-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out tested rules
+        uses: actions/checkout@v4
+        with:
+          ref: fix/restore-social-features-dec-2026
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install Firebase CLI
+        run: npm install --no-save firebase-tools
+      - name: Authenticate to Firebase project
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - name: Deploy Firestore rules only
+        run: npx firebase-tools@latest deploy --only firestore:rules --project for-you-f6027 --non-interactive
