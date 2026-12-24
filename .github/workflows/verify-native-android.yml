@@ -1,4 +1,5 @@
 name: Verify native Android app
+# Safe CI only: debug build and unit tests; no release or deployment.
 on:
   push:
     branches: [fix/restore-social-features-dec-2026]
