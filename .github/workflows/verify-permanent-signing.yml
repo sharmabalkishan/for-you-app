@@ -43,8 +43,19 @@ jobs:
           keytool -list -keystore my-upload-key.jks -storepass "$STORE_PASSWORD" -alias upload >/dev/null
           keytool -exportcert -keystore my-upload-key.jks -storepass "$STORE_PASSWORD" -alias upload -file signing-cert.der
           sha256sum signing-cert.der
-      - name: Build release APK signed with permanent key
-        run: gradle --no-daemon :app:assembleRelease --stacktrace
+      - name: Build release APK (retry transient Maven rate limits)
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if gradle --no-daemon --no-configuration-cache :app:assembleRelease --stacktrace; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Release dependency download failed; retrying in $((attempt * 20)) seconds..."
+              sleep $((attempt * 20))
+            fi
+          done
+          exit 1
       - name: Verify APK certificate
         run: |
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
