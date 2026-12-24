@@ -372,9 +372,12 @@ test("Peer-to-peer call signaling is limited to the two chat participants", asyn
 
   const call = {
     chatId, callerId: ALICE, receiverId: BOB,
-    participantUids: [ALICE, BOB], callType: "video",
+    participantUids: [ALICE, BOB], callType: "audio",
     status: "ringing", createdAt: now, updatedAt: now,
   };
+  await assertFails(aliceDb.collection("calls").doc("call_video_rejected").set({
+    ...call, callType: "video",
+  }));
   await assertSucceeds(aliceDb.collection("calls").doc(callId).set(call));
   await assertSucceeds(bobDb.collection("calls").doc(callId).get());
   await assertFails(charlieDb.collection("calls").doc(callId).get());
