@@ -12,6 +12,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.input.pointer.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1217,7 +1219,7 @@ private fun ChatBubble(
     onOpenLocation: (Double, Double) -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    var showFullMedia by remember { mutableStateOf(false) }
+    var showReactionPicker by remember { mutableStateOf(false) }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1227,7 +1229,12 @@ private fun ChatBubble(
             Surface(
                 modifier = Modifier
                     .widthIn(max = 280.dp)
-                    .clickable(enabled = !msg.deleted) { menuExpanded = true },
+                    .pointerInput(msg.id, msg.deleted) {
+                        detectTapGestures(
+                            onTap = { if (!msg.deleted) menuExpanded = true },
+                            onLongPress = { if (!msg.deleted) showReactionPicker = true }
+                        )
+                    },
                 shape = RoundedCornerShape(
                     topStart = 18.dp,
                     topEnd = 18.dp,
@@ -1273,7 +1280,7 @@ private fun ChatBubble(
                                         .fillMaxWidth()
                                         .height(180.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .clickable { showFullMedia = true }
+                                        
                                 )
                             }
                             if (msg.text.isNotBlank()) {
@@ -1383,6 +1390,34 @@ private fun ChatBubble(
                 }
             }
 
+            if (showReactionPicker) {
+                Surface(
+                    modifier = Modifier.align(if (isMine) Alignment.CenterEnd else Alignment.CenterStart)
+                        .padding(top = 6.dp),
+                    color = Color.White,
+                    shape = RoundedCornerShape(999.dp),
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(1.dp, Color(0xFFF0DCE5))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf("❤️", "😍", "😂", "🥹", "🔥", "👍", "😘", "💋").forEach { emoji ->
+                            Text(
+                                text = emoji,
+                                fontSize = 21.sp,
+                                modifier = Modifier.clickable {
+                                    showReactionPicker = false
+                                    onReact(emoji)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
             DropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },
@@ -1392,12 +1427,6 @@ private fun ChatBubble(
                     text = { Text("Reply") },
                     onClick = { menuExpanded = false; onReply() }
                 )
-                listOf("❤️", "😍", "😂", "🥹", "🔥", "👍", "😘", "💋").forEach { emoji ->
-                    DropdownMenuItem(
-                        text = { Text("$emoji  React") },
-                        onClick = { menuExpanded = false; onReact(emoji) }
-                    )
-                }
                 if (msg.reactions.isNotEmpty()) {
                     DropdownMenuItem(
                         text = { Text("Remove my reaction") },
@@ -1416,23 +1445,6 @@ private fun ChatBubble(
                         onClick = { menuExpanded = false; onDelete() }
                     )
                 }
-            }
-        }
-    }
-    if (showFullMedia && msg.mediaUrl.isNotBlank()) {
-        Dialog(onDismissRequest = { showFullMedia = false }) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-                    .clickable { showFullMedia = false },
-                contentAlignment = Alignment.Center
-            ) {
-                MediaImage(
-                    mediaUrl = msg.mediaUrl,
-                    contentDescription = "Full size media",
-                    modifier = Modifier.fillMaxWidth().fillMaxSize()
-                )
             }
         }
     }
