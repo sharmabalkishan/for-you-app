@@ -217,11 +217,19 @@ fun IndividualChatScreen(
     var pendingIncomingCall by remember { mutableStateOf<CallSession?>(null) }
 
     fun handleCallState(state: String) {
-        if (state.startsWith("failed:")) {
-            callError = state.removePrefix("failed:").trim()
-            callStatus = "failed"
-        } else {
-            callStatus = state
+        when {
+            state.startsWith("failed:") -> {
+                callError = state.removePrefix("failed:").trim()
+                callStatus = "failed"
+            }
+            state == "rejected" || state == "ended" -> {
+                callSession?.close()
+                callSession = null
+                activeCallId = null
+                callStatus = "idle"
+                muted = false
+            }
+            else -> callStatus = state
         }
     }
     val incomingCalls by viewModel.incomingCallsState.collectAsStateWithLifecycle()
@@ -233,16 +241,23 @@ fun IndividualChatScreen(
         pendingIncomingCall = null
         if (!granted) {
             viewModel.showToast("Microphone permission is required for audio calls.")
+            if (incoming != null) {
+                scope.launch {
+                    runCatching { viewModel.callRepo.updateStatus(incoming.id, "rejected") }
+                        .onFailure { callError = it.localizedMessage ?: "Could not decline call." }
+                }
+            }
         } else if (incoming != null) {
             scope.launch {
                 runCatching { viewModel.callRepo.updateStatus(incoming.id, "accepted") }
                     .onSuccess {
                         activeCallId = incoming.id
                         callStatus = "connecting"
+                        callError = null
                         callSession = FirebaseWebRtcCallSession.create(
                             context, incoming.id, me.userId, false, viewModel.callRepo, scope,
                             onState = ::handleCallState,
-                            onError = { callError = it }
+                            onError = { error -> callError = error; callStatus = "failed" }
                         ).also { it.connect() }
                     }
                     .onFailure { callError = it.localizedMessage ?: "Could not accept call." }
@@ -253,10 +268,11 @@ fun IndividualChatScreen(
                     .onSuccess { id ->
                         activeCallId = id
                         callStatus = "connecting"
+                        callError = null
                         callSession = FirebaseWebRtcCallSession.create(
                             context, id, me.userId, true, viewModel.callRepo, scope,
                             onState = ::handleCallState,
-                            onError = { callError = it }
+                            onError = { error -> callError = error; callStatus = "failed" }
                         ).also { it.connect() }
                     }
                     .onFailure { callError = it.localizedMessage ?: "Could not start call." }
