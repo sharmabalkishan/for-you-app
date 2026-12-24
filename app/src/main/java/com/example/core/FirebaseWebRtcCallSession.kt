@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
 /**
- * Connects the peer-to-peer voice engine to Firebase Firestore signaling.
+ * Connects the peer-to-peer voice-only engine to Firebase Firestore signaling.
  * Firestore stores only SDP/ICE metadata; voice media remains peer-to-peer.
  */
 class FirebaseWebRtcCallSession private constructor(
