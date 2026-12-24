@@ -343,6 +343,7 @@ private fun ForYouMainShell(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var currentTab by remember { mutableStateOf(MainTab.HOME) }
+    var pendingPostId by remember { mutableStateOf<String?>(null) }
     val backStack = remember { mutableStateListOf<AppOverlay>() }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
@@ -374,6 +375,10 @@ private fun ForYouMainShell(
         val link = deepLink ?: return@LaunchedEffect
         if (link.chatId.isNotBlank() && link.otherUid.isNotBlank()) {
             backStack.add(AppOverlay.IndividualChat(chatId = link.chatId, otherUid = link.otherUid))
+        }
+        if (link.postId.isNotBlank()) {
+            currentTab = MainTab.HOME
+            pendingPostId = link.postId
         }
         onConsumeDeepLink()
     }
@@ -657,7 +662,9 @@ private fun ForYouMainShell(
                                                 } else {
                                                     push(AppOverlay.FriendProfile(targetUid))
                                                 }
-                                            }
+                                            },
+                                            openPostId = pendingPostId,
+                                            onPostOpened = { pendingPostId = null }
                                         )
 
                                         MainTab.FRIENDS -> FriendsScreen(
