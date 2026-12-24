@@ -7,6 +7,12 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
+import android.view.SoundEffectConstants
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.activity.enableEdgeToEdge
@@ -65,28 +71,48 @@ class MainActivity : ComponentActivity() {
         voiceManager = VoiceGreetingManager(this)
         enableEdgeToEdge()
         setContent {
+            val rootView = LocalView.current
             ForYouTheme {
-                ForYouAppRoot(
-                    voiceManager = voiceManager,
-                    deepLink = deepLinkState.value,
-                    onConsumeDeepLink = { deepLinkState.value = null }
-                )
-                debugTokenState.value?.let { token ->
-                    AlertDialog(
-                        onDismissRequest = { debugTokenState.value = null },
-                        title = { Text("Register this Firebase debug token") },
-                        text = {
-                            androidx.compose.foundation.layout.Column {
-                                Text("Copy this value and add it in Firebase App Check > Manage debug tokens.")
-                                SelectionContainer { Text(token) }
-                            }
-                        },
-                        confirmButton = {
-                            TextButton(onClick = { debugTokenState.value = null }) {
-                                Text("Done")
+                // Listen during the initial pointer pass without consuming events, so every
+                // screen/control keeps its normal click, scroll, and gesture behaviour.
+                Box(
+                    modifier = androidx.compose.ui.Modifier
+                        .fillMaxSize()
+                        .pointerInput(rootView) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    event.changes.forEach { change ->
+                                        if (change.pressed && !change.previousPressed) {
+                                            rootView.playSoundEffect(SoundEffectConstants.CLICK)
+                                        }
+                                    }
+                                }
                             }
                         }
+                ) {
+                    ForYouAppRoot(
+                        voiceManager = voiceManager,
+                        deepLink = deepLinkState.value,
+                        onConsumeDeepLink = { deepLinkState.value = null }
                     )
+                    debugTokenState.value?.let { token ->
+                        AlertDialog(
+                            onDismissRequest = { debugTokenState.value = null },
+                            title = { Text("Register this Firebase debug token") },
+                            text = {
+                                androidx.compose.foundation.layout.Column {
+                                    Text("Copy this value and add it in Firebase App Check > Manage debug tokens.")
+                                    SelectionContainer { Text(token) }
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(onClick = { debugTokenState.value = null }) {
+                                    Text("Done")
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }
