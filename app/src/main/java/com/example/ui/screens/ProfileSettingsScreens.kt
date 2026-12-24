@@ -284,7 +284,7 @@ fun SettingsScreen(
                     Text("Check for updates", color = SoftLoveDeepPink)
                 }
                 Text(
-                    "Android may require uninstalling the old app if the update uses a different signing certificate.",
+                    "Updates are signed with the same certificate as the recent APK you provided. Install over the existing app; do not uninstall it. If Android reports a signature conflict, cancel the install and keep your current app.",
                     color = SoftLoveSecondaryText,
                     style = MaterialTheme.typography.bodySmall
                 )
