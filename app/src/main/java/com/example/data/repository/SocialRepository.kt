@@ -647,6 +647,14 @@ class SocialRepository(
             .snapshots()
             .map { snap -> snap.documents.map { it.id }.toSet() }
 
+    fun observeLikedPostIds(userId: String): Flow<Set<String>> =
+        db.collectionGroup("likes")
+            .whereEqualTo("userId", userId)
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { it.reference.parent.parent?.id }.toSet()
+            }
+
     fun observeHiddenPostIds(userId: String): Flow<Set<String>> =
         db.collection("users").document(userId).collection("hiddenPosts")
             .snapshots()
