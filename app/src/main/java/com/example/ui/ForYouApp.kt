@@ -68,6 +68,7 @@ import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.data.repository.AiCompanionRepository
 import com.example.data.repository.ChatRepository
+import com.example.data.repository.CallSignalingRepository
 import com.example.data.repository.GameRepository
 import com.example.data.repository.SocialRepository
 import com.example.data.repository.signOutUser
@@ -200,12 +201,14 @@ private fun AuthenticatedSession(
                 val db = if (dbId.isBlank() || dbId == "(default)") FirebaseFirestore.getInstance() else FirebaseFirestore.getInstance(dbId)
                 val socialRepo = SocialRepository(db)
                 val chatRepo = ChatRepository(db)
+                val callRepo = CallSignalingRepository(db)
                 val gameRepo = GameRepository(db)
                 val aiRepo = AiCompanionRepository(db)
                 MainViewModel(
                     currentUserId = uid,
                     socialRepo = socialRepo,
                     chatRepo = chatRepo,
+                    callRepo = callRepo,
                     gameRepo = gameRepo,
                     aiRepo = aiRepo,
                     voiceManager = voiceManager
