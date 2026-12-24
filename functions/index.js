@@ -157,3 +157,77 @@ function getMessagePreview(message) {
   const text = typeof message.text === "string" ? message.text.trim() : "";
   return text ? text.slice(0, 300) : "New message";
 }
+
+
+/**
+ * Alerts the receiver when a voice-only call is created. The notification is
+ * data-only so the Android client can open the correct chat and render its
+ * incoming-call experience. No call media or credentials are sent in FCM.
+ */
+exports.notifyIncomingAudioCallCreated = onDocumentCreated(
+  {
+    document: "calls/{callId}",
+    retry: true,
+  },
+  async (event) => {
+    const call = event.data?.data();
+    if (!call || call.callType !== "audio" || call.status !== "ringing") return;
+
+    const receiverId = typeof call.receiverId === "string" ? call.receiverId : "";
+    const callerId = typeof call.callerId === "string" ? call.callerId : "";
+    const chatId = typeof call.chatId === "string" ? call.chatId : "";
+    if (!receiverId || !callerId || !chatId || receiverId === callerId) {
+      logger.warn("Skipping incoming-call push: invalid call participants", {
+        callId: event.params.callId,
+      });
+      return;
+    }
+
+    const [receiverSnap, callerSnap] = await Promise.all([
+      db.collection("users").doc(receiverId).get(),
+      db.collection("users").doc(callerId).get(),
+    ]);
+    if (!receiverSnap.exists) return;
+
+    const receiver = receiverSnap.data() || {};
+    const caller = callerSnap.exists ? callerSnap.data() || {} : {};
+    const tokens = new Set();
+    if (typeof receiver.fcmToken === "string" && receiver.fcmToken.trim()) {
+      tokens.add(receiver.fcmToken.trim());
+    }
+    if (Array.isArray(receiver.fcmTokens)) {
+      for (const token of receiver.fcmTokens) {
+        if (typeof token === "string" && token.trim()) tokens.add(token.trim());
+      }
+    }
+    if (tokens.size === 0) {
+      logger.info("No registered FCM token for incoming-call recipient", {
+        callId: event.params.callId,
+      });
+      return;
+    }
+
+    const callerName = String(
+      caller.fullName || caller.username || caller.displayName || "Your friend"
+    ).slice(0, 100);
+    const result = await getMessaging().sendEachForMulticast({
+      tokens: [...tokens],
+      data: {
+        type: "incoming_audio_call",
+        callId: event.params.callId,
+        chatId,
+        callerId,
+        title: "Incoming voice call",
+        body: callerName + " is calling you",
+      },
+      android: { priority: "high" },
+    });
+
+    logger.info("Incoming voice-call push processed", {
+      callId: event.params.callId,
+      tokenCount: tokens.size,
+      successCount: result.successCount,
+      failureCount: result.failureCount,
+    });
+  }
+);
