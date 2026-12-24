@@ -22,9 +22,20 @@ jobs:
       - name: Install Firebase CLI
         run: npm install --no-save firebase-tools@16.0.1
       - name: Authenticate to Firebase project
+        id: auth
         uses: google-github-actions/auth@v2
         with:
           project_id: for-you-f6027
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - name: Identify authenticated service account and check API access
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACTIVE_EMAIL="$(node -e "const fs=require('fs');const p=process.env.GOOGLE_APPLICATION_CREDENTIALS;const j=JSON.parse(fs.readFileSync(p,'utf8'));process.stdout.write(j.client_email||'unknown')")"
+          echo "Authenticated service account: ${ACTIVE_EMAIL}"
+          echo "Checking Firestore API visibility with the same credentials..."
+          npx firebase-tools projects:list --json >/tmp/firebase-projects.json || true
+          ACCESS_TOKEN="$(node -e "const fs=require('fs');const p=process.env.GOOGLE_APPLICATION_CREDENTIALS;const j=JSON.parse(fs.readFileSync(p,'utf8'));process.stdout.write('')")"
+          gcloud services describe firestore.googleapis.com --project=for-you-f6027 --format='value(config.name)' || true
       - name: Deploy Firestore rules only
         run: npx firebase-tools deploy --only firestore:rules --project for-you-f6027 --non-interactive
