@@ -25,6 +25,7 @@ class FirebaseWebRtcCallSession private constructor(
     private val pendingCandidates = mutableListOf<String>()
     private var remoteDescriptionReady = false
     private var signalsJob: Job? = null
+    private var callStateJob: Job? = null
     private var closed = false
 
     fun connect() {
@@ -36,7 +37,23 @@ class FirebaseWebRtcCallSession private constructor(
                     .forEach(::handleSignal)
             }
         }
+        // Stop the peer connection when the other participant rejects/ends the call.
+        callStateJob = scope.launch {
+            signaling.observeCall(callId).collect { call ->
+                when (call?.status) {
+                    "rejected", "cancelled", "ended" -> {
+                        close()
+                        onRemoteEnded(call.status)
+                    }
+                }
+            }
+        }
         if (isCaller) client.createOffer()
+    }
+
+    private fun onRemoteEnded(status: String) {
+        // ICE callbacks can arrive on WebRTC's worker thread; the caller owns UI dispatch.
+        onState(if (status == "rejected") "rejected" else "ended")
     }
 
     private fun handleSignal(signal: CallSignal) {
@@ -79,6 +96,8 @@ class FirebaseWebRtcCallSession private constructor(
         closed = true
         signalsJob?.cancel()
         signalsJob = null
+        callStateJob?.cancel()
+        callStateJob = null
         pendingCandidates.clear()
         client.close()
     }
@@ -94,7 +113,6 @@ class FirebaseWebRtcCallSession private constructor(
             onState: (String) -> Unit,
             onError: (String) -> Unit = {}
         ): FirebaseWebRtcCallSession {
-            lateinit var session: FirebaseWebRtcCallSession
             val client = WebRtcCallClient(
                 context = context,
                 onSignal = { type, payload ->
@@ -105,10 +123,9 @@ class FirebaseWebRtcCallSession private constructor(
                 },
                 onState = onState
             )
-            session = FirebaseWebRtcCallSession(
+            return FirebaseWebRtcCallSession(
                 callId, myUid, isCaller, signaling, scope, client, onError
             )
-            return session
         }
     }
 }
