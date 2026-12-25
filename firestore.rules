@@ -272,7 +272,7 @@ service cloud.firestore {
 
     function isValidReport(data) {
       return data.reporterId is string && data.reporterId.size() <= 128 &&
-        data.targetType in ['post', 'user', 'message'] &&
+        data.targetType in ['post', 'user', 'message', 'story'] &&
         data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 160 &&
         data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500;
     }
@@ -531,8 +531,7 @@ service cloud.firestore {
     // Story V2 uses the existing mutual friendship model. Private media is served
     // only after a live authorized document GET, never from a permanent public URL.
     function v2Friend(a,b) {
-      return exists(/databases/$(database)/documents/friendships/$(a + "_" + b)) ||
-        exists(/databases/$(database)/documents/friendships/$(b + "_" + a));
+      return exists(/databases/$(database)/documents/friendships/$(a < b ? a + "_" + b : b + "_" + a));
     }
     function v2Audience(s,uid) {
       return s.authorId == uid || s.audience == 'public' ||
