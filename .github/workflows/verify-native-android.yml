@@ -11,6 +11,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # Inject the Metered key so debug BuildConfig uses the same relay config as release.
+      METERED_TURN_API_KEY: ${{ secrets.METERED_TURN_API_KEY }}
     steps:
       - uses: actions/checkout@v4
       - name: Verify Metered TURN credentials without exposing them
