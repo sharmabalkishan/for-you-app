@@ -37,6 +37,7 @@ data class LaunchDeepLink(
     val chatId: String = "",
     val otherUid: String = "",
     val postId: String = "",
+    val acceptCallId: String = "",
     val nonce: Long = System.currentTimeMillis()
 )
 
@@ -141,16 +142,18 @@ class MainActivity : ComponentActivity() {
         intent ?: return
         val chatId = intent.getStringExtra(ForYouMessagingService.EXTRA_OPEN_CHAT_ID).orEmpty()
         val otherUid = intent.getStringExtra(ForYouMessagingService.EXTRA_OPEN_OTHER_UID).orEmpty()
+        val acceptCallId = intent.getStringExtra(ForYouMessagingService.EXTRA_ACCEPT_CALL_ID).orEmpty()
         val postId = intent.data
             ?.takeIf { it.scheme == "foryou" && it.host == "post" }
             ?.pathSegments
             ?.firstOrNull()
             .orEmpty()
-        if (chatId.isNotBlank() || postId.isNotBlank()) {
+        if (chatId.isNotBlank() || postId.isNotBlank() || acceptCallId.isNotBlank()) {
             deepLinkState.value = LaunchDeepLink(
                 chatId = chatId,
                 otherUid = otherUid,
-                postId = postId
+                postId = postId,
+                acceptCallId = acceptCallId
             )
         }
     }
