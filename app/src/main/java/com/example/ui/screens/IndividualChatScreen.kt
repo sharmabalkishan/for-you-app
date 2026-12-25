@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.media.AudioManager
+import android.media.ToneGenerator
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -86,6 +88,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -104,6 +107,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.FirebaseWebRtcCallSession
@@ -218,6 +222,21 @@ fun IndividualChatScreen(
     var muted by remember { mutableStateOf(false) }
     var callSession by remember { mutableStateOf<FirebaseWebRtcCallSession?>(null) }
     var pendingIncomingCall by remember { mutableStateOf<CallSession?>(null) }
+    var connectedSeconds by remember(chatId) { mutableLongStateOf(0L) }
+
+    LaunchedEffect(callStatus) {
+        if (callStatus == "connected") {
+            connectedSeconds = 0L
+            while (true) { delay(1_000); connectedSeconds++ }
+        } else connectedSeconds = 0L
+    }
+
+    DisposableEffect(callStatus) {
+        val ringing = callStatus == "connecting" || callStatus == "ringing"
+        val tone = if (ringing) runCatching { ToneGenerator(AudioManager.STREAM_VOICE_CALL, 75) }.getOrNull() else null
+        tone?.startTone(ToneGenerator.TONE_SUP_RINGTONE, 60_000)
+        onDispose { runCatching { tone?.stopTone(); tone?.release() } }
+    }
 
     fun handleCallState(state: String) {
         when {
@@ -1054,72 +1073,99 @@ fun IndividualChatScreen(
     }
 
 
-    if (isStartingCall && activeCallId == null) {
-        AlertDialog(
-            onDismissRequest = { },
-            title = { Text(if (pendingIncomingCall != null) "Answering voice call…" else "Starting voice call…") },
-            text = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                    Text("Connecting securely. Please wait…")
-                }
-            },
-            confirmButton = { }
-        )
-    }
-
-    if (incomingForChat != null && activeCallId == null && !isStartingCall) {
-        AlertDialog(
-            onDismissRequest = { },
-            title = { Text("Incoming audio call") },
-            text = { Text("${other?.fullName ?: "Your friend"} is calling you.") },
-            confirmButton = {
-                TextButton(onClick = { requestAudioCall(incomingForChat) }) { Text("Accept") }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    scope.launch {
-                        runCatching { viewModel.callRepo.updateStatus(incomingForChat.id, "rejected") }
-                            .onFailure { callError = it.localizedMessage ?: "Could not reject call." }
+    val showIncomingCall = incomingForChat != null && activeCallId == null && !isStartingCall
+    val showCallScreen = activeCallId != null || isStartingCall || showIncomingCall
+    if (showCallScreen) {
+        Dialog(
+            onDismissRequest = { if (activeCallId != null) endAudioCall() },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        ) {
+            val isIncoming = showIncomingCall
+            val displayName = other?.fullName?.takeIf { it.isNotBlank() } ?: "For You contact"
+            val statusText = when {
+                isIncoming -> "Incoming voice call"
+                isStartingCall -> if (pendingIncomingCall != null) "Answering call…" else "Calling…"
+                callStatus == "ringing" -> "Ringing…"
+                callStatus == "accepted" || callStatus == "connecting" -> "Connecting…"
+                callStatus == "connected" -> "%02d:%02d".format(connectedSeconds / 60, connectedSeconds % 60)
+                callStatus == "reconnecting" -> "Reconnecting…"
+                callStatus == "failed" -> callError ?: "Connection failed"
+                else -> "Voice call"
+            }
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = Color(0xFF17121F)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 42.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("FOR YOU", color = Color.White.copy(alpha = .7f), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(58.dp))
+                        Box(
+                            modifier = Modifier.size(132.dp).clip(CircleShape).background(SoftLoveDeepPink),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(displayName.firstOrNull()?.uppercase() ?: "F", color = Color.White, fontSize = 52.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.height(24.dp))
+                        Text(displayName, color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(10.dp))
+                        Text(statusText, color = Color.White.copy(alpha = .78f), fontSize = 16.sp)
+                        if (callError != null && !isIncoming) {
+                            Spacer(Modifier.height(12.dp))
+                            Text(callError!!, color = Color(0xFFFF9EAA), fontSize = 13.sp)
+                        }
+                        if (!isIncoming && callStatus != "connected" && callStatus != "failed") {
+                            Spacer(Modifier.height(24.dp))
+                            CircularProgressIndicator(color = SoftLoveLightPink, modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
+                        }
                     }
-                }) { Text("Decline") }
+                    if (isIncoming) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            androidx.compose.material3.FilledTonalButton(
+                                onClick = {
+                                    val call = incomingForChat
+                                    if (call != null) scope.launch {
+                                        runCatching { viewModel.callRepo.updateStatus(call.id, "rejected") }
+                                            .onFailure { callError = it.localizedMessage ?: "Could not reject call." }
+                                    }
+                                },
+                                colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color(0xFFB3261E), contentColor = Color.White)
+                            ) { Icon(Icons.Filled.CallEnd, contentDescription = null); Text(" Reject") }
+                            androidx.compose.material3.Button(
+                                onClick = { incomingForChat?.let { requestAudioCall(it) } },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF168A55), contentColor = Color.White)
+                            ) { Icon(Icons.Filled.Call, contentDescription = null); Text(" Accept") }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            androidx.compose.material3.FilledTonalButton(
+                                onClick = { muted = !muted; callSession?.setMuted(muted) },
+                                colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color(0xFF393341), contentColor = Color.White)
+                            ) {
+                                Icon(if (muted) Icons.Filled.MicOff else Icons.Filled.Mic, contentDescription = null)
+                                Text(if (muted) " Unmute" else " Mute")
+                            }
+                            androidx.compose.material3.Button(
+                                onClick = { endAudioCall() },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E), contentColor = Color.White)
+                            ) { Icon(Icons.Filled.CallEnd, contentDescription = null); Text(" End call") }
+                        }
+                    }
+                }
             }
-        )
-    }
-
-    if (activeCallId != null) {
-        AlertDialog(
-            onDismissRequest = { endAudioCall() },
-            title = { Text("Audio call") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(when (callStatus) {
-                        "connected" -> "Connected"
-                        "reconnecting" -> "Reconnecting…"
-                        "failed" -> "Connection failed"
-                        "ringing" -> "Ringing…"
-                        "accepted" -> "Accepted — connecting audio…"
-                        else -> "Calling…"
-                    })
-                    if (callError != null) Text(callError!!, color = SoftLoveDeepPink)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    muted = !muted
-                    callSession?.setMuted(muted)
-                }) {
-                    Icon(if (muted) Icons.Filled.MicOff else Icons.Filled.Mic, contentDescription = null)
-                    Text(if (muted) "Unmute" else "Mute")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { endAudioCall() }) {
-                    Icon(Icons.Filled.CallEnd, contentDescription = null, tint = SoftLoveDeepPink)
-                    Text("End call")
-                }
-            }
-        )
+        }
     }
 
     DisposableEffect(activeCallId) {
