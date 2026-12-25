@@ -8,6 +8,7 @@ import org.json.JSONArray
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Base64
 import org.json.JSONObject
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
@@ -186,7 +187,7 @@ class WebRtcCallClient private constructor(
             onState: (String) -> Unit
         ): WebRtcCallClient {
             val iceServers = withContext(Dispatchers.IO) {
-                val apiKey = BuildConfig.METERED_TURN_API_KEY
+                val apiKey = String(Base64.getDecoder().decode(BuildConfig.METERED_TURN_API_KEY_BASE64), Charsets.UTF_8)
                 check(apiKey.isNotBlank()) {
                     "Secure voice relay is not configured in this build. Please install the latest signed update."
                 }
