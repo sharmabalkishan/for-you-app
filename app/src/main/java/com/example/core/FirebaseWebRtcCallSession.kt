@@ -158,7 +158,8 @@ class FirebaseWebRtcCallSession private constructor(
                             } }
                     }
                 },
-                onState = { state -> scope.launch(Dispatchers.Main.immediate) { onState(state) } }
+                onState = { state -> scope.launch(Dispatchers.Main.immediate) { onState(state) } },
+                role = if (isCaller) "caller" else "answerer"
             )
             return FirebaseWebRtcCallSession(
                 callId, myUid, isCaller, signaling, scope, client, onState, onError
