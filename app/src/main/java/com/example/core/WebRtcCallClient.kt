@@ -148,7 +148,8 @@ class WebRtcCallClient private constructor(
                 (transceiver.receiver.track() as? AudioTrack)?.apply {
                     setEnabled(true)
                     setVolume(1.0)
-                }
+                    Log.i(TAG, "REMOTE_AUDIO onTrack enabled=${enabled()} volume=1.0 direction=${transceiver.direction} currentDirection=${transceiver.currentDirection}")
+                } ?: Log.w(TAG, "REMOTE_AUDIO onTrack has no audio track direction=${transceiver.direction} currentDirection=${transceiver.currentDirection}")
             }
         }) ?: error("Could not create WebRTC peer connection."))
         // Explicitly request WebRTC voice processing as well as the Android
@@ -252,19 +253,48 @@ class WebRtcCallClient private constructor(
     }
 
     fun setMuted(muted: Boolean) {
-        if (!closed) audioTrack?.setEnabled(!muted)
+        if (!closed) {
+            audioTrack?.setEnabled(!muted)
+            Log.i(TAG, "LOCAL_AUDIO mute_changed muted=$muted track_enabled=${audioTrack?.enabled()}")
+        }
+    }
+
+    private fun collectRtpDiagnostics() {
+        if (closed) return
+        peer.getStats(object : StatsObserver {
+            override fun onComplete(reports: Array<StatsReport>) {
+                reports.filter {
+                    it.type == "inbound-rtp" || it.type == "outbound-rtp" ||
+                        it.type == "remote-inbound-rtp" || it.type == "candidate-pair"
+                }.forEach { report ->
+                    val values = report.values.associate { it.name to it.value }
+                    val isAudio = values["kind"] == "audio" || values["mediaType"] == "audio" || report.type == "candidate-pair"
+                    if (isAudio) Log.i(TAG, "WEBRTC_STATS type=${report.type} id=${report.id} values=$values")
+                }
+                Log.i(TAG, "WEBRTC_STATE ice=${peer.iceConnectionState()} signaling=${peer.signalingState()} localTrackEnabled=${audioTrack?.enabled()} transceiverDirection=${audioTransceiver.direction} currentDirection=${audioTransceiver.currentDirection}")
+            }
+        }, null)
     }
 
     fun close() {
         if (closed) return
         closed = true
+        statsHandler.removeCallbacks(statsPoll)
         runCatching { audioTrack?.setEnabled(false); audioTrack?.dispose() }
         runCatching { audioSource?.dispose() }
         runCatching { peer.close(); peer.dispose() }
         runCatching { factory.dispose() }
         runCatching { audioModule.release() }
         runCatching {
-            audioManager.isSpeakerphoneOn = previousSpeakerphoneState
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (previousCommunicationDevice != null && audioManager.availableCommunicationDevices.any { it.id == previousCommunicationDevice.id }) {
+                    audioManager.setCommunicationDevice(previousCommunicationDevice)
+                } else {
+                    audioManager.clearCommunicationDevice()
+                }
+            } else {
+                audioManager.isSpeakerphoneOn = previousSpeakerphoneState
+            }
             audioManager.mode = previousAudioMode
         }
     }
