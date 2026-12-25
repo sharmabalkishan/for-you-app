@@ -1,0 +1,56 @@
+name: Verify Metered TURN credentials
+on:
+  push:
+    branches: [fix/restore-social-features-dec-2026]
+    paths:
+      - ".github/workflows/verify-metered-turn.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify-turn:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Metered TURN API without exposing credentials
+        env:
+          METERED_TURN_API_KEY: ${{ secrets.METERED_TURN_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${METERED_TURN_API_KEY:-}" ]; then
+            echo "::error::GitHub secret METERED_TURN_API_KEY is missing or empty."
+            exit 1
+          fi
+          response_file="$(mktemp)"
+          status="$(curl --silent --show-error --output "$response_file" --write-out '%{http_code}' --max-time 25 --get 'https://foryouvoice.metered.live/api/v1/turn/credentials' --data-urlencode "apiKey=$METERED_TURN_API_KEY")"
+          echo "Metered API HTTP status: $status"
+          if [ "$status" != "200" ]; then
+            echo "::error::Metered TURN API did not return HTTP 200. Response body is intentionally not printed."
+            rm -f "$response_file"
+            exit 1
+          fi
+          python3 - "$response_file" <<'PY'
+          import json, sys
+          try:
+              data = json.load(open(sys.argv[1], encoding="utf-8"))
+          except Exception:
+              print("FAIL: response is not valid JSON")
+              raise SystemExit(1)
+          if not isinstance(data, list) or not data:
+              print("FAIL: expected a non-empty ICE credential array")
+              raise SystemExit(1)
+          valid = 0
+          for item in data:
+              if not isinstance(item, dict):
+                  continue
+              urls = item.get("urls")
+              username = item.get("username")
+              credential = item.get("credential")
+              if urls and username and credential:
+                  valid += 1
+          if valid == 0:
+              print("FAIL: no ICE entry contains urls, username, and credential")
+              raise SystemExit(1)
+          print(f"PASS: valid ICE credential response; {valid} usable ICE server entr(y/ies). Values withheld.")
+          PY
+          rm -f "$response_file"
