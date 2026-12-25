@@ -7,6 +7,8 @@ pluginManagement {
         includeGroupByRegex("androidx.*")
       }
     }
+    // Google-hosted Maven Central mirror avoids CI failures when repo.maven.apache.org returns HTTP 429.
+    maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }
     mavenCentral()
     gradlePluginPortal()
   }
@@ -18,6 +20,8 @@ dependencyResolutionManagement {
   repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
   repositories {
     google()
+    // Keep a mirror ahead of Maven Central as a resilient fallback for transient rate limits.
+    maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }
     mavenCentral()
   }
 }
