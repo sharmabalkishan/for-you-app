@@ -172,6 +172,25 @@ class MainViewModel(
     val favoriteMemesState: StateFlow<List<FavoriteMeme>> =
         socialRepo.observeFavoriteMemes(currentUserId).toSafeStateFlow("FavoriteMemes", emptyList())
 
+    data class AiReplyState(val sending:Boolean=false,val partial:String="",val error:String?=null)
+    private val _aiReplyStates = MutableStateFlow<Map<String,AiReplyState>>(emptyMap())
+    val aiReplyStates = _aiReplyStates.asStateFlow()
+
+    fun sendAiReply(profile:UserProfile, botId:String, history:List<com.example.data.model.AiMessage>, text:String) {
+        if (_aiReplyStates.value[botId]?.sending == true || text.isBlank()) return
+        fun set(state:AiReplyState) { _aiReplyStates.value = _aiReplyStates.value + (botId to state) }
+        set(AiReplyState(sending=true))
+        viewModelScope.launch {
+            try {
+                val result=aiRepo.sendMessageAndStreamReply(profile.userId,botId,profile.fullName,history,text) { partial ->
+                    set(AiReplyState(sending=true,partial=partial))
+                }
+                set(AiReplyState(error=result.exceptionOrNull()?.localizedMessage))
+            } catch(e:CancellationException) { throw e }
+            catch(e:Exception) { Log.e("AiReply","AI reply failed: "+e.javaClass.simpleName);set(AiReplyState(error="AI reply unavailable. Retry.")) }
+        }
+    }
+
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 

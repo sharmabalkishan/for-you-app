@@ -705,6 +705,11 @@ service cloud.firestore {
          (m.type == 'story_share' && s.allowShare == true && v2CanRead(s,m.receiverId)));
     }
 
+    // All hourly scheduler state is trusted-server-only. Admin SDK bypasses
+    // client rules; clients cannot create queue entries or forge a bot run.
+    match /botRuns/{id} { allow read, write: if false; }
+    match /botMediaQueue/{id} { allow read, write: if false; }
+
     // Private inbox settings and friends-only expiring notes.
     match /users/{uid}/inboxPreferences/{chatId} {
       allow get, list, delete: if isOwner(uid);
