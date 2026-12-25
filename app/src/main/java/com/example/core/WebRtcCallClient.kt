@@ -20,6 +20,7 @@ import org.webrtc.MediaConstraints
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
+import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.audio.JavaAudioDeviceModule
@@ -117,7 +118,16 @@ class WebRtcCallClient private constructor(
         audioSource = source
         audioTrack = track
         track.setEnabled(true)
-        peer.addTrack(track, listOf("foryou-stream"))
+        // Explicitly negotiate a bidirectional audio m-line on BOTH peers.
+        // This makes the answerer's microphone transmission an explicit part
+        // of the negotiated session rather than relying on implicit defaults.
+        peer.addTransceiver(
+            track,
+            RtpTransceiver.RtpTransceiverInit(
+                RtpTransceiver.RtpTransceiverDirection.SEND_RECV,
+                listOf("foryou-stream")
+            )
+        )
     }
 
     fun createOffer() {
