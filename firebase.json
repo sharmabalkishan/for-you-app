@@ -9,7 +9,8 @@
   "firestore": [
     {
       "database": "(default)",
-      "rules": "firestore.rules"
+      "rules": "firestore.rules",
+      "indexes": "firestore.indexes.json"
     }
   ],
   "emulators": {
@@ -31,6 +32,10 @@
       {
         "source": "/post/**",
         "destination": "/post.html"
+      },
+      {
+        "source": "/story/**",
+        "destination": "/story.html"
       }
     ]
   }

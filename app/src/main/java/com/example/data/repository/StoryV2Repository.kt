@@ -74,7 +74,7 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
             val draft = transaction.get(ref)
             val created = draft.getTimestamp("createdAt") ?: error("Draft is not ready.")
             check(draft.getString("state") == "draft")
-            transaction.update(ref, mapOf("state" to "active", "expiresAt" to Timestamp(Date(created.toDate().time + StorySpec.TTL_MILLIS))))
+            transaction.update(ref, mapOf("state" to "active", "expiresAt" to Timestamp(created.seconds + 86400L, created.nanoseconds)))
         }.await()
     }
     suspend fun recordView(story: StoryV2, me: UserProfile) {
@@ -112,6 +112,16 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
     suspend fun mute(uid: String, author: String, value: Boolean) {
         val ref = db.collection("users").document(uid).collection("mutedStoryUsers").document(author)
         if (value) ref.set(mapOf("createdAt" to FieldValue.serverTimestamp())).await() else ref.delete().await()
+    }
+    suspend fun recordShare(story: StoryV2, uid: String) {
+        val ref=stories.document(story.id); val marker=ref.collection("shares").document(uid)
+        db.runTransaction { tx ->
+            val current=tx.get(ref); val old=tx.get(marker)
+            if(!old.exists() && current.getBoolean("allowShare")==true) {
+                tx.set(marker,mapOf("sharedAt" to FieldValue.serverTimestamp()))
+                tx.update(ref,"shareCount",FieldValue.increment(1L))
+            }
+        }.await()
     }
     suspend fun delete(id: String) { stories.document(id).delete().await() }
 }
