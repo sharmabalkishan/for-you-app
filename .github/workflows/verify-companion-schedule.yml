@@ -1,0 +1,16 @@
+name: Verify Jordan and Sanvi schedule
+on:
+  push:
+    branches: [feat/jordan-sanvi-hourly-greetings]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check functions/bot/run-hourly.mjs && node --test functions/bot/policy.test.mjs

@@ -1,0 +1,99 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {hourBucket,greetingSlot,validMedia,postData,greetingText,eligibleGreetingUser,BOTS} from "./policy.mjs";
+import {publishBot,greetBot,runSchedule} from "./runner.mjs";
+const hosts=new Set(["media.example.test"]);
+const photo={botId:"sanvi",state:"ready",approved:true,rightsConfirmed:true,rightsReference:"owner-approved photo",mediaType:"photo",mediaUrl:"https://media.example.test/photo.jpg",caption:"दिल से मुस्कान आए,\nहर सुबह खुशियाँ लाए।",reuseAllowed:true};
+const clip={...photo,botId:"jordan",mediaType:"video",mediaUrl:"https://media.example.test/video.mp4",thumbnailUrl:"https://media.example.test/thumb.jpg",durationSec:15};
+const profile={userId:"alice",profileCompleted:true,voiceScheduleEnabled:true,voiceMuted:false,notificationsEnabled:true};
+const stamp=()=>new Date("2026-12-26T03:30:00Z");
+
+test("Hourly bucket uses IST boundary rather than UTC boundary",()=>{
+  assert.equal(hourBucket(new Date("2026-12-26T03:29:59Z")),"2026_12_26_08");
+  assert.equal(hourBucket(new Date("2026-12-26T03:30:00Z")),"2026_12_26_09");
+  assert.equal(hourBucket(new Date("2026-12-26T04:29:59Z")),"2026_12_26_09");
+});
+test("Greeting windows are 09:00, 13:00, 22:30 IST; no backlog outside windows",()=>{
+  const at=t=>greetingSlot(new Date("2026-12-26T"+t+"Z"));
+  assert.equal(at("03:29:59"),null); assert.equal(at("03:30:00").type,"morning");
+  assert.equal(at("04:30:00"),null); assert.equal(at("07:30:00").type,"afternoon");
+  assert.equal(at("16:59:59"),null); assert.equal(at("17:00:00").type,"night");
+  assert.equal(at("17:59:59").type,"night"); assert.equal(at("18:00:00"),null);
+});
+test("Only authorised photo or <=15s clip with 2–4 line shayari and matching bot",()=>{
+  assert.equal(validMedia(photo,"sanvi",hosts,"h"),true);
+  assert.equal(validMedia(clip,"jordan",hosts,"h"),true);
+  for(const invalid of [{mediaType:"text"},{caption:""},{caption:"just text"},{approved:false},{rightsConfirmed:false},{rightsReference:""},{mediaUrl:"http://media.example.test/p"},{mediaUrl:"https://other.example/p"},{botId:"jordan"},{lastUsedBucket:"h"},{used:true,reuseAllowed:false}]){
+    assert.equal(validMedia({...photo,...invalid},"sanvi",hosts,"h"),false);
+  }
+  assert.equal(validMedia({...clip,durationSec:16},"jordan",hosts,"h"),false);
+  assert.equal(validMedia({...clip,thumbnailUrl:""},"jordan",hosts,"h"),false);
+});
+test("Posts preserve existing native media schema and visible bot identity",()=>{
+  const p=postData(photo,BOTS[0],{username:"sanvi.ai"},"auth_sanvi",stamp());
+  assert.equal(p.authorId,"auth_sanvi");assert.equal(p.botId,"sanvi");assert.equal(p.botPost,true);
+  assert.equal(p.authorName,"Sanvi");assert.equal(p.mediaType,"photo");assert.equal(p.postType,"shayari");
+  assert.deepEqual(p.mediaUrls,[photo.mediaUrl]);assert.equal(p.likesCount,0);assert.equal(p.commentsCount,0);assert.equal(p.shareCount,0);
+});
+test("Greetings use existing AI role and settings eligibility",()=>{
+  for(const b of BOTS)for(const [type,label] of [["morning","Good Morning"],["afternoon","Good Afternoon"],["night","Good Night"]])assert.ok(greetingText(b.id,type).startsWith(label));
+  assert.equal(eligibleGreetingUser(profile),true);
+  assert.equal(eligibleGreetingUser({...profile,voiceScheduleEnabled:false}),false);
+  assert.equal(eligibleGreetingUser({...profile,voiceMuted:true}),false);
+  assert.equal(eligibleGreetingUser({...profile,notificationsEnabled:false}),false);
+});
+
+// Tiny in-memory transaction double for runner behavior. Production Firestore transactions
+// additionally retry on contention; deterministic IDs and create preconditions enforce uniqueness.
+function memoryDb(initial={}){
+  const rows=new Map(Object.entries(initial));
+  const ref=path=>({path,id:path.split("/").at(-1),collection:name=>query(path+"/"+name),get:async()=>snap(path)});
+  const snap=path=>({id:path.split("/").at(-1),ref:ref(path),exists:rows.has(path),data:()=>rows.get(path)});
+  const query=(path,filters=[],max=Infinity)=>({path,doc:id=>ref(path+"/"+id),
+    where:(field,_op,value)=>query(path,[...filters,[field,value]],max),limit:n=>query(path,filters,n),
+    get:async()=>{const docs=[...rows.keys()].filter(p=>p.startsWith(path+"/")&&p.split("/").length===path.split("/").length+1&&filters.every(([k,v])=>rows.get(p)?.[k]===v)).slice(0,max).map(snap);return {docs,empty:docs.length===0};}});
+  return {rows,collection:name=>query(name),runTransaction:async fn=>{
+    const staged=[];const result=await fn({get:r=>r.get(),create:(r,v)=>{if(rows.has(r.path))throw Error("already exists");staged.push(()=>rows.set(r.path,v));},update:(r,v)=>staged.push(()=>rows.set(r.path,{...rows.get(r.path),...v}))});
+    staged.forEach(f=>f());return result;
+  }};
+}
+test("Both bots publish once per hour, rotate reusable assets, consume one-use items",async()=>{
+  const db=memoryDb({"botMediaQueue/a":photo,"botMediaQueue/b":{...photo,mediaUrl:"https://media.example.test/b.jpg"},"botMediaQueue/c":{...clip,reuseAllowed:false}});
+  const args={db,bot:BOTS[0],uid:"sanvi_uid",profile:{username:"sanvi.ai"},allowedHosts:hosts,bucket:"2026_12_26_09",stamp,apply:true};
+  assert.equal(await publishBot(args),"published");
+  assert.equal(await publishBot(args),"already posted");
+  assert.equal(await publishBot({...args,bucket:"2026_12_26_10"}),"published");
+  assert.equal(db.rows.get("botRuns/hourly_sanvi_2026_12_26_09").queueId,"a");
+  assert.equal(db.rows.get("botRuns/hourly_sanvi_2026_12_26_10").queueId,"b");
+  assert.equal(await publishBot({...args,bot:BOTS[1],uid:"jordan_uid",profile:{username:"jordan.ai"}}),"published");
+  assert.equal(db.rows.get("botMediaQueue/c").state,"used");
+  assert.equal(await publishBot({...args,bot:BOTS[1],bucket:"2026_12_26_10"}),"approved media pool empty");
+  assert.equal([...db.rows.keys()].filter(k=>k.startsWith("posts/")).length,3);
+});
+test("Dry-run does not mutate posts or messages",async()=>{
+  const db=memoryDb({"botMediaQueue/a":photo,"users/alice":profile,"users/alice/aiChats/sanvi/messages/user1":{role:"user"}});
+  const before=db.rows.size;
+  assert.equal(await publishBot({db,bot:BOTS[0],uid:"sanvi_uid",profile:{username:"sanvi"},allowedHosts:hosts,bucket:"h",stamp,apply:false}),"approved media available");
+  assert.equal(await greetBot({db,bot:BOTS[0],uid:"alice",slot:{type:"morning",key:"2026_12_26_morning"},stamp,apply:false}),"eligible");
+  assert.equal(db.rows.size,before);
+});
+test("Existing, opted-in chats receive one message per bot and slot, even after deletion",async()=>{
+  const db=memoryDb({"users/alice":profile,"users/alice/aiChats/sanvi/messages/user1":{role:"user"},"users/alice/aiChats/jordan/messages/user2":{role:"user"},"users/bob":{...profile,voiceScheduleEnabled:false},"users/bob/aiChats/sanvi/messages/user1":{role:"user"},"users/charlie":profile});
+  const slot={type:"morning",key:"2026_12_26_morning"};
+  const args={db,bot:BOTS[0],uid:"alice",slot,stamp,apply:true};
+  assert.equal(await greetBot(args),"sent");assert.equal(await greetBot(args),"already greeted");
+  assert.equal(await greetBot({...args,bot:BOTS[1]}),"sent");
+  const path="users/alice/aiChats/sanvi/messages/scheduled_"+slot.key;
+  assert.equal(db.rows.get(path).role,"model");
+  db.rows.delete(path);assert.equal(await greetBot(args),"already greeted");
+  assert.equal(await greetBot({...args,uid:"bob"}),"ineligible");
+  assert.equal(await greetBot({...args,uid:"charlie"}),"ineligible");
+});
+test("Night-only run never posts or scans bot accounts; no greeting outside time window",async()=>{
+  const db=memoryDb({"users/alice":profile,"users/alice/aiChats/sanvi/messages/u":{role:"user"}});
+  const args={db,verifyBot:()=>{throw Error("unexpected");},allowedHosts:hosts,botUids:{},recipientUids:["alice"],stamp,applyPosts:true,applyGreetings:true,mode:"night",log:()=>{}};
+  assert.equal(await runSchedule({...args,now:new Date("2026-12-26T17:00:00Z")}),0);
+  assert.equal(await runSchedule({...args,now:new Date("2026-12-26T18:00:00Z")}),0);
+  assert.equal([...db.rows.keys()].filter(k=>k.startsWith("posts/")).length,0);
+  assert.equal(db.rows.has("users/alice/aiChats/sanvi/messages/scheduled_2026_12_26_night"),true);
+});
