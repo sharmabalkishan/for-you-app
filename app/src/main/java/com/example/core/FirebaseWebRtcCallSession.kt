@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 
 /**
@@ -34,13 +35,21 @@ class FirebaseWebRtcCallSession private constructor(
         check(!closed) { "Call session has ended." }
         if (signalsJob != null) return
         signalsJob = scope.launch {
-            signaling.observeSignals(callId).collect { signals ->
-                signals.filter { it.senderId != myUid && seenSignalIds.add(it.id) }
-                    .forEach(::handleSignal)
-            }
+            signaling.observeSignals(callId)
+                .catch { error ->
+                    reportError(error.localizedMessage ?: "Could not listen for voice-call signals. Check Firestore access and internet.")
+                }
+                .collect { signals ->
+                    signals.filter { it.senderId != myUid && seenSignalIds.add(it.id) }
+                        .forEach(::handleSignal)
+                }
         }
         callStateJob = scope.launch {
-            signaling.observeCall(callId).collect { call ->
+            signaling.observeCall(callId)
+                .catch { error ->
+                    reportError(error.localizedMessage ?: "Could not monitor voice-call status.")
+                }
+                .collect { call ->
                 when (call?.status) {
                     "ringing" -> if (isCaller) reportState("ringing")
                     "accepted" -> reportState("accepted")
