@@ -39,6 +39,8 @@ class WebRtcCallClient private constructor(
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val previousAudioMode = audioManager.mode
     private val previousSpeakerphoneState = audioManager.isSpeakerphoneOn
+    private val previousCommunicationDevice =
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) audioManager.communicationDevice else null
     private val audioModule: JavaAudioDeviceModule
     private val factory: PeerConnectionFactory
     private val peer: PeerConnection
@@ -51,12 +53,20 @@ class WebRtcCallClient private constructor(
     init {
         // Route both capture and playout through Android's in-call audio path.
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-        // Use the loudspeaker as the default call output so received voice is not
-        // silently routed to an earpiece at a low in-call volume on either phone.
-        // Prefer raw MIC capture for uplink diagnostics: some OEM VOICE_COMMUNICATION
+        // Android 12+ requires communication-device routing for reliable call
+        // output selection. Fall back to the legacy speakerphone switch on older OSes.
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            val speaker = audioManager.availableCommunicationDevices.firstOrNull {
+                it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+            }
+            if (speaker != null) audioManager.setCommunicationDevice(speaker)
+        } else {
+            @Suppress("DEPRECATION")
+            run { audioManager.isSpeakerphoneOn = true }
+        }
+        // Prefer raw MIC capture for uplink diagnostics; some OEM VOICE_COMMUNICATION
         // capture paths can suppress or gate microphone audio on particular devices.
         // Keep hardware AEC/NS enabled to reduce speaker echo and background noise.
-        audioManager.isSpeakerphoneOn = true
         audioModule = JavaAudioDeviceModule.builder(appContext)
             .setAudioSource(MediaRecorder.AudioSource.MIC)
             .setUseHardwareAcousticEchoCanceler(true)
@@ -235,7 +245,17 @@ class WebRtcCallClient private constructor(
         runCatching { factory.dispose() }
         runCatching { audioModule.release() }
         runCatching {
-            audioManager.isSpeakerphoneOn = previousSpeakerphoneState
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                val previous = previousCommunicationDevice
+                if (previous != null && audioManager.availableCommunicationDevices.any { it.id == previous.id }) {
+                    audioManager.setCommunicationDevice(previous)
+                } else {
+                    audioManager.clearCommunicationDevice()
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                run { audioManager.isSpeakerphoneOn = previousSpeakerphoneState }
+            }
             audioManager.mode = previousAudioMode
         }
     }
