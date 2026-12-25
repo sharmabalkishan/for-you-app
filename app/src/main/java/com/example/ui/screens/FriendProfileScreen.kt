@@ -99,6 +99,8 @@ fun FriendProfileScreen(
                 (userId == me.userId || post.audience == "public" || (post.audience == "friends" && isFriend))
         }
     }
+    var confirmUnfriend by remember(userId) { mutableStateOf(false) }
+    var removingFriend by remember(userId) { mutableStateOf(false) }
     var selectedPost by remember { mutableStateOf<Post?>(null) }
 
     Column(
@@ -168,6 +170,11 @@ fun FriendProfileScreen(
                                     Icon(Icons.Filled.LocationOn, contentDescription = null, tint = SoftLoveDeepPink)
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(entry.location, style = MaterialTheme.typography.bodySmall, color = SoftLoveSecondaryText)
+                                }
+                            }
+                            if (isFriend) {
+                                OutlinedButton(onClick = { confirmUnfriend = true }, enabled = !removingFriend) {
+                                    Text("Friends · Unfriend", color = SoftLoveDeepPink)
                                 }
                             }
                             Spacer(modifier = Modifier.height(6.dp))
@@ -277,6 +284,26 @@ fun FriendProfileScreen(
                 }
             }
         }
+    }
+
+    if (confirmUnfriend && isFriend) {
+        AlertDialog(
+            onDismissRequest = { confirmUnfriend = false },
+            title = { Text("Remove friend?") },
+            text = { Text("Your existing messages will not be deleted.") },
+            confirmButton = { TextButton(onClick = {
+                confirmUnfriend = false
+                removingFriend = true
+                scope.launch {
+                    try {
+                        viewModel.socialRepo.removeFriend(userId)
+                            .onSuccess { viewModel.showToast("Friend removed") }
+                            .onFailure { viewModel.showToast(it.message ?: "Unable to remove friend") }
+                    } finally { removingFriend = false }
+                }
+            }) { Text("Unfriend") } },
+            dismissButton = { TextButton(onClick = { confirmUnfriend = false }) { Text("Cancel") } }
+        )
     }
 
     selectedPost?.let { post ->
