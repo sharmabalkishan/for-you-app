@@ -19,6 +19,8 @@ android {
     targetSdk = 36
     versionCode = 3
     versionName = "1.2"
+    // Read the CI/local environment directly; .env.example intentionally does not declare this key,
+    // preventing the Secrets Gradle Plugin from generating a duplicate empty BuildConfig field.
     val meteredTurnApiKey = (System.getenv("METERED_TURN_API_KEY") ?: "").trim()
     val meteredTurnApiKeyBase64 = Base64.getEncoder().encodeToString(meteredTurnApiKey.toByteArray(Charsets.UTF_8))
     buildConfigField("String", "METERED_TURN_API_KEY_BASE64", "\"${meteredTurnApiKeyBase64}\"")

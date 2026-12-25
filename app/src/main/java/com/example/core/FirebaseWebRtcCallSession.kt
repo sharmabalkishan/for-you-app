@@ -9,6 +9,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Connects the peer-to-peer voice-only engine to Firebase Firestore signaling.
@@ -140,11 +142,17 @@ class FirebaseWebRtcCallSession private constructor(
             onState: (String) -> Unit,
             onError: (String) -> Unit = {}
         ): FirebaseWebRtcCallSession {
+            // WebRTC can emit ICE candidates immediately after SDP callbacks. Serialize
+            // Firestore writes so concurrent coroutines cannot reorder offer/answer and
+            // candidate signaling or overwhelm the signaling path on slower networks.
+            val signalWriteMutex = Mutex()
             val client = WebRtcCallClient.create(
                 context = context,
                 onSignal = { type, payload ->
                     scope.launch {
-                        runCatching { signaling.sendSignal(callId, type, payload) }
+                        runCatching {
+                            signalWriteMutex.withLock { signaling.sendSignal(callId, type, payload) }
+                        }
                             .onFailure { scope.launch(Dispatchers.Main.immediate) {
                                 onError(it.localizedMessage ?: "Could not send call signal to Firebase.")
                             } }
