@@ -108,7 +108,11 @@ class WebRtcCallClient private constructor(
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
                 onState(when (state) {
                     PeerConnection.IceConnectionState.CONNECTED,
-                    PeerConnection.IceConnectionState.COMPLETED -> {\n                        statsHandler.removeCallbacks(statsPoll)\n                        statsHandler.post(statsPoll)\n                        "connected"\n                    }
+                    PeerConnection.IceConnectionState.COMPLETED -> {
+                        statsHandler.removeCallbacks(statsPoll)
+                        statsHandler.post(statsPoll)
+                        "connected"
+                    }
                     PeerConnection.IceConnectionState.DISCONNECTED -> "reconnecting"
                     PeerConnection.IceConnectionState.FAILED -> "failed:ICE connection failed. Check both phones' internet connection and retry."
                     // A local PeerConnection teardown is not proof that the other
@@ -268,7 +272,8 @@ class WebRtcCallClient private constructor(
     private fun checkOpen() = check(!closed) { "Call has already ended." }
 
     companion object {
-        private const val TAG = "ForYouVoice"\n        @Volatile private var initialized = false
+        private const val TAG = "ForYouVoice"
+        @Volatile private var initialized = false
 
         suspend fun create(
             context: Context,
