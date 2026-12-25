@@ -641,6 +641,32 @@ service cloud.firestore {
           getAfter(/databases/$(database)/documents/storiesV2/$(storyId)).data.shareCount == parentStory().shareCount + 1;
       }
     }
+    function highlightSource(id) {
+      return get(/databases/$(database)/documents/storiesV2/$(id)).data;
+    }
+    function validHighlightDraft(h,id) {
+      let original=highlightSource(id);
+      return h.keys().hasAll(['authorId','authorName','mediaType','audience','state','createdAt']) &&
+        h.keys().hasOnly(['authorId','authorName','mediaType','audience','state','createdAt']) &&
+        h.authorId == request.auth.uid && original.authorId == h.authorId &&
+        v2Live(original) && h.authorName == original.authorName && h.mediaType == original.mediaType &&
+        h.audience == original.audience && h.state == 'draft' && h.createdAt == request.time;
+    }
+    function canReadHighlight(h,uid) {
+      return h.state == 'active' && v2Audience(h,uid) &&
+        !exists(/databases/$(database)/documents/users/$(h.authorId)/blockedUsers/$(uid)) &&
+        !exists(/databases/$(database)/documents/users/$(uid)/blockedUsers/$(h.authorId));
+    }
+    match /storyHighlightsV2/{id} {
+      allow get: if isSignedIn() && isValidId(id) &&
+        (!exists(/databases/$(database)/documents/storyHighlightsV2/$(id)) ||
+          isOwner(existing().authorId) || canReadHighlight(existing(),request.auth.uid));
+      allow list: if isSignedIn() && resource.data.state == 'active' && v2Audience(resource.data,request.auth.uid);
+      allow create: if isSignedIn() && isValidId(id) && validHighlightDraft(incoming(),id);
+      allow update: if isOwner(existing().authorId) && existing().state == 'draft' && incoming().state == 'active' &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['state']) && v2Live(highlightSource(id));
+      allow delete: if isOwner(existing().authorId);
+    }
     function validStoryMessage(s) {
       return s is map && s.keys().hasAll(['storyId','storyAuthorId','storyAuthorName','storyExpiresAt','audience']) &&
         s.keys().hasOnly(['storyId','storyAuthorId','storyAuthorName','storyExpiresAt','audience']) &&

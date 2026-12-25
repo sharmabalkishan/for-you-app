@@ -145,6 +145,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
                     Box{TextButton(onClick={menu=true}){Text("•••",color=Color.White)};DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
                         if(s.authorId==me.userId){
                             DropdownMenuItem(text={Text("Delete story")},onClick={menu=false;confirmDelete=true})
+                            DropdownMenuItem(text={Text("Add to highlights")},onClick={menu=false;scope.launch{try{repo.saveHighlight(s);notice="Saved to profile highlights"}catch(e:CancellationException){throw e}catch(_:Exception){notice="Could not save highlight. Retry."}}})
                             DropdownMenuItem(text={Text("Save to device")},onClick={menu=false;scope.launch{
                                 try{check(Build.VERSION.SDK_INT>=29){"Save requires Android 10 or newer"};withContext(Dispatchers.IO){
                                     val fresh=StoryMediaClient.url(s.id)

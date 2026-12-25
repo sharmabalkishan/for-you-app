@@ -24,12 +24,12 @@ This feature branch descends from the approved version 7 social-fix base. No pac
 - Photo duration 5s after image ready, real video position, pause/hold, left/right taps, group swipe, swipe down, app background pause, audio mute.
 - Send to two friends: ensure one authorized and one unauthorized recipient has clear status. Open card, back to same chat scroll, reply and check notification; delete story while viewing then reopen card; expired/deep link and links before sign-in.
 - Retry upload via slow network/flight mode; clear temp media; verify no duplicate active draft, counts or chat message from normal single-send tap.
-- View repeatedly/rotate and verify count stays one; author viewer list and emoji reactions; delete and save owner story.
+- View repeatedly/rotate and verify count stays one; author viewer list and emoji reactions; delete and save owner story; save a highlight, confirm profile visibility and audience rules after original story expiry, remove highlight independently.
 - Test blocked user and removed friendship; close friend removal must invalidate media GET; signed URLs expire within 60 seconds and never later than story expiry.
 
 ## Explicit scope and remaining limitations
 - Friends maps to the existing mutual friendship graph, not a new follower network.
 - Photo/text overlay is baked into image, and video uses a Media3 static bitmap overlay; current editor supports up to 12 movable text/emoji layers with color, pill, font and alignment, not a full sticker library or brush. Video contain uses a media-colored gradient in the letterbox (not a live blurred video backdrop), and the composer previews the video first frame instead of full playback. Long videos trim to 15s rather than split. HD export on codecs/devices that support it.
-- Viewer discovery queries carry metadata only; actual media is checked server-side. Expired metadata may remain in Firestore until administrative cleanup; relay opportunistically removes old objects on uploads. No scheduled cleanup or account highlights in this branch. Expired content never receives a new signed media URL.
+- Viewer discovery queries carry metadata only; actual media is checked server-side. Expired metadata may remain in Firestore until administrative cleanup; relay opportunistically removes old objects on uploads. No scheduled cleanup in this branch. Explicitly saved owner highlights retain a separate authorized media copy until the owner removes it; the original story still expires after 24 hours. Expired content never receives a new signed media URL.
 - Share counts represent distinct sharers, not every sent DM. Repost is a restricted live reference to the original, not a permanent copy. No private story media or author-name preview is embedded in DM documents.
 - Physical-device acceptance and production deployment are mandatory before calling the update complete.

@@ -69,3 +69,15 @@ object StorySpec {
     fun clampOverlay(x: Float, y: Float): Pair<Float, Float> =
         x.coerceIn(SIDE_SAFE, 1f - SIDE_SAFE) to y.coerceIn(TOP_SAFE, 1f - BOTTOM_SAFE)
 }
+
+@Keep
+@IgnoreExtraProperties
+data class StoryHighlight(
+    @DocumentId val id:String="",
+    val authorId:String="",
+    val authorName:String="",
+    val mediaType:String="image",
+    val audience:String="followers",
+    val state:String="draft",
+    @ServerTimestamp val createdAt:Timestamp?=null
+)

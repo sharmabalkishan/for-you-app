@@ -41,5 +41,8 @@ object StoryMediaClient {
         request(id,"upload","thumbnail",prepared.thumbnail) { progress(.9f+it*.1f) }
     }
     suspend fun url(id:String, thumbnail:Boolean=false): String = request(id,"read",if(thumbnail) "thumbnail" else "media").getString("url")
+    suspend fun createHighlight(id:String){request(id,"highlight_create")}
+    suspend fun highlightUrl(id:String,thumbnail:Boolean=false):String=request(id,"highlight_read",if(thumbnail)"thumbnail" else "media").getString("url")
+    suspend fun deleteHighlight(id:String){request(id,"highlight_delete")}
     suspend fun delete(id:String) { request(id,"delete") }
 }

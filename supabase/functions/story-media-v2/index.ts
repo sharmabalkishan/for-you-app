@@ -22,14 +22,43 @@ Deno.serve(async (req) => {
     const headers: Record<string,string> = {Authorization:"Bearer "+token};
     const appCheck=req.headers.get("x-firebase-appcheck");
     if(appCheck) headers["X-Firebase-AppCheck"]=appCheck;
-    const doc=await fetch("https://firestore.googleapis.com/v1/projects/"+project+"/databases/(default)/documents/storiesV2/"+id,{headers});
+    const root="https://firestore.googleapis.com/v1/projects/"+project+"/databases/(default)/documents/";
+    const highlightAction=action==="highlight_read"||action==="highlight_delete";
+    const doc=await fetch(root+(highlightAction?"storyHighlightsV2/":"storiesV2/")+id,{headers});
     if(!doc.ok) return response(doc.status===404?404:403,{error:"unavailable"});
     const f=(await doc.json()).fields??{};
     const author=f.authorId?.stringValue??""; const state=f.state?.stringValue;
     if(!idValid(author)) return response(404,{error:"unavailable"});
     const ext=part==="media"&&f.mediaType?.stringValue==="video"?"mp4":"jpg";
-    const path=author+"."+id+"."+part+"."+ext;
+    const prefix=highlightAction?"highlight/":"story/";
+    const path=prefix+author+"."+id+"."+part+"."+ext;
     const store=storage.from(bucket);
+    if(action==="highlight_create"){
+      if(author!==uid||state!=="active"||Date.parse(f.expiresAt?.timestampValue??"")<=Date.now()) return response(403,{error:"owner and active story required"});
+      const draft=await fetch(root+"storyHighlightsV2/"+id,{headers});
+      if(!draft.ok)return response(403,{error:"highlight draft required"});
+      const fields=(await draft.json()).fields??{};
+      if(fields.authorId?.stringValue!==uid||fields.state?.stringValue!=="draft") return response(403,{error:"highlight draft required"});
+      for(const item of ["media","thumbnail"]){
+        const suffix=author+"."+id+"."+item+"."+(item==="media"&&f.mediaType?.stringValue==="video"?"mp4":"jpg");
+        const target="highlight/"+suffix;
+        // Draft-only replacement allows safe retry; active highlights cannot be overwritten.
+        await store.remove([target]);
+        const {error}=await store.copy("story/"+suffix,target);
+        if(error)return response(503,{error:"highlight copy failed"});
+      }
+      return response(200,{ok:true});
+    }
+    if(action==="highlight_read"){
+      if(state!=="active")return response(403,{error:"unavailable"});
+      const {data,error}=await store.createSignedUrl(path,60);
+      return error||!data?response(404,{error:"unavailable"}):response(200,{url:data.signedUrl});
+    }
+    if(action==="highlight_delete"){
+      if(author!==uid)return response(403,{error:"owner required"});
+      const {error}=await store.remove(["highlight/"+author+"."+id+".media.jpg","highlight/"+author+"."+id+".media.mp4","highlight/"+author+"."+id+".thumbnail.jpg"]);
+      return response(error?503:200,{ok:!error});
+    }
     if(action==="upload"){
       const age=Date.now()-Date.parse(f.createdAt?.timestampValue??"");
       if(author!==uid||state!=="draft"||!Number.isFinite(age)||age>900000||age< -60000) return response(403,{error:"draft required"});
@@ -44,8 +73,8 @@ Deno.serve(async (req) => {
       if(error) return response(503,{error:"media unavailable"});
       // Opportunistic bounded cleanup: no media can be active 26 hours after upload.
       try {
-        const {data}=await store.list("",{limit:20,sortBy:{column:"created_at",order:"asc"}});
-        const expired=(data??[]).filter(x=>Date.now()-Date.parse(x.created_at)>26*3600000).map(x=>x.name);
+        const {data}=await store.list("story",{limit:20,sortBy:{column:"created_at",order:"asc"}});
+        const expired=(data??[]).filter(x=>Date.now()-Date.parse(x.created_at)>26*3600000).map(x=>"story/"+x.name);
         if(expired.length) await store.remove(expired);
       } catch { /* cleanup must not fail uploads */ }
       return response(200,{ok:true});
@@ -59,7 +88,7 @@ Deno.serve(async (req) => {
     }
     if(action==="delete"){
       if(author!==uid) return response(403,{error:"owner required"});
-      const {error}=await store.remove([author+"."+id+".media.jpg",author+"."+id+".media.mp4",author+"."+id+".thumbnail.jpg"]);
+      const {error}=await store.remove(["story/"+author+"."+id+".media.jpg","story/"+author+"."+id+".media.mp4","story/"+author+"."+id+".thumbnail.jpg"]);
       return response(error?503:200,{ok:!error});
     }
     return response(400,{error:"invalid action"});

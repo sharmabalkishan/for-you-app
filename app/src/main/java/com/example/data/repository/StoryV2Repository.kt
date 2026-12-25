@@ -123,5 +123,30 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
             }
         }.await()
     }
+    private val highlights=db.collection("storyHighlightsV2")
+    suspend fun saveHighlight(story: StoryV2) {
+        val ref=highlights.document(story.id)
+        val existing=ref.get(Source.SERVER).await()
+        if(existing.getString("state")=="active")return
+        if(!existing.exists())ref.set(mapOf("authorId" to story.authorId,"authorName" to story.authorName,
+            "mediaType" to story.mediaType,"audience" to story.audience,"state" to "draft","createdAt" to FieldValue.serverTimestamp())).await()
+        com.example.core.StoryMediaClient.createHighlight(story.id)
+        ref.update("state","active").await()
+    }
+    fun observeHighlights(uid:String,author:String,isFriend:Boolean):Flow<List<StoryHighlight>> {
+        fun listen(query:Query)=query.snapshots().map{it.toObjects(StoryHighlight::class.java)}.catch{e->if(e is CancellationException)throw e;emit(emptyList())}
+        val base=highlights.whereEqualTo("authorId",author).whereEqualTo("state","active").limit(30)
+        if(uid==author)return listen(base)
+        val public=listen(base.whereEqualTo("audience","public"))
+        if(!isFriend)return public
+        val regular=listen(base.whereEqualTo("audience","followers"))
+        val close=db.collection("users").document(author).collection("closeFriends").document(uid).snapshots().flatMapLatest{if(it.exists())listen(base.whereEqualTo("audience","close_friends"))else flowOf(emptyList())}.catch{e->if(e is CancellationException)throw e;emit(emptyList())}
+        return combine(public,regular,close){a,b,c->(a+b+c).distinctBy{it.id}}
+    }
+    fun observeHighlight(id:String):Flow<StoryHighlight?> = highlights.document(id).snapshots().map{it.toObject(StoryHighlight::class.java)}.catch{e->if(e is CancellationException)throw e;emit(null)}
+    suspend fun deleteHighlight(id:String) {
+        try{com.example.core.StoryMediaClient.deleteHighlight(id)}catch(e:CancellationException){throw e}catch(_:Exception){}
+        highlights.document(id).delete().await()
+    }
     suspend fun delete(id: String) { stories.document(id).delete().await() }
 }

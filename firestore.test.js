@@ -839,3 +839,24 @@ test("V2 cannot self-grant access by fabricating a friendship",async()=>{
   await testEnv.withSecurityRulesDisabled(async c=>c.firestore().doc("friendships/"+pair).set({participantUids:[ALICE,CHARLIE],createdAt:pastTs()}));
   await assertFails(charlie.doc("storiesV2/story_1").get());
 });
+
+test("V2 highlight is explicit author-only retention with original audience",async()=>{
+  const data=await seedV2("followers");
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const ts=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
+  const alice=testEnv.authenticatedContext(ALICE).firestore();
+  const bob=testEnv.authenticatedContext(BOB).firestore();
+  const charlie=testEnv.authenticatedContext(CHARLIE).firestore();
+  const draft={authorId:ALICE,authorName:data.authorName,audience:"followers",mediaType:"image",state:"draft",createdAt:ts};
+  const ref=alice.doc("storyHighlightsV2/story_1");
+  await assertFails(bob.doc("storyHighlightsV2/story_1").set(draft));
+  await assertFails(ref.set({...draft,audience:"public"}));
+  await assertSucceeds(ref.set(draft));
+  await assertFails(bob.doc("storyHighlightsV2/story_1").get());
+  await assertSucceeds(ref.update({state:"active"}));
+  await assertSucceeds(bob.doc("storyHighlightsV2/story_1").get());
+  await assertFails(charlie.doc("storyHighlightsV2/story_1").get());
+  await assertSucceeds(alice.doc("storiesV2/story_1").delete());
+  await assertSucceeds(bob.doc("storyHighlightsV2/story_1").get());
+  await assertSucceeds(ref.delete());
+});
