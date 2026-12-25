@@ -19,7 +19,10 @@ Deno.serve(async (req) => {
     const url=new URL(req.url); const id=url.searchParams.get("id")??""; const action=url.searchParams.get("action"); const part=url.searchParams.get("part")??"media";
     if(!idValid(id)||!["media","thumbnail"].includes(part)) return response(400,{error:"invalid request"});
     // Firestore authorizes this exact Firebase identity; never use a privileged Firestore credential.
-    const doc=await fetch("https://firestore.googleapis.com/v1/projects/"+project+"/databases/(default)/documents/storiesV2/"+id,{headers:{Authorization:"Bearer "+token}});
+    const headers: Record<string,string> = {Authorization:"Bearer "+token};
+    const appCheck=req.headers.get("x-firebase-appcheck");
+    if(appCheck) headers["X-Firebase-AppCheck"]=appCheck;
+    const doc=await fetch("https://firestore.googleapis.com/v1/projects/"+project+"/databases/(default)/documents/storiesV2/"+id,{headers});
     if(!doc.ok) return response(doc.status===404?404:403,{error:"unavailable"});
     const f=(await doc.json()).fields??{};
     const author=f.authorId?.stringValue??""; const state=f.state?.stringValue;

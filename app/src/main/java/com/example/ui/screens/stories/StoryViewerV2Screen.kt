@@ -63,7 +63,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
     var url by remember(id){mutableStateOf("")};var error by remember(id){mutableStateOf("")};var retry by remember(id){mutableIntStateOf(0)}
     var clock by remember{mutableLongStateOf(System.currentTimeMillis())};var progress by remember(id){mutableFloatStateOf(0f)}
     var pressed by remember{mutableStateOf(false)};var muted by rememberSaveable{mutableStateOf(true)}
-    var shareSheet by remember{mutableStateOf(false)};var insights by remember{mutableStateOf(false)};var menu by remember{mutableStateOf(false)}
+    var shareSheet by remember{mutableStateOf(false)};var insights by remember{mutableStateOf(false)};var menu by remember{mutableStateOf(false)};var confirmDelete by remember{mutableStateOf(false)}
     var reply by rememberSaveable(id){mutableStateOf("")};var notice by remember{mutableStateOf("")};var sending by remember{mutableStateOf(false)}
     var playingReady by remember(id){mutableStateOf(false)}
     var foreground by remember{mutableStateOf(true)}
@@ -91,7 +91,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
     }
     val player=remember(id,url,s?.mediaType) { if(s?.mediaType=="video"&&url.isNotBlank()) ExoPlayer.Builder(context).build().apply{setMediaItem(MediaItem.fromUri(url));prepare()}else null }
     DisposableEffect(player){onDispose{player?.release()}}
-    val paused=pressed||shareSheet||insights||menu||reply.isNotBlank()||!foreground||sending
+    val paused=pressed||shareSheet||insights||menu||confirmDelete||reply.isNotBlank()||!foreground||sending
     LaunchedEffect(player,paused,muted){player?.volume=if(muted)0f else 1f;player?.playWhenReady=!paused}
     LaunchedEffect(player){
         if(player!=null)while(true){delay(70);if(player.playbackState==Player.STATE_READY)playingReady=true
@@ -141,7 +141,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
                     if(s.mediaType=="video")TextButton(onClick={muted=!muted}){Text(if(muted)"Sound off" else "Sound on",color=Color.White)}
                     Box{TextButton(onClick={menu=true}){Text("•••",color=Color.White)};DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
                         if(s.authorId==me.userId){
-                            DropdownMenuItem(text={Text("Delete story")},onClick={menu=false;scope.launch{try{try{StoryMediaClient.delete(s.id)}catch(e:CancellationException){throw e}catch(_:Exception){};repo.delete(s.id);onClose()}catch(e:CancellationException){throw e}catch(_:Exception){notice="Delete failed"}}}})
+                            DropdownMenuItem(text={Text("Delete story")},onClick={menu=false;confirmDelete=true})
                             DropdownMenuItem(text={Text("Save to device")},onClick={menu=false;scope.launch{
                                 try{check(Build.VERSION.SDK_INT>=29){"Save requires Android 10 or newer"};withContext(Dispatchers.IO){
                                     val fresh=StoryMediaClient.url(s.id)
@@ -170,6 +170,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
                 if(s.allowShare)OutlinedButton(onClick={shareSheet=true},modifier=Modifier.fillMaxWidth()){Text("Share story",color=Color.White)}
                 if(notice.isNotBlank())Text(notice,color=Color.White)
             }
+            if(confirmDelete) AlertDialog(onDismissRequest={confirmDelete=false},title={Text("Delete story?")},text={Text("This story and its shared previews will become unavailable.")},confirmButton={TextButton(onClick={confirmDelete=false;scope.launch{try{try{StoryMediaClient.delete(s.id)}catch(e:CancellationException){throw e}catch(_:Exception){};repo.delete(s.id);onClose()}catch(e:CancellationException){throw e}catch(_:Exception){notice="Delete failed"}}}){Text("Delete")}},dismissButton={TextButton(onClick={confirmDelete=false}){Text("Cancel")}})
             if(shareSheet)StoryShareSheet(s,me,vm,repo,onDismiss={shareSheet=false},onExternal={external(false)},onCopy={external(true)})
             if(insights)StoryInsights(s,repo){insights=false}
         }

@@ -63,12 +63,18 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
     }
     val photoCam=rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> if(ok){selected=capture;video=false;draft=""} }
     val videoCam=rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { ok -> if(ok){selected=capture;video=true;draft=""} }
-    fun camera(isVideo:Boolean) {
+    fun launchCamera(isVideo:Boolean) {
         try {
             val f=File.createTempFile("story_",if(isVideo) ".mp4" else ".jpg",File(ctx.cacheDir,"camera").apply{mkdirs()})
             val uri=FileProvider.getUriForFile(ctx,ctx.packageName+".fileprovider",f); capture=uri.toString()
             if(isVideo) videoCam.launch(uri) else photoCam.launch(uri)
         } catch(e:Exception){error="Camera unavailable. Use Gallery."}
+    }
+    var pendingCameraVideo by rememberSaveable { mutableStateOf(false) }
+    val cameraPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){ok->if(ok)launchCamera(pendingCameraVideo)else error="Camera permission denied. Use Gallery."}
+    fun camera(isVideo:Boolean){
+        if(androidx.core.content.ContextCompat.checkSelfPermission(ctx,android.Manifest.permission.CAMERA)==android.content.pm.PackageManager.PERMISSION_GRANTED)launchCamera(isVideo)
+        else {pendingCameraVideo=isVideo;cameraPermission.launch(android.Manifest.permission.CAMERA)}
     }
     fun publish() {
         if(busy) return

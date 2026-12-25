@@ -1,6 +1,7 @@
 package com.example.core
 
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.appcheck.FirebaseAppCheck
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -14,11 +15,13 @@ object StoryMediaClient {
     private suspend fun request(id: String, action: String, part: String = "media", file: File? = null, progress: (Float)->Unit = {}): JSONObject {
         require(id.matches(Regex("[A-Za-z0-9_-]{1,128}")))
         val token=FirebaseAuth.getInstance().currentUser?.getIdToken(false)?.await()?.token ?: error("Sign in again")
+        val appCheck = try { FirebaseAppCheck.getInstance().getAppCheckToken(false).await().token } catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){null}
         return withContext(Dispatchers.IO) {
             val c=(URL("$ENDPOINT?action=$action&id=$id&part=$part").openConnection() as HttpURLConnection)
             try {
                 c.requestMethod="POST"; c.connectTimeout=15000; c.readTimeout=60000
                 c.setRequestProperty("Authorization","Bearer $token")
+                if(!appCheck.isNullOrBlank()) c.setRequestProperty("X-Firebase-AppCheck",appCheck)
                 if(file!=null) {
                     c.doOutput=true; c.setFixedLengthStreamingMode(file.length()); c.setRequestProperty("Content-Type",if(file.extension=="mp4") "video/mp4" else "image/jpeg")
                     file.inputStream().use { input -> c.outputStream.use { out ->
