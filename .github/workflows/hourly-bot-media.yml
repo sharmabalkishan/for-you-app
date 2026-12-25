@@ -1,0 +1,36 @@
+name: Hourly approved bot video queue (disabled by default)
+on:
+  schedule:
+    - cron: '0 * * * *'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish one approved video, only if BOT_POSTING_ENABLED is true'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: for-you-hourly-bot
+  cancel-in-progress: false
+jobs:
+  hourly:
+    if: github.event_name == 'workflow_dispatch' || vars.BOT_POSTING_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      BOT_UID: ${{ vars.BOT_UID }}
+      BOT_ALLOWED_MEDIA_HOSTS: ${{ vars.BOT_ALLOWED_MEDIA_HOSTS }}
+      BOT_APPLY: ${{ vars.BOT_POSTING_ENABLED == 'true' && (github.event_name == 'schedule' || inputs.publish == true) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test functions/bot/policy.test.mjs
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - run: npm install --prefix functions --no-audit --no-fund
+      - run: node functions/bot/run-hourly.mjs

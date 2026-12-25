@@ -60,6 +60,8 @@ import com.example.ui.theme.SoftLoveDarkText
 import com.example.ui.theme.SoftLoveDeepPink
 import com.example.ui.theme.SoftLoveSecondaryText
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.catch
 
 @Composable
 fun AiChatScreen(
@@ -71,13 +73,23 @@ fun AiChatScreen(
     BackHandler { onBack() }
     val bot = remember(botId) { AiCompanions.byId(botId) }
     val scope = rememberCoroutineScope()
-    val messagesFlow = remember(me.userId, bot.id) { viewModel.aiRepo.observeAiMessages(me.userId, bot.id) }
+    var listenerRetry by remember { mutableStateOf(0) }
+    var listenerError by remember { mutableStateOf<String?>(null) }
+    val messagesFlow = remember(me.userId, bot.id, listenerRetry) {
+        viewModel.aiRepo.observeAiMessages(me.userId,bot.id).catch { e ->
+            if(e is CancellationException)throw e
+            android.util.Log.e("AiChat","Message listener failed: "+e.javaClass.simpleName)
+            listenerError="Could not load chat history. Retry."
+            emit(emptyList())
+        }
+    }
     val messages by messagesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-
+    val replyStates by viewModel.aiReplyStates.collectAsStateWithLifecycle()
+    val reply = replyStates[bot.id]
     var input by remember { mutableStateOf("") }
-    var isStreaming by remember { mutableStateOf(false) }
-    var streamingText by remember { mutableStateOf("") }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    val isStreaming = reply?.sending == true
+    val streamingText = reply?.partial.orEmpty()
+    val errorMsg = listenerError ?: reply?.error
 
     val listState = rememberLazyListState()
     LaunchedEffect(messages.size, streamingText.length) {
@@ -191,6 +203,7 @@ fun AiChatScreen(
                 }
             }
 
+            if(listenerError!=null) item { androidx.compose.material3.TextButton(onClick={listenerError=null;listenerRetry++}){Text("Retry chat history")} }
             if (!errorMsg.isNullOrBlank()) {
                 item(key = "error_banner") {
                     Surface(
@@ -237,25 +250,7 @@ fun AiChatScreen(
                     onClick = {
                         val txt = input.trim()
                         input = ""
-                        errorMsg = null
-                        streamingText = ""
-                        isStreaming = true
-                        val snapshotHistory = messages
-                        scope.launch {
-                            val res = viewModel.aiRepo.sendMessageAndStreamReply(
-                                userId = me.userId,
-                                botId = bot.id,
-                                userName = me.fullName,
-                                history = snapshotHistory,
-                                userText = txt,
-                                onPartialReply = { partial -> streamingText = partial }
-                            )
-                            isStreaming = false
-                            streamingText = ""
-                            res.onFailure {
-                                errorMsg = it.localizedMessage ?: "Failed to get response from ${bot.name}."
-                            }
-                        }
+                        viewModel.sendAiReply(me,bot.id,messages,txt)
                     },
                     modifier = Modifier.testTag("ai_chat_send")
                 ) {
