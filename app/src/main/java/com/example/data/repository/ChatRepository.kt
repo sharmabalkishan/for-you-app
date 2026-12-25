@@ -5,6 +5,7 @@ import com.example.core.handleFirestoreError
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatThread
 import com.example.data.model.Post
+import com.example.data.model.StoryV2
 import com.example.data.model.pairDocId
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -218,6 +219,27 @@ class ChatRepository(
             Result.success(Unit)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { handleFirestoreError(e, OperationType.CREATE, "chats/$chatId/messages"); Result.failure(e) }
+    }
+
+    suspend fun sendStory(otherUid: String, story: StoryV2, note: String, reply: Boolean, isFriend: Boolean): Result<Unit> {
+        val uid=try{requireUserId()}catch(e:Exception){return Result.failure(e)}
+        return try {
+            check(story.isActive() && (reply || story.allowShare))
+            val chatId=ensureChat(otherUid,isFriend).getOrThrow()
+            val chatRef=db.collection("chats").document(chatId);val message=chatRef.collection("messages").document()
+            val batch=db.batch()
+            val metadata=mapOf("storyId" to story.id,"storyAuthorId" to story.authorId,"storyAuthorName" to "",
+                "storyExpiresAt" to (story.expiresAt ?: error("Expired story")),"audience" to story.audience)
+            val type=if(reply) "story_reply" else "story_share"
+            batch.set(message,mapOf("messageId" to message.id,"senderId" to uid,"receiverId" to otherUid,
+                "participantUids" to listOf(uid,otherUid),"type" to type,"text" to note.take(2000),"storyShare" to metadata,
+                "deliveredBy" to listOf(uid),"readBy" to listOf(uid),"createdAt" to FieldValue.serverTimestamp()))
+            batch.update(chatRef,mapOf("lastMessage" to if(reply) "Replied to your story" else "Shared a story","lastSenderId" to uid,
+                "unreadBy" to listOf(otherUid),"unreadCounts.$otherUid" to FieldValue.increment(1L),"updatedAt" to FieldValue.serverTimestamp()))
+            batch.commit().await()
+            try{sendPushNotification(chatId,message.id)}catch(e:CancellationException){throw e}catch(_:Exception){}
+            Result.success(Unit)
+        } catch(e:CancellationException){throw e}catch(e:Exception){Result.failure(e)}
     }
 
     private suspend fun sendPushNotification(chatId: String, messageId: String) {

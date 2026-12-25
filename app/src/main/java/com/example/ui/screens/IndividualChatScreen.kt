@@ -149,7 +149,8 @@ fun IndividualChatScreen(
     onOpenGamesPicker: (String, String, String) -> Unit,
     onOpenGameSession: (String) -> Unit,
     acceptCallId: String = "",
-    onOpenPost: (String) -> Unit = {}
+    onOpenPost: (String) -> Unit = {},
+    onOpenStory: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -838,6 +839,8 @@ fun IndividualChatScreen(
                 ChatBubble(
                     msg = msg,
                     onOpenPost = onOpenPost,
+                    onOpenStory = onOpenStory,
+                    storyRepo = viewModel.storyV2Repo,
                     liveSharedPost = accessiblePosts[msg.sharedPost?.postId],
                     sharedPostLoading = livePosts is UiState.Loading,
                     isMine = msg.senderId == me.userId,
@@ -1428,6 +1431,8 @@ private fun ChatBubble(
     onReact: (String?) -> Unit,
     onOpenLocation: (Double, Double) -> Unit,
     onOpenPost: (String) -> Unit,
+    onOpenStory: (String) -> Unit = {},
+    storyRepo: com.example.data.repository.StoryV2Repository? = null,
     liveSharedPost: Post? = null,
     sharedPostLoading: Boolean = false
 ) {
@@ -1442,11 +1447,12 @@ private fun ChatBubble(
             Surface(
                 modifier = Modifier
                     .widthIn(max = 280.dp)
-                    .pointerInput(msg.id, msg.deleted, msg.sharedPost) {
+                    .pointerInput(msg.id, msg.deleted, msg.sharedPost, msg.storyShare) {
                         detectTapGestures(
                             onTap = { if (!msg.deleted) {
                                 val postId = msg.sharedPost?.postId
                                 if (msg.type == "shared_post" && !postId.isNullOrBlank()) onOpenPost(postId)
+                                else if (msg.type in listOf("story_share","story_reply") && !msg.storyShare?.storyId.isNullOrBlank()) onOpenStory(msg.storyShare!!.storyId)
                                 else menuExpanded = true
                             } },
                             onLongPress = { if (!msg.deleted) showReactionPicker = true }
@@ -1488,6 +1494,12 @@ private fun ChatBubble(
                             style = MaterialTheme.typography.bodyMedium
                         )
                     } else when (msg.type) {
+                        "story_share", "story_reply" -> {
+                            val shared = msg.storyShare
+                            if(shared != null && storyRepo != null) com.example.ui.screens.stories.StoryChatCard(shared,storyRepo,onOpenStory,txtColor)
+                            else Text("Story unavailable",color=txtColor)
+                            if(msg.text.isNotBlank()) Text(msg.text,color=txtColor)
+                        }
                         "shared_post" -> {
                             val shared = msg.sharedPost
                             val post = liveSharedPost

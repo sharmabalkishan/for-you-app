@@ -218,6 +218,9 @@ fun FriendProfileScreen(
                 }
 
                 item(span = { GridItemSpan(3) }) {
+                    com.example.ui.screens.stories.StoryHighlightsRow(viewModel.storyV2Repo,me.userId,userId,isFriend)
+                }
+                item(span = { GridItemSpan(3) }) {
                     Text(
                         text = "Posts & Shayari (${userPosts.size})",
                         style = MaterialTheme.typography.titleMedium,

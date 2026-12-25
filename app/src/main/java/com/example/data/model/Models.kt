@@ -249,7 +249,8 @@ data class ChatMessage(
     val deleted: Boolean = false,
     val reactions: Map<String, String> = emptyMap(),
     @ServerTimestamp val createdAt: Timestamp? = null,
-    val sharedPost: SharedPost? = null
+    val sharedPost: SharedPost? = null,
+    val storyShare: StoryShare? = null
 )
 
 @Keep

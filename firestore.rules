@@ -219,8 +219,10 @@ service cloud.firestore {
         isOptString(data, 'receiverId', 128) &&
         data.participantUids is list && data.participantUids.size() == 2 &&
         data.senderId in data.participantUids &&
-        data.type in ['text', 'photo', 'video', 'gif', 'location', 'meme', 'game_invite', 'shared_post'] &&
+        data.type in ['text', 'photo', 'video', 'gif', 'location', 'meme', 'game_invite', 'shared_post', 'story_reply', 'story_share'] &&
         ((data.type == 'shared_post' && 'sharedPost' in data && validSharedPost(data.sharedPost)) || (data.type != 'shared_post' && !('sharedPost' in data))) &&
+        ((data.type in ['story_reply','story_share'] && 'storyShare' in data && validStoryMessage(data.storyShare)) ||
+          (!(data.type in ['story_reply','story_share']) && !('storyShare' in data))) &&
         isOptString(data, 'messageId', 128) &&
         data.text is string && data.text.size() <= 2000 &&
         isOptString(data, 'mediaUrl', 350000) &&
@@ -270,7 +272,7 @@ service cloud.firestore {
 
     function isValidReport(data) {
       return data.reporterId is string && data.reporterId.size() <= 128 &&
-        data.targetType in ['post', 'user', 'message'] &&
+        data.targetType in ['post', 'user', 'message', 'story'] &&
         data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 160 &&
         data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500;
     }
@@ -429,12 +431,23 @@ service cloud.firestore {
     }
 
     // 4. Friendships
+    function canonicalPair(a,b) {
+      return a < b ? a + "_" + b : b + "_" + a;
+    }
+    function acceptedPairAfter(a,b) {
+      let pair = canonicalPair(a,b);
+      let accepted = getAfter(/databases/$(database)/documents/friendRequests/$("req_" + pair)).data;
+      return accepted.status == 'accepted' && accepted.participantUids.hasAll([a,b]) &&
+        accepted.participantUids.size() == 2 && accepted.toUid == request.auth.uid;
+    }
     match /friendships/{friendshipId} {
       allow get: if isSignedIn() && isValidId(friendshipId) && request.auth.uid in existing().participantUids;
       allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
       allow create: if isSignedIn() && isValidId(friendshipId) &&
         request.auth.uid in incoming().participantUids &&
         isValidFriendship(incoming()) &&
+        friendshipId == canonicalPair(incoming().participantUids[0], incoming().participantUids[1]) &&
+        acceptedPairAfter(incoming().participantUids[0], incoming().participantUids[1]) &&
         isValidTs(incoming().createdAt) &&
         incoming().keys().hasAll(['participantUids', 'createdAt']) &&
         incoming().keys().hasOnly(['participantUids', 'createdAt']);
@@ -526,6 +539,153 @@ service cloud.firestore {
       }
     }
 
+    // Story V2 uses the existing mutual friendship model. Private media is served
+    // only after a live authorized document GET, never from a permanent public URL.
+    function v2Friend(a,b) {
+      let pair = canonicalPair(a,b);
+      let friendship = get(/databases/$(database)/documents/friendships/$(pair)).data;
+      let accepted = get(/databases/$(database)/documents/friendRequests/$("req_" + pair)).data;
+      return friendship.participantUids.hasAll([a,b]) && friendship.participantUids.size() == 2 &&
+        accepted.status == 'accepted' && accepted.participantUids.hasAll([a,b]) && accepted.participantUids.size() == 2;
+    }
+    function v2Audience(s,uid) {
+      return s.authorId == uid || s.audience == 'public' ||
+        (s.audience == 'followers' && v2Friend(s.authorId,uid)) ||
+        (s.audience == 'close_friends' && v2Friend(s.authorId,uid) &&
+         exists(/databases/$(database)/documents/users/$(s.authorId)/closeFriends/$(uid)));
+    }
+    function v2Live(s) {
+      return s.state == 'active' && s.expiresAt is timestamp && s.expiresAt > request.time;
+    }
+    function v2CanRead(s,uid) {
+      return v2Live(s) && v2Audience(s,uid) &&
+        !exists(/databases/$(database)/documents/users/$(s.authorId)/blockedUsers/$(uid)) &&
+        !exists(/databases/$(database)/documents/users/$(uid)/blockedUsers/$(s.authorId));
+    }
+    function validV2Draft(s) {
+      return s.keys().hasAll(['authorId','authorName','authorUsername','authorAvatar','mediaType','fitMode','width','height','durationSec','audience','state','allowShare','allowReshare','mentionedUserIds','repostStoryId','viewCount','shareCount','createdAt']) &&
+        s.keys().hasOnly(['authorId','authorName','authorUsername','authorAvatar','mediaType','fitMode','width','height','durationSec','audience','state','allowShare','allowReshare','mentionedUserIds','repostStoryId','viewCount','shareCount','createdAt']) &&
+        s.authorId == request.auth.uid && s.state == 'draft' && s.createdAt == request.time &&
+        isOptString(s,'authorName',80) && isOptString(s,'authorUsername',40) && isOptString(s,'authorAvatar',150000) &&
+        s.mediaType in ['image','video','text'] && s.fitMode in ['contain','cover'] &&
+        ((s.width == 720 && s.height == 1280) || (s.width == 1080 && s.height == 1920)) &&
+        s.durationSec is int && ((s.mediaType == 'video' && s.durationSec >= 1 && s.durationSec <= 15) || (s.mediaType != 'video' && s.durationSec == 5)) &&
+        s.audience in ['public','followers','close_friends'] && s.allowShare is bool && s.allowReshare is bool &&
+        s.mentionedUserIds is list && s.mentionedUserIds.size() <= 15 && isOptString(s,'repostStoryId',128) &&
+        s.viewCount == 0 && s.shareCount == 0;
+    }
+    function v2RepostAllowed(s) {
+      return s.repostStoryId == '' || v2RepostSourceAllowed(s,get(/databases/$(database)/documents/storiesV2/$(s.repostStoryId)).data);
+    }
+    function v2RepostSourceAllowed(s,source) {
+      return v2CanRead(source,request.auth.uid) &&
+        (source.allowReshare == true || request.auth.uid in source.mentionedUserIds) &&
+        // Reposts contain only an opaque reference, never the original media.
+        (source.audience == 'public' || s.audience == source.audience || s.audience == 'close_friends');
+    }
+    match /users/{uid}/closeFriends/{friendId} {
+      allow get: if isSignedIn() && (request.auth.uid == uid || request.auth.uid == friendId);
+      allow list: if isOwner(uid);
+      allow create, update: if isOwner(uid) && v2Friend(uid,friendId) &&
+        incoming().keys().hasOnly(['createdAt']) && incoming().createdAt == request.time;
+      allow delete: if isOwner(uid);
+    }
+    match /users/{uid}/mutedStoryUsers/{authorId} {
+      allow read, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid) && incoming().keys().hasOnly(['createdAt']) && incoming().createdAt == request.time;
+    }
+    match /storiesV2/{storyId} {
+      allow get: if isSignedIn() && isValidId(storyId) &&
+        (!exists(/databases/$(database)/documents/storiesV2/$(storyId)) ||
+        isOwner(existing().authorId) || v2CanRead(existing(),request.auth.uid));
+      // Queries return discovery metadata only. The viewer and media relay
+      // enforce server-side expiry and blocks on each actual story access.
+      allow list: if isSignedIn() && resource.data.state == 'active' && v2Audience(resource.data,request.auth.uid);
+      allow create: if isSignedIn() && isValidId(storyId) && validV2Draft(incoming()) && v2RepostAllowed(incoming());
+      allow delete: if isOwner(existing().authorId);
+      allow update: if isSignedIn() && (
+        (isOwner(existing().authorId) && existing().state == 'draft' && incoming().state == 'active' &&
+         existing().createdAt + duration.value(15,'m') >= request.time &&
+         incoming().expiresAt == existing().createdAt + duration.value(24,'h') &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['state','expiresAt']) && v2RepostAllowed(incoming())) ||
+        (request.auth.uid != existing().authorId && v2CanRead(existing(),request.auth.uid) &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['viewCount']) &&
+         incoming().viewCount == existing().viewCount + 1 &&
+         !exists(/databases/$(database)/documents/storiesV2/$(storyId)/views/$(request.auth.uid)) &&
+         existsAfter(/databases/$(database)/documents/storiesV2/$(storyId)/views/$(request.auth.uid))) ||
+        (v2CanRead(existing(),request.auth.uid) && existing().allowShare == true &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['shareCount']) && incoming().shareCount == existing().shareCount + 1 &&
+         !exists(/databases/$(database)/documents/storiesV2/$(storyId)/shares/$(request.auth.uid)) &&
+         existsAfter(/databases/$(database)/documents/storiesV2/$(storyId)/shares/$(request.auth.uid)))
+      );
+      match /views/{viewerId} {
+        function parentStory() { return get(/databases/$(database)/documents/storiesV2/$(storyId)).data; }
+        allow get: if isSignedIn() && (isOwner(viewerId) || isOwner(parentStory().authorId));
+        allow list: if isOwner(parentStory().authorId);
+        allow create: if isOwner(viewerId) && viewerId != parentStory().authorId && v2CanRead(parentStory(),viewerId) &&
+          incoming().keys().hasAll(['viewerId','viewerName','viewerAvatar','viewedAt','reaction']) &&
+          incoming().keys().hasOnly(['viewerId','viewerName','viewerAvatar','viewedAt','reaction']) &&
+          incoming().viewerId == viewerId && isOptString(incoming(),'viewerName',80) && isOptString(incoming(),'viewerAvatar',150000) &&
+          incoming().viewedAt == request.time && incoming().reaction == '' &&
+          getAfter(/databases/$(database)/documents/storiesV2/$(storyId)).data.viewCount == parentStory().viewCount + 1;
+        allow update: if isOwner(viewerId) && v2CanRead(parentStory(),viewerId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['reaction']) &&
+          incoming().reaction in ['', '❤️','🔥','😍','😂','😮','👏','😢'];
+        allow delete: if false;
+      }
+      match /shares/{uid} {
+        function parentStory() { return get(/databases/$(database)/documents/storiesV2/$(storyId)).data; }
+        allow get: if isOwner(uid) || isOwner(parentStory().authorId);
+        allow create: if isOwner(uid) && v2CanRead(parentStory(),uid) && parentStory().allowShare == true &&
+          incoming().keys().hasOnly(['sharedAt']) && incoming().sharedAt == request.time &&
+          getAfter(/databases/$(database)/documents/storiesV2/$(storyId)).data.shareCount == parentStory().shareCount + 1;
+      }
+    }
+    function highlightSource(id) {
+      return get(/databases/$(database)/documents/storiesV2/$(id)).data;
+    }
+    function validHighlightDraft(h,id) {
+      let original=highlightSource(id);
+      return h.keys().hasAll(['authorId','authorName','mediaType','audience','state','createdAt']) &&
+        h.keys().hasOnly(['authorId','authorName','mediaType','audience','state','createdAt']) &&
+        h.authorId == request.auth.uid && original.authorId == h.authorId &&
+        v2Live(original) && h.authorName == original.authorName && h.mediaType == original.mediaType &&
+        h.audience == original.audience && h.state == 'draft' && h.createdAt == request.time;
+    }
+    function canReadHighlight(h,uid) {
+      return h.state == 'active' && v2Audience(h,uid) &&
+        !exists(/databases/$(database)/documents/users/$(h.authorId)/blockedUsers/$(uid)) &&
+        !exists(/databases/$(database)/documents/users/$(uid)/blockedUsers/$(h.authorId));
+    }
+    match /storyHighlightsV2/{id} {
+      allow get: if isSignedIn() && isValidId(id) &&
+        (!exists(/databases/$(database)/documents/storyHighlightsV2/$(id)) ||
+          isOwner(existing().authorId) || canReadHighlight(existing(),request.auth.uid));
+      allow list: if isSignedIn() && resource.data.state == 'active' && v2Audience(resource.data,request.auth.uid);
+      allow create: if isSignedIn() && isValidId(id) && validHighlightDraft(incoming(),id);
+      allow update: if isOwner(existing().authorId) && existing().state == 'draft' && incoming().state == 'active' &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['state']) && v2Live(highlightSource(id));
+      allow delete: if isOwner(existing().authorId);
+    }
+    function validStoryMessage(s) {
+      return s is map && s.keys().hasAll(['storyId','storyAuthorId','storyAuthorName','storyExpiresAt','audience']) &&
+        s.keys().hasOnly(['storyId','storyAuthorId','storyAuthorName','storyExpiresAt','audience']) &&
+        isValidId(s.storyId) && isValidId(s.storyAuthorId) && s.storyAuthorName == '' &&
+        s.storyExpiresAt is timestamp && s.audience in ['public','followers','close_friends'];
+    }
+    function canCreateStoryMessage(chatId,messageId,m) {
+      let s = get(/databases/$(database)/documents/storiesV2/$(m.storyShare.storyId)).data;
+      let chat = getAfter(/databases/$(database)/documents/chats/$(chatId)).data;
+      return m.messageId == messageId && m.senderId == request.auth.uid &&
+        m.receiverId != m.senderId && m.receiverId in chat.participantUids && m.senderId in chat.participantUids &&
+        m.participantUids.toSet() == chat.participantUids.toSet() &&
+        v2Live(s) && v2Audience(s,m.senderId) &&
+        !exists(/databases/$(database)/documents/users/$(s.authorId)/blockedUsers/$(m.senderId)) &&
+        s.authorId == m.storyShare.storyAuthorId && s.expiresAt == m.storyShare.storyExpiresAt && s.audience == m.storyShare.audience &&
+        ((m.type == 'story_reply' && m.receiverId == s.authorId) ||
+         (m.type == 'story_share' && s.allowShare == true && v2CanRead(s,m.receiverId)));
+    }
+
     // 7. Direct Chats + Messages (denormalized participantUids)
     match /chats/{chatId} {
       allow get: if isSignedIn() && isValidId(chatId) && (!exists(/databases/$(database)/documents/chats/$(chatId)) || request.auth.uid in existing().participantUids);
@@ -558,9 +718,10 @@ service cloud.firestore {
           (!('receiverId' in incoming()) || incoming().receiverId == '' || !exists(/databases/$(database)/documents/users/$(incoming().receiverId)/blockedUsers/$(request.auth.uid))) &&
           isValidChatMessage(incoming()) &&
           (incoming().type != 'shared_post' || canCreateSharedPost(chatId, messageId, incoming())) &&
+          (!(incoming().type in ['story_reply','story_share']) || canCreateStoryMessage(chatId,messageId,incoming())) &&
           isValidTs(incoming().createdAt) &&
           incoming().keys().hasAll(['senderId', 'participantUids', 'type', 'text', 'createdAt']) &&
-          incoming().keys().hasOnly(['senderId', 'receiverId', 'participantUids', 'type', 'text', 'mediaUrl', 'clientMessageId', 'mediaSizeBytes', 'durationSeconds', 'lat', 'lng', 'locationLabel', 'gameType', 'gameSessionId', 'gameStatus', 'deliveredBy', 'readBy', 'replyToMessageId', 'replyToText', 'edited', 'deleted', 'createdAt', 'sharedPost', 'messageId']);
+          incoming().keys().hasOnly(['senderId', 'receiverId', 'participantUids', 'type', 'text', 'mediaUrl', 'clientMessageId', 'mediaSizeBytes', 'durationSeconds', 'lat', 'lng', 'locationLabel', 'gameType', 'gameSessionId', 'gameStatus', 'deliveredBy', 'readBy', 'replyToMessageId', 'replyToText', 'edited', 'deleted', 'createdAt', 'sharedPost', 'storyShare', 'messageId']);
         allow update: if isSignedIn() && isValidId(messageId) &&
           isValidChatMessage(incoming()) &&
           request.auth.uid in existing().participantUids &&
