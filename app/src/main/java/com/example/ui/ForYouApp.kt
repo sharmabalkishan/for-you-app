@@ -361,9 +361,25 @@ private fun ForYouMainShell(
     }
 
     val chats by viewModel.chatsState.collectAsStateWithLifecycle()
+    val incomingCalls by viewModel.incomingCallsState.collectAsStateWithLifecycle()
     val notifications by viewModel.notificationsState.collectAsStateWithLifecycle()
     val requests by viewModel.friendRequestsState.collectAsStateWithLifecycle()
     val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
+
+    // Observe calls at the authenticated app-shell level, not only inside a chat.
+    // This brings the full-screen incoming-call UI forward even when the receiver
+    // is browsing another tab while the app is active.
+    LaunchedEffect(incomingCalls, me.userId) {
+        val incoming = incomingCalls.firstOrNull {
+            it.receiverId == me.userId && it.status == "ringing" && it.chatId.isNotBlank()
+        } ?: return@LaunchedEffect
+        val alreadyShowing = backStack.any {
+            it is AppOverlay.IndividualChat && it.chatId == incoming.chatId
+        }
+        if (!alreadyShowing) {
+            backStack.add(AppOverlay.IndividualChat(incoming.chatId, incoming.callerId))
+        }
+    }
 
     // Mark incoming unread messages as delivered when chats sync in foreground
     LaunchedEffect(chats, me.userId) {
