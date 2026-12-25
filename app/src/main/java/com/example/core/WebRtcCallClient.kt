@@ -2,7 +2,6 @@ package com.example.core
 
 import android.content.Context
 import android.media.AudioManager
-import android.media.MediaRecorder
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -64,11 +63,12 @@ class WebRtcCallClient private constructor(
             @Suppress("DEPRECATION")
             run { audioManager.isSpeakerphoneOn = true }
         }
-        // Prefer raw MIC capture for uplink diagnostics; some OEM VOICE_COMMUNICATION
-        // capture paths can suppress or gate microphone audio on particular devices.
-        // Keep hardware AEC/NS enabled to reduce speaker echo and background noise.
+        // Use WebRTC's Android VoIP capture default (VOICE_COMMUNICATION).
+        // Android tunes this source for two-way voice and can apply the device's
+        // communication capture path. Avoid forcing raw MIC on OEM devices.
+        // Keep one echo/noise-processing path: platform AEC/NS, without also
+        // forcing legacy goog* processing constraints on the WebRTC audio source.
         audioModule = JavaAudioDeviceModule.builder(appContext)
-            .setAudioSource(MediaRecorder.AudioSource.MIC)
             .setUseHardwareAcousticEchoCanceler(true)
             .setUseHardwareNoiseSuppressor(true)
             .createAudioDeviceModule()
@@ -132,16 +132,9 @@ class WebRtcCallClient private constructor(
                 }
             }
         }) ?: error("Could not create WebRTC peer connection."))
-        // Explicitly request WebRTC voice processing as well as the Android
-        // communication-mode input path. These constraints are understood by the
-        // bundled WebRTC 125 engine and keep quiet uplinks from being suppressed.
-        val audioConstraints = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
-        }
-        val source = factory.createAudioSource(audioConstraints)
+        // Let the configured Android VoIP audio device module own capture
+        // processing; do not stack legacy software AEC/NS/AGC constraints on top.
+        val source = factory.createAudioSource(MediaConstraints())
         val track = factory.createAudioTrack("foryou-audio", source)
         audioSource = source
         audioTrack = track
