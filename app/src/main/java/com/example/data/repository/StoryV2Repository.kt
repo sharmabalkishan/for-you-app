@@ -1,0 +1,117 @@
+package com.example.data.repository
+
+import com.example.data.model.*
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.tasks.await
+import java.util.Date
+
+class StoryV2Repository(private val db: FirebaseFirestore) {
+    private val stories = db.collection("storiesV2")
+    private fun Query.liveStories(): Flow<List<StoryV2>> = snapshots().map { snapshot ->
+        snapshot.documents.mapNotNull { document ->
+            try { document.toObject(StoryV2::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            catch (_: Exception) { null }
+        }.filter { it.isActive() }
+    }
+    private fun Query.recoverStories(): Flow<List<StoryV2>> = liveStories().catch { e ->
+        if (e is CancellationException) throw e
+        android.util.Log.w("StoryV2", "Story listener unavailable", e)
+        emit(emptyList())
+    }
+    private fun active(): Query = stories.whereEqualTo("state", "active")
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeTray(uid: String, friends: Set<String>): Flow<List<StoryV2>> {
+        val public = active().whereEqualTo("audience", "public").orderBy("expiresAt", Query.Direction.DESCENDING).limit(60).recoverStories()
+        val own = active().whereEqualTo("authorId", uid).orderBy("expiresAt", Query.Direction.DESCENDING).limit(60).recoverStories()
+        val perFriend = friends.sorted().take(50).map { author ->
+            val regular = active().whereEqualTo("authorId", author).whereEqualTo("audience", "followers").orderBy("expiresAt", Query.Direction.DESCENDING).limit(20).recoverStories()
+            val close = db.collection("users").document(author).collection("closeFriends").document(uid)
+                .snapshots().flatMapLatest { member ->
+                    if (member.exists()) active().whereEqualTo("authorId", author).whereEqualTo("audience", "close_friends").orderBy("expiresAt", Query.Direction.DESCENDING).limit(20).recoverStories()
+                    else flowOf(emptyList())
+                }.catch { e -> if (e is CancellationException) throw e; emit(emptyList()) }
+            combine(regular, close) { a, b -> a + b }
+        }
+        return combine(listOf(public, own) + perFriend) { lists ->
+            lists.flatMap { it }.distinctBy { it.id }.filter { it.isActive() }
+                .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+        }
+    }
+    fun observeStory(id: String): Flow<StoryV2?> = stories.document(id).snapshots().map {
+        if (it.exists()) it.toObject(StoryV2::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) else null
+    }.catch { e -> if (e is CancellationException) throw e; emit(null) }
+    suspend fun getStory(id: String): StoryV2? = try {
+        stories.document(id).get(Source.SERVER).await().toObject(StoryV2::class.java)?.takeIf { it.isActive() }
+    } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    suspend fun createDraft(id: String, me: UserProfile, mediaType: String, fit: String, audience: String,
+        share: Boolean, reshare: Boolean, width: Int, height: Int, seconds: Int, mentioned: List<String> = emptyList(), repost: String = "") {
+        val ref = stories.document(id)
+        val existing = ref.get(Source.SERVER).await()
+        if (existing.exists()) {
+            check(existing.getString("authorId") == me.userId && existing.getString("state") == "draft") { "This story is already published." }
+            return
+        }
+        ref.set(mapOf("authorId" to me.userId, "authorName" to me.fullName.take(80),
+            "authorUsername" to me.username.take(40), "authorAvatar" to me.photoUrl.take(150000),
+            "mediaType" to mediaType, "fitMode" to fit, "audience" to audience,
+            "allowShare" to share, "allowReshare" to reshare, "mentionedUserIds" to mentioned.distinct().take(15),
+            "repostStoryId" to repost, "width" to width, "height" to height, "durationSec" to seconds,
+            "state" to "draft", "viewCount" to 0L, "shareCount" to 0L,
+            "createdAt" to FieldValue.serverTimestamp())).await()
+    }
+    suspend fun publish(id: String) {
+        val ref = stories.document(id)
+        db.runTransaction { transaction ->
+            val draft = transaction.get(ref)
+            val created = draft.getTimestamp("createdAt") ?: error("Draft is not ready.")
+            check(draft.getString("state") == "draft")
+            transaction.update(ref, mapOf("state" to "active", "expiresAt" to Timestamp(Date(created.toDate().time + StorySpec.TTL_MILLIS))))
+        }.await()
+    }
+    suspend fun recordView(story: StoryV2, me: UserProfile) {
+        if (story.authorId == me.userId || !story.isActive()) return
+        val ref = stories.document(story.id)
+        val view = ref.collection("views").document(me.userId)
+        db.runTransaction { txn ->
+            val current = txn.get(ref)
+            val old = txn.get(view)
+            if (!old.exists() && current.getString("state") == "active") {
+                txn.set(view, mapOf("viewerId" to me.userId, "viewerName" to me.fullName.take(80),
+                    "viewerAvatar" to me.photoUrl.take(150000), "viewedAt" to FieldValue.serverTimestamp(), "reaction" to ""))
+                txn.update(ref, "viewCount", FieldValue.increment(1L))
+            }
+        }.await()
+    }
+    suspend fun react(story: StoryV2, me: UserProfile, emoji: String) {
+        recordView(story, me)
+        stories.document(story.id).collection("views").document(me.userId).update("reaction", emoji).await()
+    }
+    suspend fun seen(storyId: String, uid: String): Boolean = try {
+        stories.document(storyId).collection("views").document(uid).get().await().exists()
+    } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+    fun observeViews(storyId: String): Flow<List<StoryV2View>> =
+        stories.document(storyId).collection("views").orderBy("viewedAt", Query.Direction.DESCENDING).limit(300)
+            .snapshots().map { it.toObjects(StoryV2View::class.java) }
+    fun closeFriends(uid: String): Flow<Set<String>> = db.collection("users").document(uid).collection("closeFriends")
+        .snapshots().map { it.documents.map { d -> d.id }.toSet() }
+    suspend fun setCloseFriend(uid: String, friendId: String, selected: Boolean) {
+        val ref = db.collection("users").document(uid).collection("closeFriends").document(friendId)
+        if (selected) ref.set(mapOf("createdAt" to FieldValue.serverTimestamp())).await() else ref.delete().await()
+    }
+    fun muted(uid: String): Flow<Set<String>> = db.collection("users").document(uid).collection("mutedStoryUsers")
+        .snapshots().map { it.documents.map { d -> d.id }.toSet() }
+    suspend fun mute(uid: String, author: String, value: Boolean) {
+        val ref = db.collection("users").document(uid).collection("mutedStoryUsers").document(author)
+        if (value) ref.set(mapOf("createdAt" to FieldValue.serverTimestamp())).await() else ref.delete().await()
+    }
+    suspend fun delete(id: String) { stories.document(id).delete().await() }
+}
