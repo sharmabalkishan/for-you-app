@@ -117,6 +117,10 @@ test("Friend requests enforce sender/recipient transitions and isolation", async
   const charlieDb = testEnv.authenticatedContext(CHARLIE).firestore();
   const now = pastTs();
 
+  // The sender checks the deterministic request ID before creating it.
+  // A missing document contains no private data, so signed-in users may read that absence.
+  await assertSucceeds(aliceDb.collection("friendRequests").doc("req_new").get());
+
   await assertSucceeds(
     aliceDb.collection("friendRequests").doc("req_1").set({
       fromUid: ALICE,
