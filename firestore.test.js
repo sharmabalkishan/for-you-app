@@ -974,3 +974,26 @@ test("Follow edges are atomic and private accounts require approval", async () =
   batch=bob.batch();batch.set(bob.doc(a),{createdAt:ts});batch.set(bob.doc(b),{createdAt:ts});batch.delete(bob.doc(req));
   await assertSucceeds(batch.commit());
 });
+
+
+test("Post shares and comment likes require matched per-user markers", async () => {
+  const a=testEnv.authenticatedContext(ALICE).firestore();
+  const b=testEnv.authenticatedContext(BOB).firestore();
+  const fb=require("firebase/compat/app");require("firebase/compat/firestore");
+  const ts=(fb.default||fb).firestore.FieldValue.serverTimestamp();
+  await testEnv.withSecurityRulesDisabled(async c => {
+    const db=c.firestore();
+    await db.doc("posts/p1").set({authorId:ALICE,authorName:"Alice",authorUsername:"alice",caption:"Photo",mediaType:"photo",mediaUrls:["https://example.com/photo.jpg"],audience:"public",likesCount:0,commentsCount:1,createdAt:pastTs(),updatedAt:pastTs()});
+    await db.doc("posts/p1/comments/c1").set({authorId:ALICE,authorName:"Alice",text:"Hi",createdAt:pastTs()});
+  });
+  await assertFails(b.doc("posts/p1").update({shareCount:1,updatedAt:ts}));
+  let batch=b.batch();batch.set(b.doc("posts/p1/shares/"+BOB),{userId:BOB,createdAt:ts});batch.update(b.doc("posts/p1"),{shareCount:1,updatedAt:ts});await assertSucceeds(batch.commit());
+  await assertFails(b.doc("posts/p1").update({shareCount:2,updatedAt:ts}));
+  const c=b.doc("posts/p1/comments/c1"), marker=b.doc("posts/p1/comments/c1/likes/"+BOB);
+  await assertFails(c.update({likesCount:1}));
+  batch=b.batch();batch.set(marker,{userId:BOB,createdAt:ts});batch.update(c,{likesCount:1});await assertSucceeds(batch.commit());
+  await assertFails(c.update({likesCount:2}));
+  batch=b.batch();batch.delete(marker);batch.update(c,{likesCount:0});await assertSucceeds(batch.commit());
+  await assertFails(c.delete());
+  await assertSucceeds(a.doc("posts/p1/comments/c1").delete());
+});

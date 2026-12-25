@@ -125,6 +125,7 @@ data class Post(
     val dailyKey: String = "",
     val likesCount: Long = 0L,
     val commentsCount: Long = 0L,
+    val shareCount: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -140,6 +141,7 @@ data class PostComment(
     val botComment: Boolean = false,
     val botId: String = "",
     val parentCommentId: String = "",
+    val likesCount: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 

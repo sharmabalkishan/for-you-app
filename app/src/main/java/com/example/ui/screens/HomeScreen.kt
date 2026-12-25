@@ -256,13 +256,15 @@ fun HomeScreen(
     }
     fun addStory() = storyPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
 
-    val filteredPosts = remember(postsState, hiddenIds, blockedUids, friendUids, me.userId, clipsOnly) {
+    var selectedHashtag by rememberSaveable { mutableStateOf<String?>(null) }
+    val filteredPosts = remember(postsState, hiddenIds, blockedUids, friendUids, me.userId, clipsOnly, selectedHashtag) {
         (postsState as? UiState.Success)?.data.orEmpty().filter { post ->
             FeedMediaPolicy.hasSupportedMedia(post.mediaType, post.mediaUrls) &&
                 post.id !in hiddenIds && post.authorId !in blockedUids &&
                 (post.authorId == me.userId || post.audience == "public" ||
                     (post.audience == "friends" && post.authorId in friendUids)) &&
-                (!clipsOnly || post.mediaType == "video")
+                (!clipsOnly || post.mediaType == "video") && (selectedHashtag == null ||
+                    Regex("#[\\p{L}\\p{N}_]+").findAll(post.caption).any { it.value.equals(selectedHashtag, true) })
         }.distinctBy { it.id }
     }
     val videoPostIds = remember(filteredPosts) { filteredPosts.filter { it.mediaType == "video" }.map { it.id }.toSet() }
@@ -361,7 +363,14 @@ fun HomeScreen(
                 TextButton(onClick = viewModel::refreshHome) { Text(storyError.orEmpty()) }
             }
 
-            // 2. Social Feed (post creation lives exclusively in the top-left + Upload button)
+            selectedHashtag?.let { tag -> item(key = "hashtag_filter") {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(tag, modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                    TextButton(onClick = { selectedHashtag = null }) { Text("Clear") }
+                }
+            } }
+
+            // Media-only social feed
             when (val state = postsState) {
                 is UiState.Loading -> {
                     item {
@@ -407,6 +416,8 @@ fun HomeScreen(
                                 onPostTapped = { openedPost = post },
                                 onOpenComments = { commentTargetPost = post },
                                 onOpenProfile = { onOpenProfile(post.authorId) },
+                                onMention = { handle -> directory.firstOrNull { it.username.equals(handle, true) }?.let { onOpenProfile(it.userId) } ?: viewModel.showToast("Profile unavailable") },
+                                onHashtag = { selectedHashtag = it },
                                 hasActiveStory = post.authorId in activeStoryAuthors,
                                 isFollowing = post.authorId in followingIds.orEmpty(),
                                 storySeen = post.authorId in activeStoryAuthors && !hasUnseen(post.authorId),
@@ -416,7 +427,8 @@ fun HomeScreen(
                                     else {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     cm.setPrimaryClip(ClipData.newPlainText("For You Post", com.example.core.PostLinks.url(post.id)))
-                                    viewModel.showToast("Post link copied!")
+                                    viewModel.showToast("Link copied")
+                                    scope.launch { viewModel.socialRepo.recordPostShare(post.id).onFailure { viewModel.showToast("Link copied; share count could not sync") } }
                                     }
                                 },
                                 onShare = { shareTargetPost = post },
@@ -611,7 +623,9 @@ fun PostFeedCard(
     onOpenAuthorAvatar: () -> Unit = onOpenProfile,
     autoPlayVideo: Boolean = false,
     storySeen: Boolean = false,
-    isFollowing: Boolean = false
+    isFollowing: Boolean = false,
+    onMention: (String) -> Unit = {},
+    onHashtag: (String) -> Unit = {}
 ) {
     if (!FeedMediaPolicy.hasSupportedMedia(post.mediaType, post.mediaUrls)) return
     val scope = rememberCoroutineScope()
@@ -968,19 +982,35 @@ fun PostFeedCard(
                     )
                 }
                 if (post.mediaUrls.isNotEmpty() && post.caption.isNotBlank()) {
-                    Text(
-                        text = androidx.compose.ui.text.buildAnnotatedString {
-                            pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold))
-                            append("@${post.authorUsername.ifBlank { post.authorName }}")
-                            pop()
-                            append("  ")
-                            append(post.caption)
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = SoftLoveDarkText,
-                        maxLines = if (expandedCaption) Int.MAX_VALUE else 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable { expandedCaption = !expandedCaption }
+                    val caption = if (expandedCaption || post.caption.length <= 90) post.caption else post.caption.take(90) + "…"
+                    val richCaption = androidx.compose.ui.text.buildAnnotatedString {
+                        pushStringAnnotation("author", post.authorId)
+                        pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold))
+                        append("@${post.authorUsername.ifBlank { post.authorName }}")
+                        pop(); pop()
+                        append("  ")
+                        var cursor = 0
+                        Regex("[@#][\\p{L}\\p{N}_.]+").findAll(caption).forEach { match ->
+                            append(caption.substring(cursor, match.range.first))
+                            pushStringAnnotation(if (match.value.startsWith("@")) "mention" else "hashtag", match.value)
+                            pushStyle(androidx.compose.ui.text.SpanStyle(color = SoftLoveDeepPink, fontWeight = FontWeight.Medium))
+                            append(match.value); pop(); pop()
+                            cursor = match.range.last + 1
+                        }
+                        append(caption.substring(cursor))
+                    }
+                    androidx.compose.foundation.text.ClickableText(
+                        text = richCaption,
+                        style = MaterialTheme.typography.bodyMedium.copy(color = SoftLoveDarkText),
+                        onClick = { offset ->
+                            val annotation = richCaption.getStringAnnotations(offset, offset).firstOrNull()
+                            when (annotation?.tag) {
+                                "author" -> onOpenProfile()
+                                "mention" -> onMention(annotation.item.removePrefix("@"))
+                                "hashtag" -> onHashtag(annotation.item)
+                                else -> expandedCaption = !expandedCaption
+                            }
+                        }
                     )
                     if (post.caption.length > 90) Text(if (expandedCaption) "less" else "more",
                         color = SoftLoveSecondaryText, fontSize = 12.sp,
@@ -1037,17 +1067,22 @@ internal fun CommentsSheet(
     var replyTarget by remember { mutableStateOf<PostComment?>(null) }
 
     val orderedComments = remember(comments) {
-        val topLevel = comments.filter { it.parentCommentId.isBlank() }
-        val byParent = comments.filter { it.parentCommentId.isNotBlank() }.groupBy { it.parentCommentId }
-        val knownParentIds = topLevel.map { it.id }.toSet()
+        val byParent = comments.groupBy { it.parentCommentId }
+        val visited = mutableSetOf<String>()
         buildList {
-            topLevel.forEach { parent ->
-                add(parent to false)
-                byParent[parent.id].orEmpty().forEach { child -> add(child to true) }
+            // Iterative traversal handles nested replies, corrupt cycles and deleted parents.
+            fun traverse(root: PostComment, depth: Int) {
+                val stack = java.util.ArrayDeque<Pair<PostComment, Int>>()
+                stack.add(root to depth)
+                while (stack.isNotEmpty()) {
+                    val (current, level) = stack.removeLast()
+                    if (!visited.add(current.id)) continue
+                    add(current to level.coerceAtMost(3))
+                    byParent[current.id].orEmpty().asReversed().forEach { stack.add(it to (level + 1)) }
+                }
             }
-            // Keep any orphan replies visible
-            comments.filter { it.parentCommentId.isNotBlank() && it.parentCommentId !in knownParentIds }
-                .forEach { add(it to true) }
+            byParent[""].orEmpty().forEach { traverse(it, 0) }
+            comments.forEach { if (it.id !in visited) traverse(it, 1) }
         }
     }
 
@@ -1112,12 +1147,9 @@ internal fun CommentsSheet(
                     contentPadding = PaddingValues(vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(orderedComments, key = { it.first.id }) { (comment, isReply) ->
-                        CommentRow(
-                            comment = comment,
-                            isReply = isReply,
-                            onReply = { replyTarget = if (isReply) comments.firstOrNull { it.id == comment.parentCommentId } ?: comment else comment }
-                        )
+                    items(orderedComments, key = { it.first.id }) { (comment, depth) ->
+                        CommentRow(comment = comment, depth = depth, post = post, me = me,
+                            viewModel = viewModel, onReply = { replyTarget = comment })
                     }
                 }
             }
@@ -1209,14 +1241,28 @@ internal fun CommentsSheet(
 @Composable
 private fun CommentRow(
     comment: PostComment,
-    isReply: Boolean = false,
+    depth: Int,
+    post: Post,
+    me: UserProfile,
+    viewModel: MainViewModel,
     onReply: () -> Unit = {}
 ) {
+    val scope = rememberCoroutineScope()
+    val isReply = depth > 0
+    val source = remember(post.id, comment.id, me.userId) { viewModel.socialRepo.observeCommentLiked(post.id, comment.id, me.userId) }
+    val liked by source.collectAsStateWithLifecycle(initialValue = false)
+    var optimistic by remember(comment.id) { mutableStateOf<Boolean?>(null) }
+    var count by remember(comment.id) { mutableStateOf<Long?>(null) }
+    var busy by remember(comment.id) { mutableStateOf(false) }
+    var confirmDelete by remember(comment.id) { mutableStateOf(false) }
+    LaunchedEffect(liked, comment.likesCount, busy) { if (!busy && liked == optimistic) { optimistic = null; count = null } }
+    val shownLiked = optimistic ?: liked
+    val shownCount = count ?: comment.likesCount
     val botAvatar = if (comment.botComment) AiCompanions.byId(comment.botId).avatarRes else null
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = if (isReply) 34.dp else 0.dp),
+            .padding(start = (depth * 15).dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         UserAvatar(
@@ -1238,6 +1284,7 @@ private fun CommentRow(
                 )
             }
             Text(comment.text, style = MaterialTheme.typography.bodyMedium, color = SoftLoveDarkText)
+            Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = "Reply",
                 style = MaterialTheme.typography.labelSmall,
@@ -1247,8 +1294,28 @@ private fun CommentRow(
                     .padding(top = 2.dp)
                     .clickable(onClick = onReply)
             )
+                if (comment.authorId == me.userId || post.authorId == me.userId)
+                    TextButton(onClick = { confirmDelete = true }) { Text("Delete", fontSize = 11.sp) }
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            IconButton(enabled = !busy, onClick = {
+                val next = !shownLiked
+                optimistic = next; count = (shownCount + if (next) 1L else -1L).coerceAtLeast(0L); busy = true
+                scope.launch {
+                    viewModel.socialRepo.setCommentLike(post.id, comment.id, next).onFailure {
+                        optimistic = null; count = null; viewModel.showToast("Could not update comment like")
+                    }
+                    busy = false
+                }
+            }) { Icon(if (shownLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, if (shownLiked) "Unlike comment" else "Like comment", tint = if (shownLiked) SoftLoveDeepPink else SoftLoveSecondaryText, modifier = Modifier.size(18.dp)) }
+            if (shownCount > 0) Text(shownCount.toString(), fontSize = 11.sp)
         }
     }
+    if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false }, title = { Text("Delete comment?") },
+        confirmButton = { TextButton(onClick = { confirmDelete = false; scope.launch {
+            viewModel.socialRepo.deleteComment(post.id, comment.id).onFailure { viewModel.showToast("Could not delete comment") }
+        } }) { Text("Delete") } }, dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } })
 }
 
 
@@ -1288,7 +1355,7 @@ internal fun PostShareSheet(post: Post, me: UserProfile, viewModel: MainViewMode
                                 val chat = viewModel.chatRepo.ensureChat(friend.userId, friend.userId in friendUids)
                                 chat.onSuccess { chatId ->
                                     viewModel.chatRepo.sharePost(chatId, friend.userId, post)
-                                        .onSuccess { viewModel.showToast("Shared with ${friend.fullName}"); onDismiss() }
+                                        .onSuccess { viewModel.socialRepo.recordPostShare(post.id); viewModel.showToast("Shared with ${friend.fullName}"); onDismiss() }
                                         .onFailure { viewModel.showToast(it.localizedMessage ?: "Could not share post.") }
                                 }.onFailure { viewModel.showToast(it.localizedMessage ?: "Could not open chat.") }
                                 sending = false
@@ -1302,7 +1369,8 @@ internal fun PostShareSheet(post: Post, me: UserProfile, viewModel: MainViewMode
                 }
                 TextButton(onClick = {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("For You Post", url)); viewModel.showToast("Link copied!")
+                    cm.setPrimaryClip(ClipData.newPlainText("For You Post", url)); viewModel.showToast("Link copied")
+                    scope.launch { viewModel.socialRepo.recordPostShare(post.id).onFailure { viewModel.showToast("Link copied; share count could not sync") } }
                 }, enabled = post.audience != "private") { Text("Copy link") }
                 TextButton(onClick = {
                     val intent = Intent(Intent.ACTION_SEND).apply {

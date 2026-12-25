@@ -152,6 +152,7 @@ service cloud.firestore {
         data.audience in ['public', 'friends', 'private'] &&
         data.likesCount is int && data.likesCount >= 0 &&
         data.commentsCount is int && data.commentsCount >= 0 &&
+        (!('shareCount' in data) || (data.shareCount is int && data.shareCount >= 0)) &&
         isOptString(data, 'authorPhotoUrl', 350000) &&
         isOptString(data, 'location', 120) &&
         isOptString(data, 'postType', 24) &&
@@ -169,7 +170,8 @@ service cloud.firestore {
         isOptString(data, 'authorPhotoUrl', 350000) &&
         isOptBool(data, 'botComment') &&
         isOptString(data, 'botId', 24) &&
-        isOptString(data, 'parentCommentId', 128);
+        isOptString(data, 'parentCommentId', 128) &&
+        (!('likesCount' in data) || (data.likesCount is int && data.likesCount >= 0));
     }
 
     function isValidStory(data) {
@@ -528,11 +530,11 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(postId) &&
         incoming().authorId == request.auth.uid &&
         incoming().likesCount == 0 &&
-        incoming().commentsCount == 0 &&
+        incoming().commentsCount == 0 && incoming().get('shareCount',0) == 0 &&
         isValidPost(incoming()) && isValidMediaOnlyPost(incoming()) &&
         isValidTs(incoming().createdAt) && isValidTs(incoming().updatedAt) &&
         incoming().keys().hasAll(['authorId', 'authorName', 'authorUsername', 'caption', 'mediaType', 'audience', 'likesCount', 'commentsCount', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['authorId', 'authorName', 'authorUsername', 'authorPhotoUrl', 'caption', 'mediaUrls', 'mediaType', 'location', 'audience', 'postType', 'category', 'botPost', 'botId', 'dailyKey', 'likesCount', 'commentsCount', 'createdAt', 'updatedAt']);
+        incoming().keys().hasOnly(['authorId', 'authorName', 'authorUsername', 'authorPhotoUrl', 'caption', 'mediaUrls', 'mediaType', 'location', 'audience', 'postType', 'category', 'botPost', 'botId', 'dailyKey', 'likesCount', 'commentsCount', 'shareCount', 'createdAt', 'updatedAt']);
       allow update: if isSignedIn() && isValidId(postId) &&
         isValidPost(incoming()) &&
         incoming().authorId == existing().authorId &&
@@ -541,9 +543,22 @@ service cloud.firestore {
         (
           (existing().authorId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'location', 'audience', 'postType', 'category', 'likesCount', 'commentsCount', 'updatedAt'])) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'updatedAt']))
+          (incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['shareCount', 'updatedAt']) &&
+            existing().audience != 'private' && incoming().shareCount == existing().get('shareCount',0) + 1 &&
+            !exists(/databases/$(database)/documents/posts/$(postId)/shares/$(request.auth.uid)) &&
+            existsAfter(/databases/$(database)/documents/posts/$(postId)/shares/$(request.auth.uid)))
         );
       allow delete: if isSignedIn() && isValidId(postId) && existing().authorId == request.auth.uid;
+
+      match /shares/{userId} {
+        allow get: if isOwner(userId);
+        allow create: if isOwner(userId) && incoming().userId == userId &&
+          incoming().keys().hasOnly(['userId','createdAt']) && incoming().createdAt == request.time &&
+          get(/databases/$(database)/documents/posts/$(postId)).data.audience != 'private' &&
+          getAfter(/databases/$(database)/documents/posts/$(postId)).data.shareCount ==
+            get(/databases/$(database)/documents/posts/$(postId)).data.get('shareCount',0) + 1;
+      }
 
       match /likes/{userId} {
         allow get, list: if isSignedIn();
@@ -569,8 +584,28 @@ service cloud.firestore {
           incoming().authorId == request.auth.uid &&
           isValidComment(incoming()) && isValidTs(incoming().createdAt) &&
           incoming().keys().hasAll(['authorId', 'authorName', 'text', 'createdAt']) &&
-          incoming().keys().hasOnly(['authorId', 'authorName', 'authorPhotoUrl', 'text', 'botComment', 'botId', 'parentCommentId', 'createdAt']);
-        allow delete: if isSignedIn() && isValidId(commentId) && existing().authorId == request.auth.uid;
+          incoming().keys().hasOnly(['authorId', 'authorName', 'authorPhotoUrl', 'text', 'botComment', 'botId', 'parentCommentId', 'likesCount', 'createdAt']) &&
+          incoming().get('likesCount',0) == 0;
+        allow delete: if isSignedIn() && isValidId(commentId) &&
+          (existing().authorId == request.auth.uid || get(/databases/$(database)/documents/posts/$(postId)).data.authorId == request.auth.uid);
+        allow update: if isSignedIn() && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) &&
+          incoming().likesCount is int && incoming().likesCount >= 0 &&
+          ((!exists(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)/likes/$(request.auth.uid)) &&
+            existsAfter(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)/likes/$(request.auth.uid)) &&
+            incoming().likesCount == existing().get('likesCount',0)+1) ||
+           (exists(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)/likes/$(request.auth.uid)) &&
+            !existsAfter(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)/likes/$(request.auth.uid)) &&
+            incoming().likesCount == existing().get('likesCount',0)-1));
+        match /likes/{userId} {
+          allow get: if isOwner(userId);
+          allow create: if isOwner(userId) && incoming().userId == userId &&
+            incoming().keys().hasOnly(['userId','createdAt']) && incoming().createdAt == request.time &&
+            getAfter(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.likesCount ==
+              get(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.get('likesCount',0)+1;
+          allow delete: if isOwner(userId) &&
+            getAfter(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.likesCount ==
+              get(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.get('likesCount',0)-1;
+        }
       }
     }
 
