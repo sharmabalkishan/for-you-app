@@ -60,8 +60,10 @@ class WebRtcCallClient(
                     PeerConnection.IceConnectionState.CONNECTED,
                     PeerConnection.IceConnectionState.COMPLETED -> "connected"
                     PeerConnection.IceConnectionState.DISCONNECTED -> "reconnecting"
-                    PeerConnection.IceConnectionState.FAILED -> "failed"
-                    PeerConnection.IceConnectionState.CLOSED -> "ended"
+                    PeerConnection.IceConnectionState.FAILED -> "failed:ICE connection failed. Check both phones' internet connection and retry."
+                    // A local PeerConnection teardown is not proof that the other
+                    // participant hung up. Firestore call status owns hang-up state.
+                    PeerConnection.IceConnectionState.CLOSED -> "closed"
                     else -> "connecting"
                 })
             }
