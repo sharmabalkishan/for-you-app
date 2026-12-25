@@ -68,16 +68,17 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
     var scale by rememberSaveable { mutableFloatStateOf(1f) }; var angle by rememberSaveable { mutableFloatStateOf(0f) }
     var textColor by rememberSaveable { mutableIntStateOf(android.graphics.Color.WHITE) }; var pill by rememberSaveable { mutableStateOf(true) }
     var font by rememberSaveable { mutableIntStateOf(0) }; var alignment by rememberSaveable { mutableIntStateOf(1) }
+    var draft by rememberSaveable { mutableStateOf("") }
     var layerJson by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     fun deserialize(raw:String):StoryOverlay {val j=JSONObject(raw);return StoryOverlay(j.getString("text"),j.getDouble("x").toFloat(),j.getDouble("y").toFloat(),j.getDouble("scale").toFloat(),j.getDouble("angle").toFloat(),j.getInt("color"),j.getBoolean("pill"),j.optInt("font"),j.optInt("alignment",1))}
     fun currentOverlay()=StoryOverlay(text,x,y,scale,angle,textColor,pill,font,alignment)
     fun commitLayer(){if(text.isNotBlank()&&layerJson.size<11){val o=currentOverlay();layerJson=ArrayList(layerJson+JSONObject().put("text",o.text).put("x",o.x.toDouble()).put("y",o.y.toDouble()).put("scale",o.scale.toDouble()).put("angle",o.angle.toDouble()).put("color",o.color).put("pill",o.pill).put("font",o.font).put("alignment",o.alignment).toString());text="";x=.5f;y=.48f;scale=1f;angle=0f;draft=""}}
-    fun selectLayer(i:Int){val o=deserialize(layerJson[i]);commitLayer();layerJson=ArrayList(layerJson.filterIndexed{index,_->index!=i});text=o.text;x=o.x;y=o.y;scale=o.scale;angle=o.angle;textColor=o.color;pill=o.pill;font=o.font;alignment=o.alignment;draft=""}
+    fun selectLayer(i:Int){val o=deserialize(layerJson[i]);layerJson=ArrayList(layerJson.filterIndexed{index,_->index!=i});commitLayer();text=o.text;x=o.x;y=o.y;scale=o.scale;angle=o.angle;textColor=o.color;pill=o.pill;font=o.font;alignment=o.alignment;draft=""}
     val layers=layerJson.map(::deserialize)
     var zoom by rememberSaveable { mutableFloatStateOf(1f) }; var dx by rememberSaveable { mutableFloatStateOf(0f) }; var dy by rememberSaveable { mutableFloatStateOf(0f) }
     var busy by remember { mutableStateOf(false) }; var stage by remember { mutableStateOf("") }; var progress by remember { mutableFloatStateOf(0f) }
-    var error by remember { mutableStateOf("") }; var draft by rememberSaveable { mutableStateOf("") }
-    var picks by remember { mutableStateOf(false) }; var mentions by remember { mutableStateOf(emptySet<String>()) }; var mentionDialog by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var picks by remember { mutableStateOf(false) }; var mentions by rememberSaveable { mutableStateOf(arrayListOf<String>()) }; var mentionDialog by remember { mutableStateOf(false) }
     val closeFlow=remember(me.userId){ repo.closeFriends(me.userId) }
     val closeFriends by closeFlow.collectAsStateWithLifecycle(initialValue=emptySet())
     val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
@@ -189,5 +190,5 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
             if(friends.isEmpty()) Text("Add friends first.")
         }
     },confirmButton={TextButton(onClick={picks=false}){Text("Done")}})
-    if(mentionDialog) AlertDialog(onDismissRequest={mentionDialog=false},title={Text("Mention friends")},text={Column(Modifier.heightIn(max=340.dp).verticalScroll(rememberScrollState())){directory.filter{it.userId in friends}.forEach{u->Row(verticalAlignment=Alignment.CenterVertically){Checkbox(u.userId in mentions,{checked->mentions=if(checked&&mentions.size<15) mentions+u.userId else mentions-u.userId;draft=""});Text(u.fullName)}}}},confirmButton={TextButton(onClick={mentionDialog=false}){Text("Done")}})
+    if(mentionDialog) AlertDialog(onDismissRequest={mentionDialog=false},title={Text("Mention friends")},text={Column(Modifier.heightIn(max=340.dp).verticalScroll(rememberScrollState())){directory.filter{it.userId in friends}.forEach{u->Row(verticalAlignment=Alignment.CenterVertically){Checkbox(u.userId in mentions,{checked->mentions=ArrayList(if(checked&&mentions.size<15) mentions+u.userId else mentions-u.userId);draft=""});Text(u.fullName)}}}},confirmButton={TextButton(onClick={mentionDialog=false}){Text("Done")}})
 }
