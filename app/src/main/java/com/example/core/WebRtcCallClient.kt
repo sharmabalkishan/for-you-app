@@ -193,7 +193,7 @@ class WebRtcCallClient private constructor(
                 }
                 val encodedKey = URLEncoder.encode(apiKey, "UTF-8")
                 val endpoint = URL(
-                    "https://foryouvoice.metered.live/api/v1/turn/credentials?apiKey=$encodedKey&region=india"
+                    "https://foryouvoice.metered.live/api/v1/turn/credentials?apiKey=$encodedKey"
                 )
                 val connection = (endpoint.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
