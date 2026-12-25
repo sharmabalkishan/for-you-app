@@ -350,6 +350,13 @@ private fun ForYouMainShell(
     val homeListState = rememberLazyListState()
     val clipsListState = rememberLazyListState()
     var pendingPostId by remember { mutableStateOf<String?>(null) }
+    val updateContext = LocalContext.current
+    LaunchedEffect(me.userId) {
+        try {
+            if (com.example.core.AppUpdates.check(updateContext) != null) viewModel.showToast("For You update available. Open Settings → App Updates.")
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { /* Keep the current app usable when offline. */ }
+    }
     val backStack = remember { mutableStateListOf<AppOverlay>() }
     val chatStateHolder = rememberSaveableStateHolder()
 

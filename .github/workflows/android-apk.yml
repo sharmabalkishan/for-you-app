@@ -15,6 +15,11 @@ on:
         required: true
         default: 'fix/restore-social-features-dec-2026'
         type: string
+      publish_verified:
+        description: 'Publish only after successful two-device acceptance testing of this version'
+        required: false
+        default: false
+        type: boolean
 permissions:
   contents: read
 jobs:
@@ -82,10 +87,50 @@ jobs:
           exit 1
       - name: Verify APK signature
         run: |
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
+          set -euo pipefail
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk | tee /tmp/apk-certs.txt
+          grep -qi 'Signer #1 certificate SHA-256 digest: 84c1f15953e00a3bb785bfdd0b9454664820f309ff4ef89024b83de16be66e84' /tmp/apk-certs.txt
       - uses: actions/upload-artifact@v4
         with:
           name: for-you-signed-update-apk
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 7
+
+  publish-verified:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_verified
+    needs: signed-apk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: for-you-signed-update-apk
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'build-tools;36.0.0'
+      - name: Verify exact APK package and permanent signature
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs app-release.apk | tee /tmp/apk-certs.txt
+          grep -qi 'Signer #1 certificate SHA-256 digest: 84c1f15953e00a3bb785bfdd0b9454664820f309ff4ef89024b83de16be66e84' /tmp/apk-certs.txt
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging app-release.apk > /tmp/badging.txt
+          grep -q "^package: name='com.aistudio.foryou.app'" /tmp/badging.txt
+          VERSION=$(sed -n "s/^package:.*versionCode='\([0-9]*\)'.*/\1/p" /tmp/badging.txt)
+          [[ "$VERSION" =~ ^[1-9][0-9]*$ ]]
+          mv app-release.apk "ForYou-v$VERSION.apk"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+      - name: Publish immutable verified update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SHA=$(git rev-parse HEAD)
+          # Do not publish a build without a passing native verification run for the exact commit.
+          gh run list --workflow verify-native-android.yml --commit "$SHA" --limit 20 --json conclusion | jq -e 'any(.[]; .conclusion == "success")' >/dev/null
+          gh release create "for-you-v$VERSION" "ForYou-v$VERSION.apk" --target "$SHA" --title "For You · Version $VERSION" --notes "Verified signed Android update. Install over the existing app." --latest
