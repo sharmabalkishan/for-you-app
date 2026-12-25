@@ -44,6 +44,7 @@ class WebRtcCallClient private constructor(
     private val peer: PeerConnection
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
+    private lateinit var audioTransceiver: RtpTransceiver
     private val seenCandidates = mutableSetOf<String>()
     private var closed = false
 
@@ -138,13 +139,13 @@ class WebRtcCallClient private constructor(
         // Explicitly negotiate a bidirectional audio m-line on BOTH peers.
         // This makes the answerer's microphone transmission an explicit part
         // of the negotiated session rather than relying on implicit defaults.
-        val audioTransceiver = peer.addTransceiver(
+        audioTransceiver = requireNotNull(peer.addTransceiver(
             track,
             RtpTransceiver.RtpTransceiverInit(
                 RtpTransceiver.RtpTransceiverDirection.SEND_RECV,
                 listOf("foryou-stream")
             )
-        ) ?: error("Could not create bidirectional audio transceiver.")
+        )) { "Could not create bidirectional audio transceiver." }
         audioTransceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
         audioTransceiver.sender.setTrack(track, false)
     }
@@ -175,12 +176,8 @@ class WebRtcCallClient private constructor(
                 // offer. This avoids an answer being generated with a receive-only
                 // audio m-line on devices whose WebRTC stack changes transceiver
                 // direction while applying the offer.
-                peer.transceivers
-                    .firstOrNull { it.mediaType() == org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }
-                    ?.apply {
-                        setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
-                        sender.setTrack(audioTrack, false)
-                    }
+                audioTransceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+                audioTrack?.let { audioTransceiver.sender.setTrack(it, false) }
                 onRemoteDescriptionSet()
                 peer.createAnswer(object : SdpObserver {
                     override fun onCreateSuccess(description: SessionDescription) {
