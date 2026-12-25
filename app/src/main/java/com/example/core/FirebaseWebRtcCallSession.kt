@@ -130,7 +130,7 @@ class FirebaseWebRtcCallSession private constructor(
     }
 
     companion object {
-        fun create(
+        suspend fun create(
             context: Context,
             callId: String,
             myUid: String,
@@ -140,7 +140,7 @@ class FirebaseWebRtcCallSession private constructor(
             onState: (String) -> Unit,
             onError: (String) -> Unit = {}
         ): FirebaseWebRtcCallSession {
-            val client = WebRtcCallClient(
+            val client = WebRtcCallClient.create(
                 context = context,
                 onSignal = { type, payload ->
                     scope.launch {
