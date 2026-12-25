@@ -211,7 +211,10 @@ class ChatRepository(
                 "receiverId" to otherUid, "participantUids" to listOf(uid, otherUid),
                 "type" to "shared_post", "text" to note.take(2000), "sharedPost" to shared,
                 "deliveredBy" to listOf(uid), "readBy" to listOf(uid), "createdAt" to FieldValue.serverTimestamp()))
-            batch.update(chatRef, mapOf("lastMessage" to "Shared a post", "lastSenderId" to uid,
+            val preview = if(post.mediaType == "video") {
+                if(publicPreview && post.authorUsername.isNotBlank()) "Sent a clip by @"+post.authorUsername.take(60) else "Sent a clip"
+            } else "Shared a post"
+            batch.update(chatRef, mapOf("lastMessage" to preview, "lastSenderId" to uid,
                 "unreadBy" to listOf(otherUid), "unreadCounts.$otherUid" to FieldValue.increment(1L),
                 "updatedAt" to FieldValue.serverTimestamp()))
             batch.commit().await()
@@ -276,16 +279,15 @@ class ChatRepository(
         return try {
             db.collection("chats").document(chat.id).update(
                 mapOf(
-                    "unreadBy" to chat.unreadBy.filterNot { it == uid },
-                    "unreadCounts.$uid" to 0L,
-                    "updatedAt" to FieldValue.serverTimestamp()
+                    "unreadBy" to FieldValue.arrayRemove(uid),
+                    "unreadCounts.$uid" to 0L
                 )
             ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
@@ -418,10 +420,8 @@ class ChatRepository(
     suspend fun toggleMuteChat(chat: ChatThread): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         return try {
-            val next = if (uid in chat.mutedBy) chat.mutedBy.filterNot { it == uid } else (chat.mutedBy + uid).distinct().take(2)
-            db.collection("chats").document(chat.id).update(
-                mapOf("mutedBy" to next, "updatedAt" to FieldValue.serverTimestamp())
-            ).await()
+            val next = if (uid in chat.mutedBy) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)
+            db.collection("chats").document(chat.id).update("mutedBy", next).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

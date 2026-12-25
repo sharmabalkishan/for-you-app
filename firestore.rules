@@ -705,6 +705,39 @@ service cloud.firestore {
          (m.type == 'story_share' && s.allowShare == true && v2CanRead(s,m.receiverId)));
     }
 
+    // Private inbox settings and friends-only expiring notes.
+    match /users/{uid}/inboxPreferences/{chatId} {
+      allow get, list, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid) && isValidId(chatId) &&
+        uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantUids &&
+        incoming().keys().hasOnly(['pinned','general','markedUnread','hiddenAt']) &&
+        isOptBool(incoming(),'pinned') && isOptBool(incoming(),'general') &&
+        isOptBool(incoming(),'markedUnread') &&
+        (!('hiddenAt' in incoming()) || isValidTs(incoming().hiddenAt));
+    }
+    function validInboxNoteDraft(data) {
+      return data.keys().hasAll(['text','track','artist','state','createdAt']) &&
+        data.keys().hasOnly(['text','track','artist','state','createdAt']) &&
+        data.text is string && data.text.size() <= 60 &&
+        data.track is string && data.track.size() <= 100 &&
+        data.artist is string && data.artist.size() <= 100 &&
+        (data.text.size() > 0 || data.track.size() > 0) &&
+        data.state == 'draft' && data.createdAt == request.time;
+    }
+    match /inboxNotes/{uid} {
+      allow get: if isOwner(uid) || (isSignedIn() && v2Friend(uid,request.auth.uid) &&
+        !exists(/databases/$(database)/documents/users/$(uid)/blockedUsers/$(request.auth.uid)) &&
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blockedUsers/$(uid)) &&
+        (!exists(/databases/$(database)/documents/inboxNotes/$(uid)) ||
+          (existing().state == 'active' && existing().expiresAt > request.time)));
+      allow create: if isOwner(uid) && validInboxNoteDraft(incoming());
+      allow update: if isOwner(uid) && (validInboxNoteDraft(incoming()) ||
+        (existing().state == 'draft' && incoming().state == 'active' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['state','expiresAt']) &&
+          incoming().expiresAt == existing().createdAt + duration.value(24,'h')));
+      allow delete: if isOwner(uid);
+    }
+
     // 7. Direct Chats + Messages (denormalized participantUids)
     match /chats/{chatId} {
       allow get: if isSignedIn() && isValidId(chatId) && (!exists(/databases/$(database)/documents/chats/$(chatId)) || request.auth.uid in existing().participantUids);
@@ -721,7 +754,10 @@ service cloud.firestore {
         incoming().participantUids == existing().participantUids &&
         incoming().createdAt == existing().createdAt &&
         isValidTs(incoming().updatedAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderId', 'theme', 'status', 'unreadBy', 'unreadCounts', 'mutedBy', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderId', 'theme', 'status', 'unreadBy', 'unreadCounts', 'mutedBy', 'updatedAt']) &&
+        (incoming().status == existing().status ||
+         (existing().status == 'request' && incoming().status == 'active' &&
+          existing().requestedBy != request.auth.uid));
       allow delete: if isSignedIn() && isValidId(chatId) && request.auth.uid in existing().participantUids;
 
       match /messages/{messageId} {

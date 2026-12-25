@@ -888,3 +888,35 @@ test("V2 highlight is explicit author-only retention with original audience",asy
   await assertSucceeds(ref.delete());
 });
 
+
+test("Inbox preferences are private to chat participants, and notes expire with exact lifetime",async()=>{
+  const alice=testEnv.authenticatedContext(ALICE).firestore();
+  const bob=testEnv.authenticatedContext(BOB).firestore();
+  const charlie=testEnv.authenticatedContext(CHARLIE).firestore();
+  const pair=[ALICE,BOB].sort().join("_");
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const fb=firebase.default||firebase;
+  const ts=fb.firestore.FieldValue.serverTimestamp();
+  await testEnv.withSecurityRulesDisabled(async c=>{
+    const db=c.firestore();
+    await db.doc("chats/"+pair).set({participantUids:[ALICE,BOB],theme:"Soft Love",status:"request",requestedBy:ALICE,createdAt:pastTs(),updatedAt:pastTs()});
+    await db.doc("friendships/"+pair).set({participantUids:[ALICE,BOB],createdAt:pastTs()});
+    await db.doc("friendRequests/req_"+pair).set({participantUids:[ALICE,BOB],fromUid:ALICE,toUid:BOB,status:"accepted",createdAt:pastTs(),updatedAt:pastTs()});
+  });
+  const path="users/"+ALICE+"/inboxPreferences/"+pair;
+  await assertSucceeds(alice.doc(path).set({pinned:true,markedUnread:true}));
+  await assertFails(bob.doc(path).get());
+  await assertFails(charlie.doc("users/"+CHARLIE+"/inboxPreferences/"+pair).set({pinned:true}));
+  await assertFails(alice.doc("chats/"+pair).update({status:"active",updatedAt:ts}));
+  await assertSucceeds(bob.doc("chats/"+pair).update({status:"active",updatedAt:ts}));
+  const note=alice.doc("inboxNotes/"+ALICE);
+  await assertSucceeds(note.set({text:"Hello",track:"",artist:"",state:"draft",createdAt:ts}));
+  await assertFails(bob.doc("inboxNotes/"+ALICE).get());
+  const created=(await note.get()).data().createdAt;
+  await assertFails(note.update({state:"active",expiresAt:new Date(created.toMillis()+172800000)}));
+  await assertSucceeds(note.update({state:"active",expiresAt:new fb.firestore.Timestamp(created.seconds+86400,created.nanoseconds)}));
+  await assertSucceeds(bob.doc("inboxNotes/"+ALICE).get());
+  await assertFails(charlie.doc("inboxNotes/"+ALICE).get());
+  await testEnv.withSecurityRulesDisabled(async c=>c.firestore().doc("inboxNotes/"+ALICE).update({expiresAt:pastTs()}));
+  await assertFails(bob.doc("inboxNotes/"+ALICE).get());
+});

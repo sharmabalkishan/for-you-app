@@ -615,7 +615,16 @@ private fun ForYouMainShell(
                         onOpenDirectChat = { chatId, otherUid ->
                             push(AppOverlay.IndividualChat(chatId = chatId, otherUid = otherUid))
                         },
-                        onOpenSettings = { push(AppOverlay.Settings) }
+                        onOpenSettings = { push(AppOverlay.Settings) },
+                        onOpenStory = { stories,index -> push(AppOverlay.StoryViewerV2(stories.map{it.id},index,stories.map{it.authorId})) },
+                        onOpenLegacyStory = { stories,index -> push(AppOverlay.StoryViewer(stories,index)) },
+                        onOpenProfile = { uid -> if(uid==me.userId){backStack.clear();currentTab=MainTab.PROFILE}else push(AppOverlay.FriendProfile(uid)) },
+                        onNavigate = { destination ->
+                            if(destination!="inbox"){
+                                backStack.clear()
+                                currentTab=when(destination){"clips"->MainTab.CLIPS;"search"->MainTab.SEARCH;"profile"->MainTab.PROFILE;else->MainTab.HOME}
+                            }
+                        }
                     )
 
                     is AppOverlay.IndividualChat -> chatStateHolder.SaveableStateProvider(overlay.chatId) { IndividualChatScreen(
