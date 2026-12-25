@@ -47,6 +47,18 @@ jobs:
           test -n "$STORE_PASSWORD"
           test -n "$KEY_PASSWORD"
           test -n "$METERED_TURN_API_KEY"
+      - name: Verify Metered TURN credential before building
+        shell: bash
+        run: |
+          set +x
+          status=$(curl --silent --show-error --output /tmp/metered-turn-response.json --write-out '%{http_code}' --get --data-urlencode "apiKey=$METERED_TURN_API_KEY" "https://foryouvoice.metered.live/api/v1/turn/credentials")
+          echo "Metered TURN credential endpoint HTTP status: $status"
+          if [ "$status" != "200" ]; then
+            echo "Metered rejected the configured credential. Replace METERED_TURN_API_KEY with the API key shown under TURN Server > Credentials > the ForYou-Voice credential > Get credential > Show API Key. Do not use the account Secret Key."
+            exit 1
+          fi
+          jq -e 'type == "array" and length > 0 and all(.[]; has("urls"))' /tmp/metered-turn-response.json >/dev/null
+          echo "Metered TURN credential accepted and ICE server response validated."
       - name: Restore existing permanent keystore
         shell: bash
         run: |
