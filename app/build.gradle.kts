@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Base64
 
 plugins {
   alias(libs.plugins.android.application)
@@ -19,7 +20,7 @@ android {
     versionCode = 3
     versionName = "1.2"
     val meteredTurnApiKey = (System.getenv("METERED_TURN_API_KEY") ?: "").trim()
-    val meteredTurnApiKeyBase64 = java.util.Base64.getEncoder().encodeToString(meteredTurnApiKey.toByteArray(Charsets.UTF_8))
+    val meteredTurnApiKeyBase64 = Base64.getEncoder().encodeToString(meteredTurnApiKey.toByteArray(Charsets.UTF_8))
     buildConfigField("String", "METERED_TURN_API_KEY_BASE64", "\"${meteredTurnApiKeyBase64}\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
