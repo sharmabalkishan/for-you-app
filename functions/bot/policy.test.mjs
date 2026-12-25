@@ -97,3 +97,18 @@ test("Night-only run never posts or scans bot accounts; no greeting outside time
   assert.equal([...db.rows.keys()].filter(k=>k.startsWith("posts/")).length,0);
   assert.equal(db.rows.has("users/alice/aiChats/sanvi/messages/scheduled_2026_12_26_night"),true);
 });
+
+
+test("Original offline JPEG pool validates for both companions with no external storage host",async()=>{
+  const fs=await import("node:fs");
+  const pool=JSON.parse(fs.readFileSync(new URL("./original-media-pool.json",import.meta.url),"utf8"));
+  assert.equal(pool.photos.length,6);
+  for(const bot of BOTS){
+    for(let i=0;i<pool.photos.length;i++){
+      const item={...photo,botId:bot.id,mediaUrl:pool.photos[i],caption:pool.captions[bot.id][i]};
+      assert.equal(validMedia(item,bot.id,new Set(),"h"),true);
+    }
+  }
+  assert.equal(validMedia({...photo,mediaUrl:"data:image/jpeg;base64,eA=="}, "sanvi",new Set(),"h"),false);
+  assert.equal(validMedia({...clip,mediaUrl:pool.photos[0]}, "jordan",new Set(),"h"),false);
+});

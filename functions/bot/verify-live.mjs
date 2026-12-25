@@ -2,7 +2,7 @@
 import {initializeApp,applicationDefault} from "firebase-admin/app";
 import {getAuth} from "firebase-admin/auth";
 import {getFirestore} from "firebase-admin/firestore";
-import {BOTS,validUid,validMedia,hourBucket,eligibleGreetingUser} from "./policy.mjs";
+import {BOTS,OFFICIAL_UIDS,validUid,validMedia,hourBucket,eligibleGreetingUser} from "./policy.mjs";
 
 const app=initializeApp({projectId:"for-you-f6027",credential:applicationDefault()});
 const db=getFirestore(app);
@@ -10,7 +10,7 @@ const auth=getAuth(app);
 const parseList=value=>(value||"").split(",").map(x=>x.trim()).filter(Boolean);
 const hosts=new Set(parseList(process.env.BOT_ALLOWED_MEDIA_HOSTS).map(x=>x.toLowerCase()));
 const optedIn=[...new Set(parseList(process.env.BOT_GREETING_UIDS))];
-const uidByBot={sanvi:process.env.SANVI_BOT_UID,jordan:process.env.JORDAN_BOT_UID};
+const uidByBot={sanvi:process.env.SANVI_BOT_UID||OFFICIAL_UIDS.sanvi,jordan:process.env.JORDAN_BOT_UID||OFFICIAL_UIDS.jordan};
 const checks={project:"for-you-f6027",firestoreReadable:false,botPostingEnabled:process.env.BOT_POSTING_ENABLED==="true",
   botGreetingEnabled:process.env.BOT_GREETING_ENABLED==="true",allowedMediaHostsConfigured:hosts.size>0,
   distinctBotUidsConfigured:BOTS.every(b=>validUid(uidByBot[b.id]))&&uidByBot.sanvi!==uidByBot.jordan,
@@ -59,7 +59,7 @@ try{
   checks.auditError=String(error.code||error.name||"unknown");
   failed=true;
 }
-const postReady=checks.firestoreReadable&&checks.allowedMediaHostsConfigured&&checks.distinctBotUidsConfigured&&BOTS.every(b=>checks.bots[b.id]?.configuredUidMatchesVerifiedProfile&&checks.bots[b.id]?.approvedUsablePoolDocs>0);
+const postReady=checks.firestoreReadable&&checks.distinctBotUidsConfigured&&BOTS.every(b=>checks.bots[b.id]?.configuredUidMatchesVerifiedProfile&&checks.bots[b.id]?.approvedUsablePoolDocs>0);
 const greetingReady=checks.firestoreReadable&&checks.greetingRecipientListValid&&optedIn.length>0&&checks.greetings?.eligibleSanviChats>0&&checks.greetings?.eligibleJordanChats>0;
 console.log("READ_ONLY_AUDIT "+JSON.stringify({...checks,postReady:Boolean(postReady),greetingReady:Boolean(greetingReady)}));
 if(failed)process.exitCode=1;

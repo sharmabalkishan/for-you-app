@@ -1,5 +1,6 @@
 // The hour and schedule are deliberately defined in Asia/Kolkata, not the runner timezone.
 export const BOTS = Object.freeze([{id:"sanvi",name:"Sanvi"},{id:"jordan",name:"Jordan"}]);
+export const OFFICIAL_UIDS=Object.freeze({sanvi:"foryou_sanvi_official",jordan:"foryou_jordan_official"});
 const OFFSET_MS=330*60_000;
 const UID=/^[A-Za-z0-9_-]{1,128}$/;
 export function validUid(value){return typeof value==="string"&&UID.test(value);}
@@ -22,13 +23,20 @@ export function validMedia(item,botId,allowedHosts,bucket){
     try{const u=new URL(value);return u.protocol==="https:"&&!u.username&&!u.password&&allowedHosts.has(u.hostname.toLowerCase());}
     catch{return false;}
   }
+  function inlinePhotoOk(value){
+    if(typeof value!=="string"||value.length>90_000||!value.startsWith("data:image/jpeg;base64,"))return false;
+    const payload=value.slice("data:image/jpeg;base64,".length);
+    if(!/^[A-Za-z0-9+/]+={0,2}$/.test(payload)||payload.length%4!==0)return false;
+    const bytes=Buffer.from(payload,"base64");
+    return bytes.length>=512&&bytes.length<=65_000&&bytes[0]===0xff&&bytes[1]===0xd8&&
+      bytes.at(-2)===0xff&&bytes.at(-1)===0xd9;
+  }
   const lines=typeof item.caption==="string"?item.caption.trim().split(/\r?\n/).map(s=>s.trim()).filter(Boolean):[];
   return item.botId===botId && item.state==="ready" && item.approved===true &&
     item.rightsConfirmed===true && typeof item.rightsReference==="string" && item.rightsReference.trim().length>0 &&
     (item.used!==true||item.reuseAllowed===true)&&item.lastUsedBucket!==bucket &&
     lines.length>=2&&lines.length<=4&&item.caption.length<=1500&&
-    urlOk(item.mediaUrl) &&
-    (item.mediaType==="photo" || item.mediaType==="video" &&
+    (item.mediaType==="photo" && (inlinePhotoOk(item.mediaUrl)||urlOk(item.mediaUrl)) || item.mediaType==="video" && urlOk(item.mediaUrl) &&
       Number.isFinite(item.durationSec)&&item.durationSec>0&&item.durationSec<=15&&urlOk(item.thumbnailUrl));
 }
 export function chooseMedia(items,botId,allowedHosts,bucket){

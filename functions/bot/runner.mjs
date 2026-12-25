@@ -58,8 +58,8 @@ export async function runSchedule({db,verifyBot,allowedHosts,botUids,recipientUi
   const bucket=hourBucket(now),slot=greetingSlot(now);
   if(checkPosts&&mode==="hourly"){
     const uids=BOTS.map(bot=>botUids[bot.id]);
-    if(uids.some(uid=>!validUid(uid))||new Set(uids).size!==2||!allowedHosts.size){
-      log("Media posting skipped: configure two distinct verified bot accounts and allowed media hosts.");
+    if(uids.some(uid=>!validUid(uid))||new Set(uids).size!==2){
+      log("Media posting skipped: configure two distinct verified bot accounts ; use approved inline photos or configured HTTPS media hosts.");
       if(applyPosts)failures++;
     }else{
       for(const bot of BOTS){

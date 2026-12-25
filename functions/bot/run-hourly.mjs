@@ -2,7 +2,7 @@ import {initializeApp,applicationDefault} from "firebase-admin/app";
 import {getAuth} from "firebase-admin/auth";
 import {getFirestore,FieldValue} from "firebase-admin/firestore";
 import {runSchedule} from "./runner.mjs";
-import {validUid} from "./policy.mjs";
+import {validUid,OFFICIAL_UIDS} from "./policy.mjs";
 
 const projectId="for-you-f6027";
 const parseList=value=>(value||"").split(",").map(v=>v.trim()).filter(Boolean);
@@ -30,7 +30,7 @@ const verifyBot=async(bot,uid)=>{
 };
 try{
   const failures=await runSchedule({
-    db,verifyBot,botUids:{sanvi:process.env.SANVI_BOT_UID,jordan:process.env.JORDAN_BOT_UID},
+    db,verifyBot,botUids:{sanvi:process.env.SANVI_BOT_UID||OFFICIAL_UIDS.sanvi,jordan:process.env.JORDAN_BOT_UID||OFFICIAL_UIDS.jordan},
     allowedHosts:new Set(parseList(process.env.BOT_ALLOWED_MEDIA_HOSTS).map(v=>v.toLowerCase())),
     recipientUids,mode,stamp:()=>FieldValue.serverTimestamp(),checkPosts,checkGreetings,...flags
   });
