@@ -359,7 +359,7 @@ fun HomeScreen(
                             post.authorId !in blockedUids &&
                             (post.authorId == me.userId || post.audience == "public" || (post.audience == "friends" && post.authorId in friendUids)) &&
                             (!clipsOnly || post.mediaType == "video")
-                    }
+                    }.distinctBy { it.id }
                     if (filtered.isEmpty()) {
                         item {
                             EmptyStateCard(
@@ -1181,7 +1181,10 @@ internal fun CommentsSheet(
                                 if (target?.botComment == true) {
                                     viewModel.aiRepo.generateAndPostBotReply(me, post, target, txt)
                                 }
-                            }.onFailure { viewModel.showToast("Failed to post comment.") }
+                            }.onFailure {
+                                if (input.isBlank()) { input = txt; replyTarget = target }
+                                viewModel.showToast("Failed to post comment. Please retry.")
+                            }
                             sending = false
                         }
                     }
