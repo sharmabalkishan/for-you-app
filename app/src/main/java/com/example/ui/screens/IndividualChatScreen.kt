@@ -65,6 +65,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -1053,7 +1054,21 @@ fun IndividualChatScreen(
     }
 
 
-    if (incomingForChat != null && activeCallId == null) {
+    if (isStartingCall && activeCallId == null) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text(if (pendingIncomingCall != null) "Answering voice call…" else "Starting voice call…") },
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                    Text("Connecting securely. Please wait…")
+                }
+            },
+            confirmButton = { TextButton(onClick = { isStartingCall = false; pendingIncomingCall = null }) { Text("Hide") } }
+        )
+    }
+
+    if (incomingForChat != null && activeCallId == null && !isStartingCall) {
         AlertDialog(
             onDismissRequest = { },
             title = { Text("Incoming audio call") },
@@ -1082,6 +1097,8 @@ fun IndividualChatScreen(
                         "connected" -> "Connected"
                         "reconnecting" -> "Reconnecting…"
                         "failed" -> "Connection failed"
+                        "ringing" -> "Ringing…"
+                        "accepted" -> "Accepted — connecting audio…"
                         else -> "Calling…"
                     })
                     if (callError != null) Text(callError!!, color = SoftLoveDeepPink)
