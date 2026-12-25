@@ -143,7 +143,10 @@ internal fun ConversationRow(chat:ChatThread,peer:DirectoryEntry?,uid:String,pre
                     if(uid in chat.mutedBy)Icon(Icons.Filled.NotificationsOff,"Muted",tint=T.Secondary,modifier=Modifier.size(14.dp))
                 }
                 val whenText=chat.updatedAt?.toDate()?.time?.let{MediaUtils.formatRelativeTime(it)}.orEmpty()
-                Text(InboxPolicy.preview(chat,uid,pref)+if(whenText.isBlank())"" else " · $whenText",color=if(unread>0)T.Primary else T.Secondary,fontWeight=if(unread>0)FontWeight.SemiBold else FontWeight.Normal,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
+                val peerRead=chat.participantUids.firstOrNull{it!=uid}?.let{chat.readAt[it]?.toDate()?.time}
+                val seenMessage=unread==0L&&chat.lastSenderId==uid&&peerRead!=null&&peerRead>=(chat.updatedAt?.toDate()?.time?:Long.MAX_VALUE)
+                val preview=if(seenMessage) "Seen "+MediaUtils.formatRelativeTime(peerRead!!) else InboxPolicy.preview(chat,uid,pref)+if(whenText.isBlank())"" else " · $whenText"
+                Text(preview,color=if(unread>0)T.Primary else T.Secondary,fontWeight=if(unread>0)FontWeight.SemiBold else FontWeight.Normal,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
             }
             if(unread>0)Box(Modifier.size(9.dp).clip(CircleShape).background(T.Unread))
             IconButton(onClick={menu=true},modifier=Modifier.size(32.dp)){Icon(Icons.Filled.MoreVert,"Conversation options",tint=T.Secondary)}

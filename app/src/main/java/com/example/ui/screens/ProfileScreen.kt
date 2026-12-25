@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.FeedMediaPolicy
 import com.example.data.model.Post
 import com.example.data.model.UserProfile
 import com.example.ui.MainViewModel
@@ -86,7 +87,7 @@ fun ProfileScreen(
     val myPosts by viewModel.myPostsState.collectAsStateWithLifecycle()
     // Keep the profile grid strictly scoped to posts authored by this profile owner.
     // Likes are feed interactions and must never populate the profile grid.
-    val profilePosts = remember(myPosts, me.userId) { myPosts.filter { it.authorId == me.userId } }
+    val profilePosts = remember(myPosts, me.userId) { myPosts.filter { it.authorId == me.userId && FeedMediaPolicy.hasSupportedMedia(it.mediaType,it.mediaUrls) }.distinctBy { it.id } }
     val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
     val friendsCount = remember(friendships) { viewModel.friendUidsFrom(friendships).size }
     val savedIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
@@ -95,7 +96,7 @@ fun ProfileScreen(
     var savedTab by rememberSaveable(me.userId) { mutableStateOf(false) }
     val savedPosts = remember(feed, savedIds, friendships, blocked) {
         val friendIds = viewModel.friendUidsFrom(friendships)
-        (feed as? UiState.Success)?.data.orEmpty().filter { p -> p.id in savedIds && blocked.none { it.blockedUid == p.authorId } &&
+        (feed as? UiState.Success)?.data.orEmpty().filter { p -> p.id in savedIds && FeedMediaPolicy.hasSupportedMedia(p.mediaType,p.mediaUrls) && blocked.none { it.blockedUid == p.authorId } &&
             (p.authorId == me.userId || p.audience == "public" || (p.audience == "friends" && p.authorId in friendIds)) }
     }
     val displayedPosts = if (savedTab) savedPosts else profilePosts

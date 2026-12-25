@@ -272,17 +272,16 @@ class ChatRepository(
         }
     }
 
-    suspend fun markChatRead(chat: ChatThread): Result<Unit> {
+    suspend fun markChatRead(chat: ChatThread, shareReadReceipt: Boolean = false): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.success(Unit)
         val hasUnreadCount = (chat.unreadCounts[uid] ?: 0L) > 0L
         if (uid !in chat.unreadBy && !hasUnreadCount) return Result.success(Unit)
         return try {
-            db.collection("chats").document(chat.id).update(
-                mapOf(
-                    "unreadBy" to FieldValue.arrayRemove(uid),
-                    "unreadCounts.$uid" to 0L
-                )
-            ).await()
+            val updates = mutableMapOf<String, Any>(
+                "unreadBy" to FieldValue.arrayRemove(uid), "unreadCounts.$uid" to 0L
+            )
+            if (shareReadReceipt) updates["readAt.$uid"] = FieldValue.serverTimestamp()
+            db.collection("chats").document(chat.id).update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

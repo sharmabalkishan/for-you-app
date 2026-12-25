@@ -20,6 +20,8 @@ import com.example.ui.components.UserAvatar
 import com.example.ui.screens.inbox.*
 import com.example.ui.theme.InboxTheme as T
 import com.google.firebase.Timestamp
+import com.google.firebase.firestore.FieldValue
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -42,13 +44,13 @@ fun ChatInboxScreen(
     val friends=remember(friendships,me.userId){viewModel.friendUidsFrom(friendships)}
     val blockedIds=remember(blocked){blocked.map{it.blockedUid}.toSet()}
     val peers=remember(directory){directory.associateBy{it.userId}}
-    val prefFlow=remember(repo,me.userId){repo.preferences(me.userId)}
+    val prefFlow=remember(repo,me.userId){repo.preferences(me.userId).catch{e->if(e is CancellationException)throw e;viewModel.showToast("Inbox preferences unavailable. Existing chats are safe.");emit(emptyMap())}}
     val preferences by prefFlow.collectAsStateWithLifecycle(initialValue=emptyMap())
     val noteFlow=remember(repo,me.userId,friends){repo.notes(me.userId,friends)}
     val notes by noteFlow.collectAsStateWithLifecycle(initialValue=emptyList())
     val storyFlow=remember(viewModel,me.userId,friends){viewModel.storyV2Repo.observeTray(me.userId,friends)}
     val stories by storyFlow.collectAsStateWithLifecycle(initialValue=emptyList())
-    val closeFlow=remember(viewModel,me.userId){viewModel.storyV2Repo.closeFriends(me.userId)}
+    val closeFlow=remember(viewModel,me.userId){viewModel.storyV2Repo.closeFriends(me.userId).catch{e->if(e is CancellationException)throw e;emit(emptySet())}}
     val closeFriends by closeFlow.collectAsStateWithLifecycle(initialValue=emptySet())
     var clock by remember{mutableLongStateOf(System.currentTimeMillis())}
     LaunchedEffect(Unit){while(true){delay(15_000);clock=System.currentTimeMillis()}}
@@ -77,7 +79,7 @@ fun ChatInboxScreen(
         if(busy[chat.id]==true)return
         optimistic[chat.id]=next;busy[chat.id]=true
         scope.launch{
-            try{repo.preference(me.userId,chat.id,field)}
+            try{repo.preference(me.userId,chat.id,field);optimistic.remove(chat.id)}
             catch(e:CancellationException){throw e}
             catch(e:Exception){optimistic.remove(chat.id);viewModel.showToast("Inbox update failed. Retry.")}
             finally{busy.remove(chat.id)}
@@ -178,5 +180,5 @@ fun ChatInboxScreen(
     replyNote?.let{note->AlertDialog(onDismissRequest={replyNote=null},title={Text("Reply to "+(peers[note.id]?.fullName?:"note"))},text={Column{Text(note.text);OutlinedTextField(message,{message=it.take(1000)},label={Text("Private reply")})}},confirmButton={TextButton(enabled=message.isNotBlank(),onClick={connect(note.id,"Reply to note: "+message)}){Text("Send")}},dismissButton={TextButton(onClick={replyNote=null}){Text("Cancel")}})}
     if(map)AlertDialog(onDismissRequest={map=false},title={Text("Friends map · Location off")},text={Text("For You does not collect or share your location in the inbox. Live friend locations are not enabled in this build.")},confirmButton={TextButton(onClick={map=false}){Text("Close")}})
     if(compose)AlertDialog(onDismissRequest={compose=false},title={Text("New message")},text={LazyColumn(Modifier.heightIn(max=340.dp)){items(directory.filter{it.userId!=me.userId&&it.userId !in blockedIds}.filter{query.isBlank()||it.fullName.contains(query,true)||it.username.contains(query,true)}.take(60),key={it.userId}){u->Row(Modifier.fillMaxWidth().clickable{connect(u.userId)}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){UserAvatar(u.fullName,u.photoUrl,size=44.dp);Text(u.fullName)}}}},confirmButton={TextButton(onClick={compose=false}){Text("Close")}})
-    pendingRemove?.let{chat->AlertDialog(onDismissRequest={pendingRemove=null},title={Text(if(chat.status=="request")"Decline request?" else "Remove from your inbox?")},text={Text("The conversation will be hidden from your inbox, not deleted from either account. A new message may make it visible again.")},confirmButton={TextButton(onClick={pendingRemove=null;val stamp=Timestamp.now();update(chat,pref(chat).copy(hiddenAt=stamp),mapOf("hiddenAt" to stamp))}){Text("Remove")}},dismissButton={TextButton(onClick={pendingRemove=null}){Text("Cancel")}})}
+    pendingRemove?.let{chat->AlertDialog(onDismissRequest={pendingRemove=null},title={Text(if(chat.status=="request")"Decline request?" else "Remove from your inbox?")},text={Text("The conversation will be hidden from your inbox, not deleted from either account. A new message may make it visible again.")},confirmButton={TextButton(onClick={pendingRemove=null;val stamp=Timestamp.now();update(chat,pref(chat).copy(hiddenAt=stamp),mapOf("hiddenAt" to FieldValue.serverTimestamp()))}){Text("Remove")}},dismissButton={TextButton(onClick={pendingRemove=null}){Text("Cancel")}})}
 }

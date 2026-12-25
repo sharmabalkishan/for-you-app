@@ -206,6 +206,7 @@ data class ChatThread(
     val unreadBy: List<String> = emptyList(),
     val unreadCounts: Map<String, Long> = emptyMap(),
     val mutedBy: List<String> = emptyList(),
+    val readAt: Map<String, Timestamp> = emptyMap(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

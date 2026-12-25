@@ -476,7 +476,7 @@ fun IndividualChatScreen(
 
     // Auto mark delivered & read when opening / receiving new messages
     LaunchedEffect(chat?.id, chat?.unreadBy, chat?.unreadCounts) {
-        chat?.let { viewModel.chatRepo.markChatRead(it) }
+        chat?.let { viewModel.chatRepo.markChatRead(it, shareReadReceipt = me.showReadReceipts) }
     }
     LaunchedEffect(messages, me.userId, me.showReadReceipts) {
         viewModel.chatRepo.markMessagesDeliveredAndRead(

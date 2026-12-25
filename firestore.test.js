@@ -210,7 +210,16 @@ test("Private AI chats for Sanvi and Jordan are strictly owner-only", async () =
   );
 });
 
+async function seedInboxFriendship() {
+  const pair=[ALICE,BOB].sort().join("_");
+  await testEnv.withSecurityRulesDisabled(async c=>{
+    const db=c.firestore();
+    await db.doc("friendships/"+pair).set({participantUids:[ALICE,BOB],createdAt:pastTs()});
+    await db.doc("friendRequests/req_"+pair).set({participantUids:[ALICE,BOB],fromUid:ALICE,toUid:BOB,status:"accepted",createdAt:pastTs(),updatedAt:pastTs()});
+  });
+}
 test("Two-account chat supports text, image, GIF, read receipts, and isolates third parties", async () => {
+  await seedInboxFriendship();
   const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
   const bobDb = testEnv.authenticatedContext(BOB).firestore();
   const charlieDb = testEnv.authenticatedContext(CHARLIE).firestore();
@@ -363,6 +372,7 @@ test("User presence and ephemeral typing indicators are owner-write only", async
 });
 
 test("Peer-to-peer call signaling is limited to the two chat participants", async () => {
+  await seedInboxFriendship();
   const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
   const bobDb = testEnv.authenticatedContext(BOB).firestore();
   const charlieDb = testEnv.authenticatedContext(CHARLIE).firestore();
@@ -556,6 +566,7 @@ test("Shayari posts and bot comments/replies enforce allowed fields", async () =
 });
 
 test("Chat messages allow reply metadata and sender-only edit/delete", async () => {
+  await testEnv.withSecurityRulesDisabled(async c=>c.firestore().doc("chats/"+[ALICE,BOB].sort().join("_")).set({participantUids:[ALICE,BOB],theme:"Soft Love",status:"active",createdAt:pastTs(),updatedAt:pastTs()}));
   const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
   const bobDb = testEnv.authenticatedContext(BOB).firestore();
   const now = pastTs();
@@ -670,6 +681,7 @@ test("User Shayari posts support publishing, likes, comments, and private bookma
 
 
 test("Shared post messages are readable by chat members only and reject missing/private posts", async () => {
+  await seedInboxFriendship();
   const alice = testEnv.authenticatedContext(ALICE).firestore();
   const bob = testEnv.authenticatedContext(BOB).firestore();
   const outsider = testEnv.authenticatedContext(CHARLIE).firestore();
@@ -919,4 +931,21 @@ test("Inbox preferences are private to chat participants, and notes expire with 
   await assertFails(charlie.doc("inboxNotes/"+ALICE).get());
   await testEnv.withSecurityRulesDisabled(async c=>c.firestore().doc("inboxNotes/"+ALICE).update({expiresAt:pastTs()}));
   await assertFails(bob.doc("inboxNotes/"+ALICE).get());
+});
+
+test("Non-friends cannot create active chats or spoof read receipts; only receiver accepts requests",async()=>{
+  const alice=testEnv.authenticatedContext(ALICE).firestore();
+  const bob=testEnv.authenticatedContext(BOB).firestore();
+  const id=[ALICE,BOB].sort().join("_");
+  const chat=alice.doc("chats/"+id);
+  const payload={participantUids:[ALICE,BOB],theme:"Soft Love",status:"active",requestedBy:ALICE,createdAt:pastTs(),updatedAt:pastTs()};
+  await assertFails(chat.set(payload));
+  await assertSucceeds(chat.set({...payload,status:"request"}));
+  await assertFails(chat.update({status:"active",updatedAt:pastTs()}));
+  await assertFails(bob.doc("chats/"+id+"/messages/reply").set({senderId:BOB,receiverId:ALICE,participantUids:[BOB,ALICE],type:"text",text:"not accepted",createdAt:pastTs()}));
+  await assertSucceeds(bob.doc("chats/"+id).update({status:"active",updatedAt:pastTs()}));
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const ts=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
+  await assertFails(chat.update({["readAt."+BOB]:ts}));
+  await assertSucceeds(bob.doc("chats/"+id).update({["readAt."+BOB]:ts}));
 });

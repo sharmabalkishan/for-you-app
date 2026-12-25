@@ -738,6 +738,25 @@ service cloud.firestore {
       allow delete: if isOwner(uid);
     }
 
+    function currentReadMap(data) {
+      return 'readAt' in data ? data.readAt : {};
+    }
+    function validOwnReadReceipt() {
+      let before = currentReadMap(existing());
+      let after = currentReadMap(incoming());
+      return !incoming().diff(existing()).affectedKeys().hasAny(['readAt']) ||
+        (after is map && after.keys().hasOnly(existing().participantUids) &&
+          after.diff(before).affectedKeys().hasOnly([request.auth.uid]) &&
+          request.auth.uid in after && after[request.auth.uid] == request.time);
+    }
+    function canSendInChat(chatId,data) {
+      let chat = getAfter(/databases/$(database)/documents/chats/$(chatId)).data;
+      return data.participantUids.toSet() == chat.participantUids.toSet() &&
+        request.auth.uid in chat.participantUids &&
+        (chat.status == 'active' || (chat.status == 'request' && chat.requestedBy == request.auth.uid)) &&
+        (!('receiverId' in data) || (data.receiverId in chat.participantUids && data.receiverId != request.auth.uid));
+    }
+
     // 7. Direct Chats + Messages (denormalized participantUids)
     match /chats/{chatId} {
       allow get: if isSignedIn() && isValidId(chatId) && (!exists(/databases/$(database)/documents/chats/$(chatId)) || request.auth.uid in existing().participantUids);
@@ -745,6 +764,10 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(chatId) &&
         request.auth.uid in incoming().participantUids &&
         isValidChat(incoming()) &&
+        incoming().participantUids[0] != incoming().participantUids[1] &&
+        chatId == canonicalPair(incoming().participantUids[0],incoming().participantUids[1]) &&
+        ((incoming().status == 'request' && incoming().requestedBy == request.auth.uid) ||
+         (incoming().status == 'active' && v2Friend(incoming().participantUids[0],incoming().participantUids[1]))) &&
         isValidTs(incoming().createdAt) && isValidTs(incoming().updatedAt) &&
         incoming().keys().hasAll(['participantUids', 'theme', 'status', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['participantUids', 'lastMessage', 'lastSenderId', 'theme', 'status', 'requestedBy', 'unreadBy', 'unreadCounts', 'mutedBy', 'createdAt', 'updatedAt']);
@@ -754,7 +777,8 @@ service cloud.firestore {
         incoming().participantUids == existing().participantUids &&
         incoming().createdAt == existing().createdAt &&
         isValidTs(incoming().updatedAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderId', 'theme', 'status', 'unreadBy', 'unreadCounts', 'mutedBy', 'updatedAt']) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderId', 'theme', 'status', 'unreadBy', 'unreadCounts', 'mutedBy', 'updatedAt', 'readAt']) &&
+        validOwnReadReceipt() &&
         (incoming().status == existing().status ||
          (existing().status == 'request' && incoming().status == 'active' &&
           existing().requestedBy != request.auth.uid));
@@ -770,6 +794,7 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(messageId) &&
           incoming().senderId == request.auth.uid &&
           request.auth.uid in incoming().participantUids &&
+          canSendInChat(chatId,incoming()) &&
           (!('receiverId' in incoming()) || incoming().receiverId == '' || !exists(/databases/$(database)/documents/users/$(incoming().receiverId)/blockedUsers/$(request.auth.uid))) &&
           isValidChatMessage(incoming()) &&
           (incoming().type != 'shared_post' || canCreateSharedPost(chatId, messageId, incoming())) &&
