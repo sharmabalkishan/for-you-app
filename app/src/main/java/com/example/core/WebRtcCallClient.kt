@@ -228,7 +228,10 @@ class WebRtcCallClient private constructor(
                 // incoming offer's audio m-line. Do not attach the microphone to
                 // a pre-created local transceiver that may not be the negotiated
                 // m-line on every Unified Plan implementation.
-                val negotiatedAudio = peer.transceivers.firstOrNull {
+                // getTransceivers() disposes wrappers returned by its previous
+                // invocation in this WebRTC SDK. Snapshot it once and reuse it.
+                val negotiatedTransceivers = peer.transceivers
+                val negotiatedAudio = negotiatedTransceivers.firstOrNull {
                     it.receiver.track() is AudioTrack
                 }
                 if (negotiatedAudio == null) {
@@ -247,7 +250,7 @@ class WebRtcCallClient private constructor(
                     return
                 }
                 audioTransceiver = negotiatedAudio
-                Log.i("ForYouVoice", "Answerer microphone attached to negotiated audio m-line; transceivers=" + peer.transceivers.size)
+                Log.i("ForYouVoice", "Answerer microphone attached to negotiated audio m-line; transceivers=" + negotiatedTransceivers.size)
                 onRemoteDescriptionSet()
                 peer.createAnswer(object : SdpObserver {
                     override fun onCreateSuccess(description: SessionDescription) {
