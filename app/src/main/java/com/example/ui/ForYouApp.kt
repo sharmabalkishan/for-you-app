@@ -404,6 +404,7 @@ private fun ForYouMainShell(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var currentTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
+    var showFeedCreatePicker by rememberSaveable { mutableStateOf(false) }
     val homeListState = rememberLazyListState()
     val clipsListState = rememberLazyListState()
     var pendingPostId by remember { mutableStateOf<String?>(null) }
@@ -697,7 +698,9 @@ private fun ForYouMainShell(
 
                     is AppOverlay.PostDetail -> com.example.ui.screens.PostDetailScreen(
                         postId = overlay.postId, me = me, viewModel = viewModel, onBack = pop,
-                        onOpenProfile = { uid -> push(AppOverlay.FriendProfile(uid)) }
+                        onOpenProfile = { uid -> push(AppOverlay.FriendProfile(uid)) },
+                        onOpenStory = { stories, index -> push(AppOverlay.StoryViewer(stories, index)) },
+                        onOpenStoryV2 = { stories,index -> push(AppOverlay.StoryViewerV2(stories.map { it.id },index,stories.map { it.authorId })) }
                     )
 
                     is AppOverlay.ShayariFeed -> ShayariFeedScreen(
@@ -719,7 +722,7 @@ private fun ForYouMainShell(
                         MainNavRail(
                             currentTab = currentTab,
                             pendingRequestsCount = pendingRequests,
-                            onSelectTab = { if (it == MainTab.CREATE) push(AppOverlay.CreatePost) else currentTab = it }
+                            onSelectTab = { if (it == MainTab.CREATE) showFeedCreatePicker = true else currentTab = it }
                         )
                     }
 
@@ -732,15 +735,17 @@ private fun ForYouMainShell(
                                 unreadNotifications = unreadNotifications,
                                 onChatClick = { push(AppOverlay.ChatInbox) },
                                 onNotificationsClick = { push(AppOverlay.Notifications) },
-                                onCreatePostClick = { push(AppOverlay.CreatePost) }
+                                onCreatePostClick = { showFeedCreatePicker = true }
                             )
                         },
                         bottomBar = {
                             if (!useNavRail) {
                                 MainBottomBar(
+                                    profileName = me.fullName,
+                                    profilePhotoUrl = me.photoUrl,
                                     currentTab = currentTab,
                                     pendingRequestsCount = pendingRequests,
-                                    onSelectTab = { if (it == MainTab.CREATE) push(AppOverlay.CreatePost) else currentTab = it }
+                                    onSelectTab = { if (it == MainTab.CREATE) showFeedCreatePicker = true else currentTab = it }
                                 )
                             }
                         },
@@ -841,6 +846,20 @@ private fun ForYouMainShell(
             }
         }
 
+        if (showFeedCreatePicker && currentOverlay == null) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showFeedCreatePicker = false },
+                title = { Text("Create") },
+                text = {
+                    androidx.compose.foundation.layout.Column {
+                        androidx.compose.material3.TextButton(onClick = { showFeedCreatePicker = false; push(AppOverlay.CreatePost) }) { Text("Photo / media post") }
+                        androidx.compose.material3.TextButton(onClick = { showFeedCreatePicker = false; push(AppOverlay.StoryComposerV2()) }) { Text("Story") }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = { androidx.compose.material3.TextButton(onClick = { showFeedCreatePicker = false }) { Text("Cancel") } }
+            )
+        }
         if (currentOverlay != null) {
             SnackbarHost(
                 hostState = snackbarHostState,

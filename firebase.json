@@ -30,6 +30,10 @@
     ],
     "rewrites": [
       {
+        "source": "/p/**",
+        "destination": "/post.html"
+      },
+      {
         "source": "/post/**",
         "destination": "/post.html"
       },

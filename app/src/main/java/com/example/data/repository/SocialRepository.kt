@@ -31,6 +31,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
@@ -526,6 +527,14 @@ class SocialRepository(
         }
     }
 
+    fun observePostById(postId: String): Flow<Post?> {
+        require(com.example.core.PostLinks.validId(postId))
+        return db.collection("posts").document(postId).snapshots().map { snap ->
+            snap.toObject(Post::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?.takeIf { FeedMediaPolicy.hasSupportedMedia(it.mediaType, it.mediaUrls) }
+        }
+    }
+
     fun observePostLikes(postId: String): Flow<Set<String>> =
         db.collection("posts").document(postId).collection("likes")
             .snapshots()
@@ -620,6 +629,77 @@ class SocialRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, "posts/${post.id}/reactions")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordPostShare(postId: String): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        return try {
+            val post = db.collection("posts").document(postId)
+            val marker = post.collection("shares").document(uid)
+            db.runTransaction { tx ->
+                if (!tx.get(marker).exists()) {
+                    val data = tx.get(post)
+                    check(data.exists())
+                    tx.set(marker, mapOf("userId" to uid, "createdAt" to FieldValue.serverTimestamp()))
+                    tx.update(post, mapOf("shareCount" to ((data.getLong("shareCount") ?: 0L) + 1L), "updatedAt" to FieldValue.serverTimestamp()))
+                }
+                Unit
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "posts/$postId/shares")
+            Result.failure(e)
+        }
+    }
+
+    fun observeCommentLiked(postId: String, commentId: String, uid: String): Flow<Boolean> =
+        db.collection("posts").document(postId).collection("comments").document(commentId)
+            .collection("likes").document(uid).snapshots().map { it.exists() }.catch { emit(false) }
+
+    suspend fun setCommentLike(postId: String, commentId: String, liked: Boolean): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        return try {
+            val comment = db.collection("posts").document(postId).collection("comments").document(commentId)
+            val marker = comment.collection("likes").document(uid)
+            db.runTransaction { tx ->
+                val previous = tx.get(marker).exists()
+                val commentData = tx.get(comment)
+                check(commentData.exists())
+                if (previous != liked) {
+                    val count = commentData.getLong("likesCount") ?: 0L
+                    if (liked) tx.set(marker, mapOf("userId" to uid, "createdAt" to FieldValue.serverTimestamp()))
+                    else tx.delete(marker)
+                    tx.update(comment, "likesCount", (count + if (liked) 1L else -1L).coerceAtLeast(0L))
+                }
+                Unit
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "posts/$postId/comments/$commentId/likes")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteComment(postId: String, commentId: String): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        return try {
+            val post = db.collection("posts").document(postId)
+            val comment = post.collection("comments").document(commentId)
+            db.runTransaction { tx ->
+                val pd = tx.get(post)
+                val cd = tx.get(comment)
+                if (!cd.exists()) return@runTransaction Unit
+                check(pd.getString("authorId") == uid || cd.getString("authorId") == uid)
+                tx.delete(comment)
+                tx.update(post, mapOf("commentsCount" to ((pd.getLong("commentsCount") ?: 0L) - 1L).coerceAtLeast(0L),
+                    "updatedAt" to FieldValue.serverTimestamp()))
+                Unit
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "posts/$postId/comments/$commentId")
             Result.failure(e)
         }
     }

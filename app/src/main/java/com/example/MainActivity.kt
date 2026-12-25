@@ -144,13 +144,7 @@ class MainActivity : ComponentActivity() {
         val chatId = intent.getStringExtra(ForYouMessagingService.EXTRA_OPEN_CHAT_ID).orEmpty()
         val otherUid = intent.getStringExtra(ForYouMessagingService.EXTRA_OPEN_OTHER_UID).orEmpty()
         val acceptCallId = intent.getStringExtra(ForYouMessagingService.EXTRA_ACCEPT_CALL_ID).orEmpty()
-        val postId = intent.data?.let { uri ->
-            when {
-                uri.scheme == "foryou" && uri.host == "post" && uri.pathSegments.size == 1 -> uri.pathSegments[0]
-                uri.scheme == "https" && uri.host == "for-you-f6027.web.app" && uri.pathSegments.size == 2 && uri.pathSegments[0] == "post" -> uri.pathSegments[1]
-                else -> ""
-            }.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,128}")) }
-        }.orEmpty()
+        val postId = intent.data?.toString()?.let { com.example.core.PostLinks.parse(it) }.orEmpty()
         val storyId = intent.data?.let { uri ->
             when {
                 uri.scheme == "foryou" && uri.host == "story" && uri.pathSegments.size == 1 -> uri.pathSegments[0]
