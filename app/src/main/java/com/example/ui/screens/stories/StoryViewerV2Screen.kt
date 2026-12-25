@@ -44,21 +44,21 @@ import com.example.data.repository.StoryV2Repository
 import com.example.ui.MainViewModel
 import com.example.ui.components.UserAvatar
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
 import java.net.URL
 
 private fun storyLink(id:String)="https://for-you-f6027.web.app/story/"+id
 
-@androidx.compose.material3.ExperimentalMaterial3Api
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @OptIn(UnstableApi::class)
 @Composable
 fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:MainViewModel, repo:StoryV2Repository,
-    onClose:()->Unit,onOpen:(String)->Unit,onRepost:(String)->Unit) {
+    onClose:()->Unit,onOpen:(String)->Unit,onRepost:(String)->Unit,authors:List<String> = emptyList()) {
     if(ids.isEmpty()){LaunchedEffect(Unit){onClose()};return}
     var index by rememberSaveable(ids){mutableIntStateOf(initialIndex.coerceIn(0,ids.lastIndex))}
     val id=ids[index]
     val context=LocalContext.current;val scope=rememberCoroutineScope();val clipboard=LocalClipboardManager.current
     val flow=remember(id){repo.observeStory(id)}
-    val story by flow.collectAsStateWithLifecycle(initialValue=null)
     var resolved by remember(id){mutableStateOf(false)};var current by remember(id){mutableStateOf<StoryV2?>(null)}
     var url by remember(id){mutableStateOf("")};var error by remember(id){mutableStateOf("")};var retry by remember(id){mutableIntStateOf(0)}
     var clock by remember{mutableLongStateOf(System.currentTimeMillis())};var progress by remember(id){mutableFloatStateOf(0f)}
@@ -73,11 +73,16 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
         owner.lifecycle.addObserver(observer);onDispose{owner.lifecycle.removeObserver(observer)}
     }
     fun move(delta:Int){val target=index+delta;if(target<0)progress=0f else if(target>ids.lastIndex)onClose() else index=target}
+    fun moveUser(delta:Int){
+        if(authors.size!=ids.size){move(delta);return}
+        val target=if(delta>0)(index+1..ids.lastIndex).firstOrNull{authors[it]!=authors[index]}
+        else (index-1 downTo 0).firstOrNull{authors[it]!=authors[index]}?.let{prev->authors.indexOf(authors[prev])}
+        if(target!=null)index=target else if(delta>0)onClose()
+    }
     androidx.activity.compose.BackHandler{if(shareSheet)shareSheet=false else if(insights)insights=false else onClose()}
-    LaunchedEffect(id,retry){resolved=false;current=repo.getStory(id);resolved=true}
-    LaunchedEffect(story,resolved){if(resolved&&story!=null)current=story}
-    // Avoid displaying an old item after a permission change or deletion.
-    LaunchedEffect(id){flow.collect{snapshot->if(resolved)current=snapshot}}
+    LaunchedEffect(id,retry){resolved=false;current=repo.getStory(id);resolved=true
+        flow.collect{snapshot->current=snapshot}
+    }
     LaunchedEffect(Unit){while(true){delay(1000);clock=System.currentTimeMillis()}}
     val s=current?.takeIf{it.id==id&&it.isActive(clock)}
     LaunchedEffect(s?.id,retry){
@@ -117,9 +122,11 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
         if(!resolved){CircularProgressIndicator(Modifier.align(Alignment.Center),color=Color.White)}
         else if(s==null){Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){Text("Story expired or unavailable",color=Color.White);TextButton(onClick={move(1)}){Text("Next")};TextButton(onClick=onClose){Text("Close")}}}
         else {
-            Box(Modifier.fillMaxSize().pointerInput(id){detectDragGestures(onDragEnd={pressed=false},onDragCancel={pressed=false}){change,drag->
-                change.consume();if(kotlin.math.abs(drag.x)>45){move(if(drag.x<0)1 else -1)}else if(drag.y>40) onClose() else if(drag.y< -40&&s.authorId==me.userId)insights=true
-            }}.pointerInput(id){detectTapGestures(onPress={pressed=true;tryAwaitRelease();pressed=false},onTap={if(it.x<size.width/2)move(-1)else move(1)})}){
+            Box(Modifier.fillMaxSize().pointerInput(id){var totalX=0f;var totalY=0f
+            detectDragGestures(onDragStart={totalX=0f;totalY=0f;pressed=true},onDragEnd={pressed=false
+                if(kotlin.math.abs(totalX)>kotlin.math.abs(totalY)&&kotlin.math.abs(totalX)>80)moveUser(if(totalX<0)1 else -1)
+                else if(totalY>90)onClose() else if(totalY< -90&&s.authorId==me.userId)insights=true
+            },onDragCancel={pressed=false}){change,drag->change.consume();totalX+=drag.x;totalY+=drag.y}}.pointerInput(id){detectTapGestures(onPress={pressed=true;tryAwaitRelease();pressed=false},onTap={if(it.x<size.width/2)move(-1)else move(1)})}){
                 if(url.isNotBlank()){
                     if(player!=null)AndroidView(factory={ctx->PlayerView(ctx).apply{useController=false;resizeMode=androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT}},update={it.player=player},modifier=Modifier.fillMaxSize())
                     else AsyncImage(model=ImageRequest.Builder(context).data(url).diskCachePolicy(CachePolicy.DISABLED).memoryCachePolicy(CachePolicy.DISABLED).build(),contentDescription="Story media",contentScale=ContentScale.Fit,onSuccess={playingReady=true},onError={error="Photo could not be loaded"},modifier=Modifier.fillMaxSize())
@@ -146,6 +153,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
                                 };notice="Story saved"}catch(e:CancellationException){throw e}catch(e:Exception){notice=e.message?:"Save failed"}
                             }})
                         }else DropdownMenuItem(text={Text("Mute stories from this user")},onClick={menu=false;scope.launch{try{repo.mute(me.userId,s.authorId,true);onClose()}catch(e:CancellationException){throw e}catch(_:Exception){notice="Could not mute"}}})
+                        if(s.authorId!=me.userId)DropdownMenuItem(text={Text("Report story")},onClick={menu=false;scope.launch{notice=if(vm.socialRepo.submitReport("story",s.id,"Reported from story viewer").isSuccess)"Report submitted" else "Could not submit report"}})
                         if(s.allowShare&&s.audience=="public")DropdownMenuItem(text={Text("Copy link")},onClick={menu=false;external(true)})
                         if(s.authorId!=me.userId&&(s.allowReshare||me.userId in s.mentionedUserIds))DropdownMenuItem(text={Text("Add to your story")},onClick={menu=false;onRepost(s.id)})
                     }}
@@ -169,7 +177,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
 }
 
 @Composable
-@androidx.compose.material3.ExperimentalMaterial3Api
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 private fun StoryInsights(story:StoryV2,repo:StoryV2Repository,onDismiss:()->Unit){
     val flow=remember(story.id){repo.observeViews(story.id)}
     val views by flow.collectAsStateWithLifecycle(initialValue=emptyList())
@@ -181,7 +189,7 @@ private fun StoryInsights(story:StoryV2,repo:StoryV2Repository,onDismiss:()->Uni
 }
 
 @Composable
-@androidx.compose.material3.ExperimentalMaterial3Api
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 private fun StoryShareSheet(story:StoryV2,me:UserProfile,vm:MainViewModel,repo:StoryV2Repository,onDismiss:()->Unit,onExternal:()->Unit,onCopy:()->Unit){
     val chats by vm.chatsState.collectAsStateWithLifecycle();val friendships by vm.friendshipsState.collectAsStateWithLifecycle();val directory by vm.directoryState.collectAsStateWithLifecycle()
     val friends=vm.friendUidsFrom(friendships);val recent=chats.flatMap{it.participantUids}.filter{it!=me.userId}.toSet()

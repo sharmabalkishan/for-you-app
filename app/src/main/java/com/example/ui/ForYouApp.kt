@@ -121,6 +121,8 @@ sealed interface AppOverlay {
         val mediaType: String = "photo"
     ) : AppOverlay
     data class StoryViewer(val stories: List<Story>, val initialIndex: Int) : AppOverlay
+    data class StoryViewerV2(val ids: List<String>, val initialIndex: Int, val authors: List<String> = emptyList()) : AppOverlay
+    data class StoryComposerV2(val repostId: String = "") : AppOverlay
     data object Search : AppOverlay
     data object EditProfile : AppOverlay
     data object Settings : AppOverlay
@@ -415,6 +417,7 @@ private fun ForYouMainShell(
         if (link.postId.isNotBlank()) {
             backStack.add(AppOverlay.PostDetail(link.postId))
         }
+        if(link.storyId.isNotBlank()) backStack.add(AppOverlay.StoryViewerV2(listOf(link.storyId),0))
         onConsumeDeepLink()
     }
 
@@ -496,6 +499,15 @@ private fun ForYouMainShell(
                         }
                     )
 
+                    is AppOverlay.StoryViewerV2 -> com.example.ui.screens.stories.StoryViewerV2Screen(
+                        overlay.ids, overlay.initialIndex, me, viewModel, viewModel.storyV2Repo,
+                        onClose = pop, onOpen = { id -> push(AppOverlay.StoryViewerV2(listOf(id),0)) },
+                        onRepost = { id -> push(AppOverlay.StoryComposerV2(id)) }, authors = overlay.authors
+                    )
+                    is AppOverlay.StoryComposerV2 -> com.example.ui.screens.stories.StoryComposerScreen(
+                        me,viewModel,viewModel.storyV2Repo,overlay.repostId,onBack=pop,
+                        onPublished={backStack.clear();currentTab=MainTab.HOME}
+                    )
                     is AppOverlay.StoryViewer -> StoryViewerScreen(
                         stories = overlay.stories,
                         initialIndex = overlay.initialIndex,
@@ -563,7 +575,8 @@ private fun ForYouMainShell(
                             push(AppOverlay.LiveGame(sessionId))
                         },
                         acceptCallId = deepLink?.acceptCallId.orEmpty(),
-                        onOpenPost = { id -> push(AppOverlay.PostDetail(id)) }
+                        onOpenPost = { id -> push(AppOverlay.PostDetail(id)) },
+                        onOpenStory = { id -> push(AppOverlay.StoryViewerV2(listOf(id),0)) }
                     ) }
 
                     is AppOverlay.AiChat -> AiChatScreen(
@@ -708,6 +721,8 @@ private fun ForYouMainShell(
                                             openPostId = pendingPostId,
                                             onPostOpened = { pendingPostId = null },
                                             listState = if (tab == MainTab.CLIPS) clipsListState else homeListState,
+                                            onComposeStory = { push(AppOverlay.StoryComposerV2()) },
+                                            onOpenStoryV2 = { stories,index -> push(AppOverlay.StoryViewerV2(stories.map { it.id },index,stories.map { it.authorId })) },
                                             clipsOnly = tab == MainTab.CLIPS
                                         )
 

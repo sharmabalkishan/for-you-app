@@ -34,7 +34,7 @@ fun StoriesTray(
     val active = stories.filter { it.isActive(clock) }
     val seen = remember(me.userId) { mutableStateMapOf<String, Boolean>() }
     LaunchedEffect(active.map { it.id }) {
-        for (story in active.filter { it.authorId != me.userId && it.id !in seen }) {
+        for (story in active.filter { it.authorId != me.userId }) {
             seen[story.id] = repository.seen(story.id, me.userId)
         }
     }
@@ -47,7 +47,7 @@ fun StoriesTray(
     fun open(group: List<StoryV2>) {
         val first = group.firstOrNull { seen[it.id] != true } ?: group.firstOrNull() ?: return
         val index = sequence.indexOfFirst { it.id == first.id }
-        if (index >= 0) { seen[first.id] = true; onOpen(sequence,index) }
+        if (index >= 0) onOpen(sequence,index)
     }
     Surface(color = Color(0xFFFFFCF7), shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)) {
         LazyRow(contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

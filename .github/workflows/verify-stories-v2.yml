@@ -1,0 +1,46 @@
+name: Verify Stories V2
+on:
+  push:
+    branches: [feat/instagram-stories-full]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - run: |
+          rm -f debug.keystore
+          keytool -genkeypair -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Android Debug'
+          gradle --no-configuration-cache :app:assembleDebug :app:testDebugUnitTest
+        env:
+          METERED_TURN_API_KEY: ${{ secrets.METERED_TURN_API_KEY }}
+  firestore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save firebase-tools @firebase/rules-unit-testing firebase
+      - run: npx firebase emulators:exec --only firestore --project demo-no-project "node --test firestore.test.js"
+  media-relay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - run: deno check supabase/functions/story-media-v2/index.ts

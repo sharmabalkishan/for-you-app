@@ -124,7 +124,9 @@ fun HomeScreen(
     openPostId: String? = null,
     onPostOpened: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
-    clipsOnly: Boolean = false
+    clipsOnly: Boolean = false,
+    onComposeStory: (() -> Unit)? = null,
+    onOpenStoryV2: (List<com.example.data.model.StoryV2>, Int) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -156,9 +158,14 @@ fun HomeScreen(
         }
     }
 
+    val storyV2Repo = viewModel.storyV2Repo
     val friendUids = remember(friendships) { viewModel.friendUidsFrom(friendships) }
     val blockedUids = remember(blockedUsers) { blockedUsers.map { it.blockedUid }.toSet() }
 
+    val v2Flow = remember(me.userId, friendUids) { if(clipsOnly) kotlinx.coroutines.flow.flowOf(emptyList()) else storyV2Repo.observeTray(me.userId, friendUids) }
+    val v2Stories by v2Flow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val mutedFlow = remember(me.userId){storyV2Repo.muted(me.userId)}
+    val mutedV2 by mutedFlow.collectAsStateWithLifecycle(initialValue = emptySet())
     var commentTargetPost by remember { mutableStateOf<Post?>(null) }
     var shareTargetPost by remember { mutableStateOf<Post?>(null) }
     var deleteTargetPost by remember { mutableStateOf<Post?>(null) }
@@ -225,8 +232,11 @@ fun HomeScreen(
             contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp, start = 9.dp, end = 9.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-            // 1. Stories Row
-            if (!clipsOnly) item(key = "stories_row") {
+            if (!clipsOnly && onComposeStory != null) item(key = "stories_v2") {
+                com.example.ui.screens.stories.StoriesTray(me,v2Stories.filter { it.authorId !in blockedUids && it.authorId !in mutedV2 },storyV2Repo,onComposeStory,onOpenStoryV2)
+            }
+            // Legacy stories remain readable by older installed clients.
+            if (!clipsOnly && (onComposeStory == null || visibleStories.isNotEmpty())) item(key = "stories_row") {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = Color(0xFFFFFCF7),
@@ -237,7 +247,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         // First item: Your Story + plus icon
-                        item(key = "your_story") {
+                        if(onComposeStory == null || ownStories.isNotEmpty()) item(key = "your_story") {
                             Column(
                                 modifier = Modifier
                                     .width(72.dp)
@@ -274,7 +284,7 @@ fun HomeScreen(
                                 }
                                 Spacer(modifier = Modifier.height(5.dp))
                                 Text(
-                                    text = "Your Story",
+                                    text = if(onComposeStory == null) "Your Story" else "Earlier story",
                                     fontSize = 11.sp,
                                     color = SoftLoveDarkText,
                                     fontWeight = FontWeight.Medium,

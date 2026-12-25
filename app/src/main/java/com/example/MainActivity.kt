@@ -38,7 +38,8 @@ data class LaunchDeepLink(
     val otherUid: String = "",
     val postId: String = "",
     val acceptCallId: String = "",
-    val nonce: Long = System.currentTimeMillis()
+    val nonce: Long = System.currentTimeMillis(),
+    val storyId: String = ""
 )
 
 class MainActivity : ComponentActivity() {
@@ -150,12 +151,20 @@ class MainActivity : ComponentActivity() {
                 else -> ""
             }.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,128}")) }
         }.orEmpty()
-        if (chatId.isNotBlank() || postId.isNotBlank() || acceptCallId.isNotBlank()) {
+        val storyId = intent.data?.let { uri ->
+            when {
+                uri.scheme == "foryou" && uri.host == "story" && uri.pathSegments.size == 1 -> uri.pathSegments[0]
+                uri.scheme == "https" && uri.host == "for-you-f6027.web.app" && uri.pathSegments.size == 2 && uri.pathSegments[0] == "story" -> uri.pathSegments[1]
+                else -> ""
+            }.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,128}")) }
+        }.orEmpty()
+        if (chatId.isNotBlank() || postId.isNotBlank() || acceptCallId.isNotBlank() || storyId.isNotBlank()) {
             deepLinkState.value = LaunchDeepLink(
                 chatId = chatId,
                 otherUid = otherUid,
                 postId = postId,
-                acceptCallId = acceptCallId
+                acceptCallId = acceptCallId,
+                storyId = storyId
             )
         }
     }
