@@ -53,11 +53,12 @@ class WebRtcCallClient private constructor(
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         // Use the loudspeaker as the default call output so received voice is not
         // silently routed to an earpiece at a low in-call volume on either phone.
-        // Android's VOICE_COMMUNICATION capture source is the platform VoIP path;
-        // unlike raw MIC it cooperates with the device's call-mode microphone DSP.
+        // Prefer raw MIC capture for uplink diagnostics: some OEM VOICE_COMMUNICATION
+        // capture paths can suppress or gate microphone audio on particular devices.
+        // Keep hardware AEC/NS enabled to reduce speaker echo and background noise.
         audioManager.isSpeakerphoneOn = true
         audioModule = JavaAudioDeviceModule.builder(appContext)
-            .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+            .setAudioSource(MediaRecorder.AudioSource.MIC)
             .setUseHardwareAcousticEchoCanceler(true)
             .setUseHardwareNoiseSuppressor(true)
             .createAudioDeviceModule()
