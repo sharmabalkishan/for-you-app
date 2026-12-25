@@ -1,7 +1,7 @@
 name: Verify permanent signing key
 on:
   push:
-    branches: [fix/restore-social-features-dec-2026, fix/two-way-voice-audio-diagnostics]
+    branches: [fix/restore-social-features-dec-2026, fix/two-way-voice-audio-diagnostics, fix/voice-audio-route-and-rtp-diagnostics]
     paths:
       - '.github/workflows/verify-permanent-signing.yml'
       - 'app/**'
