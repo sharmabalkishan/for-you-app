@@ -285,9 +285,11 @@ fun IndividualChatScreen(
                     isOutgoingCall = false
                     // Accept first, then create the receiver peer and subscribe to
                     // signaling. Keep the call screen alive for the whole handshake.
-                    viewModel.callRepo.updateStatus(incoming.id, "accepted")
+                    // Stop the audible incoming-call alert immediately on tap;
+                    // Firestore status propagation can take another network round-trip.
                     (context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
                         .cancel(("call_${incoming.id}").hashCode())
+                    viewModel.callRepo.updateStatus(incoming.id, "accepted")
                     activeCallId = incoming.id
                     callStatus = "connecting"
                     callError = null
@@ -355,10 +357,10 @@ fun IndividualChatScreen(
             callError = "Microphone permission is required for audio calls."
             viewModel.showToast(callError!!)
             if (incoming != null) {
+                (context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
+                    .cancel(("call_${incoming.id}").hashCode())
                 scope.launch {
                     runCatching { viewModel.callRepo.updateStatus(incoming.id, "rejected") }
-                    (context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
-                        .cancel(("call_${incoming.id}").hashCode())
                 }
             }
         }
@@ -1203,11 +1205,14 @@ fun IndividualChatScreen(
                             androidx.compose.material3.FilledTonalButton(
                                 onClick = {
                                     val call = incomingForChat
-                                    if (call != null) scope.launch {
-                                        runCatching { viewModel.callRepo.updateStatus(call.id, "rejected") }
-                                            .onFailure { callError = it.localizedMessage ?: "Could not reject call." }
+                                    if (call != null) {
+                                        // Silence the call alert before waiting for Firestore.
                                         (context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
                                             .cancel(("call_${call.id}").hashCode())
+                                        scope.launch {
+                                            runCatching { viewModel.callRepo.updateStatus(call.id, "rejected") }
+                                                .onFailure { callError = it.localizedMessage ?: "Could not reject call." }
+                                        }
                                     }
                                 },
                                 colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color(0xFFB3261E), contentColor = Color.White)
