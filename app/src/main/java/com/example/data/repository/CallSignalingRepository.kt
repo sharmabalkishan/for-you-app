@@ -9,6 +9,11 @@ import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.UUID
 
 /**
@@ -77,7 +82,32 @@ class CallSignalingRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         ).await()
+        // Push is best-effort: Firestore remains the realtime signalling source,
+        // and a relay outage must never undo a successfully-created voice call.
+        try { sendIncomingCallPush(callId) } catch (_: Exception) { }
         return callId
+    }
+
+    private suspend fun sendIncomingCallPush(callId: String) {
+        val user = auth.currentUser ?: return
+        val idToken = user.getIdToken(false).await().token ?: return
+        withContext(Dispatchers.IO) {
+            val connection = (URL("https://jazewxhaendzxqqnnxyb.supabase.co/functions/v1/send-call-push")
+                .openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $idToken")
+                setRequestProperty("Content-Type", "application/json")
+            }
+            try {
+                val body = JSONObject().put("callId", callId).toString()
+                connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                val stream = if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream
+                stream?.use { input -> while (input.read() != -1) { /* drain response */ } }
+            } finally { connection.disconnect() }
+        }
     }
 
     suspend fun sendSignal(callId: String, type: String, payload: String) {
