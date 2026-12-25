@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.foryou.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 8
-    versionName = "1.4.0"
+    versionCode = 9
+    versionName = "1.4.1"
     // Read the CI/local environment directly; .env.example intentionally does not declare this key,
     // preventing the Secrets Gradle Plugin from generating a duplicate empty BuildConfig field.
     val meteredTurnApiKey = (System.getenv("METERED_TURN_API_KEY") ?: "").trim()

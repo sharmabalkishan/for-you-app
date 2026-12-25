@@ -1,364 +1,184 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.NotificationsOff
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.core.MediaUtils
-import com.example.data.model.AiCompanions
-import com.example.data.model.UserProfile
+import com.example.data.model.*
+import com.example.data.repository.InboxRepository
 import com.example.ui.MainViewModel
-import com.example.ui.components.AiBotBadge
-import com.example.ui.components.EmptyStateCard
-import com.example.ui.components.UnreadBadge
 import com.example.ui.components.UserAvatar
-import com.example.ui.theme.SoftLoveBackground
-import com.example.ui.theme.SoftLoveBorder
-import com.example.ui.theme.SoftLoveDarkText
-import com.example.ui.theme.SoftLoveDeepPink
-import com.example.ui.theme.SoftLoveSecondaryText
+import com.example.ui.screens.inbox.*
+import com.example.ui.theme.InboxTheme as T
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.FieldValue
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
 fun ChatInboxScreen(
-    viewModel: MainViewModel,
-    me: UserProfile,
-    onBack: () -> Unit,
-    onOpenAiChat: (String) -> Unit,
-    onOpenDirectChat: (String, String) -> Unit,
-    onOpenSettings: () -> Unit
-) {
-    BackHandler { onBack() }
-    val scope = rememberCoroutineScope()
+    viewModel:MainViewModel, me:UserProfile, onBack:()->Unit,
+    onOpenAiChat:(String)->Unit,onOpenDirectChat:(String,String)->Unit,onOpenSettings:()->Unit,
+    onOpenStory:(List<StoryV2>,Int)->Unit={_,_->},onOpenLegacyStory:(List<Story>,Int)->Unit={_,_->},
+    onOpenProfile:(String)->Unit={},onNavigate:(String)->Unit={}
+){
+    BackHandler{onBack()}
+    val scope=rememberCoroutineScope()
+    val repo=remember(viewModel){InboxRepository(viewModel.socialRepo.firestoreDb)}
     val chats by viewModel.chatsState.collectAsStateWithLifecycle()
     val directory by viewModel.directoryState.collectAsStateWithLifecycle()
     val blocked by viewModel.blockedUsersState.collectAsStateWithLifecycle()
-    val blockedUids = remember(blocked) { blocked.map { it.blockedUid }.toSet() }
-
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var searching by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
-    var menuExpanded by remember { mutableStateOf(false) }
-
-    val activeChats = remember(chats, blockedUids, searchQuery, directory) {
-        chats.filter { chat ->
-            val otherUid = chat.participantUids.firstOrNull { it != me.userId } ?: return@filter false
-            val other = directory.firstOrNull { it.userId == otherUid }
-            val matchesQuery = searchQuery.isBlank() ||
-                (other?.fullName?.contains(searchQuery, ignoreCase = true) == true) ||
-                chat.lastMessage.contains(searchQuery, ignoreCase = true)
-            chat.status == "active" && otherUid !in blockedUids && matchesQuery
+    val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
+    val legacyStories by viewModel.storiesState.collectAsStateWithLifecycle()
+    val friends=remember(friendships,me.userId){viewModel.friendUidsFrom(friendships)}
+    val blockedIds=remember(blocked){blocked.map{it.blockedUid}.toSet()}
+    val peers=remember(directory){directory.associateBy{it.userId}}
+    val prefFlow=remember(repo,me.userId){repo.preferences(me.userId).catch{e->if(e is CancellationException)throw e;viewModel.showToast("Inbox preferences unavailable. Existing chats are safe.");emit(emptyMap())}}
+    val preferences by prefFlow.collectAsStateWithLifecycle(initialValue=emptyMap())
+    val noteFlow=remember(repo,me.userId,friends){repo.notes(me.userId,friends)}
+    val notes by noteFlow.collectAsStateWithLifecycle(initialValue=emptyList())
+    val storyFlow=remember(viewModel,me.userId,friends){viewModel.storyV2Repo.observeTray(me.userId,friends)}
+    val stories by storyFlow.collectAsStateWithLifecycle(initialValue=emptyList())
+    val closeFlow=remember(viewModel,me.userId){viewModel.storyV2Repo.closeFriends(me.userId).catch{e->if(e is CancellationException)throw e;emit(emptySet())}}
+    val closeFriends by closeFlow.collectAsStateWithLifecycle(initialValue=emptySet())
+    var clock by remember{mutableLongStateOf(System.currentTimeMillis())}
+    LaunchedEffect(Unit){while(true){delay(15_000);clock=System.currentTimeMillis()}}
+    var seen by rememberSaveable(me.userId){mutableStateOf(arrayListOf<String>())}
+    val liveStories=stories.filter{it.isActive(clock)&&it.authorId !in blockedIds}.distinctBy{it.id}.sortedBy{it.createdAt?.toDate()?.time?:0}.groupBy{it.authorId}.values.flatten()
+    val oldStories=legacyStories.filter{it.expiresAtMillis>clock&&it.authorId !in blockedIds&&(it.authorId==me.userId||it.audience=="public"||(it.audience=="friends"&&it.authorId in friends))}.sortedBy{it.createdAt?.toDate()?.time?:0}.groupBy{it.authorId}.values.flatten()
+    val activeAuthors=(liveStories.map{it.authorId}+oldStories.map{it.authorId}).toSet()
+    val seenAuthors=activeAuthors.filter{author-> (liveStories.filter{it.authorId==author}.map{it.id}+oldStories.filter{it.authorId==author}.map{it.id}).all{it in seen}}.toSet()
+    var folder by rememberSaveable{mutableStateOf("Primary")}
+    var filter by rememberSaveable{mutableStateOf("All")}
+    var query by rememberSaveable{mutableStateOf("")}
+    var noteEdit by remember{mutableStateOf(false)}
+    var replyNote by remember{mutableStateOf<InboxNote?>(null)}
+    var map by remember{mutableStateOf(false)}
+    var compose by remember{mutableStateOf(false)}
+    var message by remember{mutableStateOf("")}
+    var pendingRemove by remember{mutableStateOf<ChatThread?>(null)}
+    val optimistic=remember{mutableStateMapOf<String,InboxPreference>()}
+    val busy=remember{mutableStateMapOf<String,Boolean>()}
+    var noteBusy by remember{mutableStateOf(false)}
+    LaunchedEffect(preferences){
+        optimistic.keys.toList().forEach{id->if(preferences[id]==optimistic[id])optimistic.remove(id)}
+    }
+    fun pref(chat:ChatThread)=optimistic[chat.id]?:preferences[chat.id]?:InboxPreference(id=chat.id)
+    fun update(chat:ChatThread,next:InboxPreference,field:Map<String,Any>){
+        if(busy[chat.id]==true)return
+        optimistic[chat.id]=next;busy[chat.id]=true
+        scope.launch{
+            try{repo.preference(me.userId,chat.id,field);optimistic.remove(chat.id)}
+            catch(e:CancellationException){throw e}
+            catch(e:Exception){optimistic.remove(chat.id);viewModel.showToast("Inbox update failed. Retry.")}
+            finally{busy.remove(chat.id)}
         }
     }
-    val requestChats = remember(chats, blockedUids) {
-        chats.filter { chat ->
-            val otherUid = chat.participantUids.firstOrNull { it != me.userId } ?: return@filter false
-            chat.status == "request" && chat.requestedBy != me.userId && otherUid !in blockedUids
+    fun other(chat:ChatThread)=chat.participantUids.firstOrNull{it!=me.userId}.orEmpty()
+    fun open(chat:ChatThread){
+        if(pref(chat).markedUnread)update(chat,pref(chat).copy(markedUnread=false),mapOf("markedUnread" to false))
+        onOpenDirectChat(chat.id,other(chat))
+    }
+    fun avatar(uid:String,fallback:()->Unit){
+        val now=System.currentTimeMillis()
+        val live=liveStories.filter{it.isActive(now)}
+        val i=live.indexOfFirst{it.authorId==uid}
+        if(i>=0){seen=ArrayList((seen+live[i].id).distinct());onOpenStory(live,i)}
+        else{
+            val old=oldStories.filter{it.expiresAtMillis>now};val idx=old.indexOfFirst{it.authorId==uid}
+            if(idx>=0){seen=ArrayList((seen+old[idx].id).distinct());onOpenLegacyStory(old,idx)}else fallback()
         }
     }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(SoftLoveBackground)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-    ) {
-        Surface(color = Color.White, shadowElevation = 2.dp) {
-            Column {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(60.dp)
-                        .padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = SoftLoveDarkText)
+    fun connect(uid:String, noteReply:String=""){
+        if(uid==me.userId){onOpenProfile(uid);return}
+        scope.launch{
+            viewModel.chatRepo.ensureChat(uid,uid in friends).onSuccess{id->
+                if(noteReply.isNotBlank()){
+                    viewModel.chatRepo.sendMessage(id,uid,"text",noteReply).onSuccess{replyNote=null;message="";viewModel.showToast("Reply sent")}.onFailure{viewModel.showToast("Reply failed. Retry.")}
+                }else{compose=false;onOpenDirectChat(id,uid)}
+            }.onFailure{viewModel.showToast(it.message?:"Could not open chat")}
+        }
+    }
+    val allowed=chats.filter{other(it).isNotBlank()&&other(it) !in blockedIds&&InboxPolicy.visible(it,pref(it))}
+    val requests=allowed.filter{it.status=="request"&&it.requestedBy!=me.userId}
+    val active=allowed.filter{it.status=="active"||(it.status=="request"&&it.requestedBy==me.userId)}
+    val primary=active.filter{!pref(it).general}
+    val unread=primary.sumOf{InboxPolicy.unread(it,me.userId,pref(it))}
+    val selected=(when(folder){"Requests"->requests;"General"->active.filter{pref(it).general};else->primary}).filter{chat->
+        val user=peers[other(chat)]
+        (query.isBlank()||user?.fullName?.contains(query,true)==true||user?.username?.contains(query,true)==true||chat.lastMessage.contains(query,true))&&
+        when(filter){"Unread"->InboxPolicy.unread(chat,me.userId,pref(chat))>0;"Pinned"->pref(chat).pinned;"Close friends"->other(chat) in closeFriends;"Media"->listOf("photo","video","GIF","post","story","reel","meme").any{chat.lastMessage.contains(it,true)};else->true}
+    }.sortedWith(compareByDescending<ChatThread>{pref(it).pinned}.thenByDescending{it.updatedAt?.toDate()?.time?:0})
+    Column(Modifier.fillMaxSize().background(T.Background).windowInsetsPadding(WindowInsets.safeDrawing)){
+        InboxHeader(me.username,onBack,{compose=true},onOpenSettings)
+        InboxSearchBar(query){query=it}
+        NotesAndMapTray(me,notes.filter{it.active(clock)&&it.id !in blockedIds},peers,activeAuthors,seenAuthors,{noteEdit=true},{replyNote=it;message=""},{uid->avatar(uid){if(uid==me.userId)onOpenProfile(uid) else connect(uid)}},{map=true})
+        InboxFilterChips(folder,filter,unread,requests.size,{folder=it;filter="All"},{filter=it})
+        LazyColumn(Modifier.weight(1f).fillMaxWidth()){
+            if(folder=="Primary"&&filter=="All"){
+                items(AiCompanions.ALL.filter{query.isBlank()||it.name.contains(query,true)},key={"ai_"+it.id}){bot->
+                    Row(Modifier.fillMaxWidth().clickable{onOpenAiChat(bot.id)}.padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                        UserAvatar(bot.name,drawableRes=bot.avatarRes,size=56.dp)
+                        Column{Text(bot.name,color=T.Primary);Text("AI companion · Private chat",color=T.Secondary,style=MaterialTheme.typography.bodySmall)}
                     }
-                    Text(
-                        text = "Messages",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = SoftLoveDarkText,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = { searching = !searching }) {
-                        Icon(Icons.Filled.Search, contentDescription = "Search chats", tint = SoftLoveDarkText)
-                    }
-                    IconButton(onClick = { menuExpanded = true }) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = "Menu", tint = SoftLoveDarkText)
-                    }
-                    DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }, containerColor = Color.White) {
-                        DropdownMenuItem(
-                            text = { Text("Message Settings") },
-                            onClick = { menuExpanded = false; onOpenSettings() }
-                        )
-                    }
-                }
-
-                if (searching) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search conversations...") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = SoftLoveDeepPink,
-                            unfocusedBorderColor = SoftLoveBorder
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
-                    )
-                }
-
-                PrimaryTabRow(
-                    selectedTabIndex = selectedTab,
-                    containerColor = Color.White,
-                    contentColor = SoftLoveDeepPink
-                ) {
-                    Tab(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        text = { Text("Messages", fontWeight = if (selectedTab == 0) FontWeight.Bold else FontWeight.Medium) }
-                    )
-                    Tab(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        text = { Text("Requests (${requestChats.size})", fontWeight = if (selectedTab == 1) FontWeight.Bold else FontWeight.Medium) }
-                    )
                 }
             }
-        }
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (selectedTab == 0) {
-                // Pinned AI companions: Sanvi & Jordan
-                items(
-                    AiCompanions.ALL.filter { searchQuery.isBlank() || it.name.contains(searchQuery, true) },
-                    key = { "ai_${it.id}" }
-                ) { bot ->
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenAiChat(bot.id) },
-                        shape = RoundedCornerShape(18.dp),
-                        color = Color.White,
-                        border = BorderStroke(1.dp, SoftLoveBorder)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            UserAvatar(name = bot.name, drawableRes = bot.avatarRes, size = 50.dp, showOnline = true, online = true)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(bot.name, style = MaterialTheme.typography.titleMedium, color = SoftLoveDarkText)
-                                    AiBotBadge()
-                                }
-                                Text(
-                                    text = "Private AI chat • Roman Hinglish",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = SoftLoveSecondaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+            if(selected.isEmpty())item{Text(if(folder=="Requests")"No pending requests" else "No matching conversations",Modifier.padding(24.dp),color=T.Secondary)}
+            items(selected,key={it.id}){chat->
+                val uid=other(chat);val user=peers[uid]
+                if(folder=="Requests"){
+                    Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp)){
+                        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                            StoryAvatar(user?.fullName?:"User",user?.photoUrl.orEmpty(),uid in activeAuthors,uid in seenAuthors,onClick={avatar(uid){onOpenProfile(uid)}})
+                            Column(Modifier.weight(1f)){Text(user?.fullName?:"User",color=T.Primary);Text(chat.lastMessage,color=T.Secondary,maxLines=2)}
+                        }
+                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                            TextButton(enabled=busy[chat.id]!=true,onClick={busy[chat.id]=true;scope.launch{try{viewModel.chatRepo.acceptMessageRequest(chat.id).onSuccess{viewModel.showToast("Request accepted")}.onFailure{viewModel.showToast("Could not accept request")}}finally{busy.remove(chat.id)}}}){Text("Accept",color=T.Accent)}
+                            TextButton(onClick={pendingRemove=chat}){Text("Decline",color=T.Secondary)}
+                            TextButton(onClick={scope.launch{viewModel.socialRepo.blockUser(uid,user?.fullName.orEmpty()).onSuccess{viewModel.showToast("User blocked")}.onFailure{viewModel.showToast("Block failed")}}}){Text("Block",color=T.Secondary)}
                         }
                     }
-                }
-
-                // Direct human conversations
-                if (activeChats.isEmpty()) {
-                    item {
-                        EmptyStateCard(
-                            title = "Start a conversation",
-                            subtitle = "Chat with Sanvi or Jordan above, or tap Message on any friend."
-                        )
-                    }
-                } else {
-                    items(activeChats, key = { it.id }) { chat ->
-                        val otherUid = chat.participantUids.firstOrNull { it != me.userId }.orEmpty()
-                        val other = directory.firstOrNull { it.userId == otherUid }
-                        val unreadCount = (chat.unreadCounts[me.userId]?.toInt() ?: 0).let {
-                            if (it > 0) it else if (me.userId in chat.unreadBy) 1 else 0
-                        }
-                        val isUnread = unreadCount > 0
-                        val isMuted = me.userId in chat.mutedBy
-
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenDirectChat(chat.id, otherUid) },
-                            shape = RoundedCornerShape(18.dp),
-                            color = Color.White,
-                            border = BorderStroke(1.dp, SoftLoveBorder)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                UserAvatar(
-                                    name = other?.fullName ?: "Friend",
-                                    photoUrl = other?.photoUrl.orEmpty(),
-                                    size = 50.dp,
-                                    showOnline = true,
-                                    online = other?.online == true
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = other?.fullName ?: "Friend",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = if (isUnread) FontWeight.Bold else FontWeight.SemiBold,
-                                            color = SoftLoveDarkText,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Text(
-                                            text = MediaUtils.formatClockTime(chat.updatedAt?.toDate()?.time ?: 0L),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = SoftLoveSecondaryText
-                                        )
-                                    }
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = chat.lastMessage.ifBlank { "Say hi!" },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (isUnread) SoftLoveDarkText else SoftLoveSecondaryText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (isMuted) {
-                                            Icon(
-                                                Icons.Filled.NotificationsOff,
-                                                contentDescription = "Muted",
-                                                tint = SoftLoveSecondaryText,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                        }
-                                        if (isUnread) {
-                                            UnreadBadge(count = unreadCount)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                if (requestChats.isEmpty()) {
-                    item {
-                        EmptyStateCard(
-                            title = "No message requests",
-                            subtitle = "Messages from people outside your friends list appear here."
-                        )
-                    }
-                } else {
-                    items(requestChats, key = { it.id }) { chat ->
-                        val otherUid = chat.participantUids.firstOrNull { it != me.userId }.orEmpty()
-                        val other = directory.firstOrNull { it.userId == otherUid }
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = Color.White,
-                            border = BorderStroke(1.dp, SoftLoveBorder)
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    UserAvatar(name = other?.fullName ?: "User", photoUrl = other?.photoUrl.orEmpty(), size = 44.dp)
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(other?.fullName ?: "User", style = MaterialTheme.typography.titleMedium)
-                                        Text(chat.lastMessage, style = MaterialTheme.typography.bodySmall, color = SoftLoveSecondaryText)
-                                    }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = { scope.launch { viewModel.chatRepo.acceptMessageRequest(chat.id) } },
-                                        colors = ButtonDefaults.buttonColors(containerColor = SoftLoveDeepPink),
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) { Text("Accept") }
-                                    OutlinedButton(
-                                        onClick = { scope.launch { viewModel.chatRepo.deleteChat(chat.id) } },
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) { Text("Delete", color = SoftLoveDarkText) }
-                                    OutlinedButton(
-                                        onClick = {
-                                            scope.launch {
-                                                viewModel.socialRepo.blockUser(otherUid, other?.fullName.orEmpty())
-                                                viewModel.chatRepo.deleteChat(chat.id)
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) { Text("Block", color = SoftLoveDeepPink) }
-                                }
-                            }
-                        }
+                }else ConversationRow(chat,user,me.userId,pref(chat),uid in activeAuthors,uid in seenAuthors,{open(chat)},{avatar(uid){open(chat)}}){action->
+                    val p=pref(chat)
+                    when(action){
+                        "Pin","Unpin"->update(chat,p.copy(pinned=!p.pinned),mapOf("pinned" to !p.pinned))
+                        "Mark unread"->update(chat,p.copy(markedUnread=true),mapOf("markedUnread" to true))
+                        "Move to Primary","Move to General"->update(chat,p.copy(general=!p.general),mapOf("general" to !p.general))
+                        "Mute","Unmute"->scope.launch{viewModel.chatRepo.toggleMuteChat(chat).onFailure{viewModel.showToast("Mute update failed")}}
+                        "Remove from inbox"->pendingRemove=chat
                     }
                 }
             }
         }
+        InboxBottomNav(active.sumOf{InboxPolicy.unread(it,me.userId,pref(it))},me,onNavigate)
     }
+    if(noteEdit){
+        val existing=notes.firstOrNull{it.id==me.userId&&it.active(clock)}
+        var text by remember{mutableStateOf(existing?.text.orEmpty())};var track by remember{mutableStateOf(existing?.track.orEmpty())};var artist by remember{mutableStateOf(existing?.artist.orEmpty())}
+        AlertDialog(onDismissRequest={if(!noteBusy)noteEdit=false},title={Text("Your 24-hour note")},
+            text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                OutlinedTextField(text,{text=it.take(60)},label={Text("Note · 60 characters")})
+                OutlinedTextField(track,{track=it.take(100)},label={Text("Track title (optional)")})
+                OutlinedTextField(artist,{artist=it.take(100)},label={Text("Artist (optional)")})
+                Text("Visible to friends for 24 hours. Music is a text tag; no audio is uploaded.",color=T.Secondary)
+                if(existing!=null)TextButton(enabled=!noteBusy,onClick={noteBusy=true;scope.launch{try{repo.removeNote(me.userId);noteEdit=false}catch(e:CancellationException){throw e}catch(_:Exception){viewModel.showToast("Could not remove note")}finally{noteBusy=false}}}){Text("Remove note")}
+            }},
+            confirmButton={TextButton(enabled=!noteBusy&&(text.isNotBlank()||track.isNotBlank()),onClick={noteBusy=true;scope.launch{try{repo.publish(me.userId,text,track,artist);noteEdit=false}catch(e:CancellationException){throw e}catch(_:Exception){viewModel.showToast("Note could not be posted. Retry.")}finally{noteBusy=false}}}){Text(if(noteBusy)"Posting…" else "Post note")}},
+            dismissButton={TextButton(onClick={noteEdit=false},enabled=!noteBusy){Text("Cancel")}})
+    }
+    replyNote?.let{note->AlertDialog(onDismissRequest={replyNote=null},title={Text("Reply to "+(peers[note.id]?.fullName?:"note"))},text={Column{Text(note.text);OutlinedTextField(message,{message=it.take(1000)},label={Text("Private reply")})}},confirmButton={TextButton(enabled=message.isNotBlank(),onClick={connect(note.id,"Reply to note: "+message)}){Text("Send")}},dismissButton={TextButton(onClick={replyNote=null}){Text("Cancel")}})}
+    if(map)AlertDialog(onDismissRequest={map=false},title={Text("Friends map · Location off")},text={Text("For You does not collect or share your location in the inbox. Live friend locations are not enabled in this build.")},confirmButton={TextButton(onClick={map=false}){Text("Close")}})
+    if(compose)AlertDialog(onDismissRequest={compose=false},title={Text("New message")},text={LazyColumn(Modifier.heightIn(max=340.dp)){items(directory.filter{it.userId!=me.userId&&it.userId !in blockedIds}.filter{query.isBlank()||it.fullName.contains(query,true)||it.username.contains(query,true)}.take(60),key={it.userId}){u->Row(Modifier.fillMaxWidth().clickable{connect(u.userId)}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){UserAvatar(u.fullName,u.photoUrl,size=44.dp);Text(u.fullName)}}}},confirmButton={TextButton(onClick={compose=false}){Text("Close")}})
+    pendingRemove?.let{chat->AlertDialog(onDismissRequest={pendingRemove=null},title={Text(if(chat.status=="request")"Decline request?" else "Remove from your inbox?")},text={Text("The conversation will be hidden from your inbox, not deleted from either account. A new message may make it visible again.")},confirmButton={TextButton(onClick={pendingRemove=null;val stamp=Timestamp.now();update(chat,pref(chat).copy(hiddenAt=stamp),mapOf("hiddenAt" to FieldValue.serverTimestamp()))}){Text("Remove")}},dismissButton={TextButton(onClick={pendingRemove=null}){Text("Cancel")}})}
 }

@@ -211,7 +211,10 @@ class ChatRepository(
                 "receiverId" to otherUid, "participantUids" to listOf(uid, otherUid),
                 "type" to "shared_post", "text" to note.take(2000), "sharedPost" to shared,
                 "deliveredBy" to listOf(uid), "readBy" to listOf(uid), "createdAt" to FieldValue.serverTimestamp()))
-            batch.update(chatRef, mapOf("lastMessage" to "Shared a post", "lastSenderId" to uid,
+            val preview = if(post.mediaType == "video") {
+                if(publicPreview && post.authorUsername.isNotBlank()) "Sent a clip by @"+post.authorUsername.take(60) else "Sent a clip"
+            } else "Shared a post"
+            batch.update(chatRef, mapOf("lastMessage" to preview, "lastSenderId" to uid,
                 "unreadBy" to listOf(otherUid), "unreadCounts.$otherUid" to FieldValue.increment(1L),
                 "updatedAt" to FieldValue.serverTimestamp()))
             batch.commit().await()
@@ -269,23 +272,21 @@ class ChatRepository(
         }
     }
 
-    suspend fun markChatRead(chat: ChatThread): Result<Unit> {
+    suspend fun markChatRead(chat: ChatThread, shareReadReceipt: Boolean = false): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.success(Unit)
         val hasUnreadCount = (chat.unreadCounts[uid] ?: 0L) > 0L
         if (uid !in chat.unreadBy && !hasUnreadCount) return Result.success(Unit)
         return try {
-            db.collection("chats").document(chat.id).update(
-                mapOf(
-                    "unreadBy" to chat.unreadBy.filterNot { it == uid },
-                    "unreadCounts.$uid" to 0L,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val updates = mutableMapOf<String, Any>(
+                "unreadBy" to FieldValue.arrayRemove(uid), "unreadCounts.$uid" to 0L
+            )
+            if (shareReadReceipt) updates["readAt.$uid"] = FieldValue.serverTimestamp()
+            db.collection("chats").document(chat.id).update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
@@ -418,10 +419,8 @@ class ChatRepository(
     suspend fun toggleMuteChat(chat: ChatThread): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         return try {
-            val next = if (uid in chat.mutedBy) chat.mutedBy.filterNot { it == uid } else (chat.mutedBy + uid).distinct().take(2)
-            db.collection("chats").document(chat.id).update(
-                mapOf("mutedBy" to next, "updatedAt" to FieldValue.serverTimestamp())
-            ).await()
+            val next = if (uid in chat.mutedBy) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)
+            db.collection("chats").document(chat.id).update("mutedBy", next).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
