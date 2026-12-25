@@ -111,6 +111,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.FirebaseWebRtcCallSession
+import com.example.core.WebRtcCallClient
 import com.example.core.MediaUtils
 import com.example.data.model.ChatMessage
 import com.example.data.repository.CallSession
