@@ -90,6 +90,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.FeedMediaPolicy
 import com.example.core.MediaUtils
 import com.example.data.model.AiCompanions
 import com.example.data.model.Post
@@ -146,6 +147,7 @@ fun HomeScreen(
         val loadedPosts = (postsState as? UiState.Success)?.data ?: return@LaunchedEffect
         val friendIds = viewModel.friendUidsFrom(friendships)
         val match = loadedPosts.firstOrNull { it.id == requestedId &&
+            FeedMediaPolicy.hasSupportedMedia(it.mediaType, it.mediaUrls) &&
             (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in friendIds)) }
         if (match != null) {
             openedPost = match
@@ -225,6 +227,19 @@ fun HomeScreen(
             contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp, start = 9.dp, end = 9.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
+            item(key = "feed_refresh") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (refreshing) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    TextButton(onClick = viewModel::refreshHome, enabled = !refreshing,
+                        modifier = Modifier.testTag("feed_refresh_button")) {
+                        Text(if (refreshing) "Refreshing…" else "Refresh")
+                    }
+                }
+            }
             // 1. Stories Row
             if (!clipsOnly) item(key = "stories_row") {
                 Surface(
@@ -338,7 +353,8 @@ fun HomeScreen(
                 }
                 is UiState.Success -> {
                     val filtered = state.data.filter { post ->
-                        post.id !in hiddenIds &&
+                        FeedMediaPolicy.hasSupportedMedia(post.mediaType, post.mediaUrls) &&
+                            post.id !in hiddenIds &&
                             post.authorId !in blockedUids &&
                             (post.authorId == me.userId || post.audience == "public" || (post.audience == "friends" && post.authorId in friendUids)) &&
                             (!clipsOnly || post.mediaType == "video")
@@ -362,6 +378,15 @@ fun HomeScreen(
                                 onPostTapped = { openedPost = post },
                                 onOpenComments = { commentTargetPost = post },
                                 onOpenProfile = { onOpenProfile(post.authorId) },
+                                hasActiveStory = visibleStories.any { it.authorId == post.authorId },
+                                onOpenAuthorAvatar = {
+                                    val active = visibleStories.filter { it.expiresAtMillis > System.currentTimeMillis() }
+                                    val index = active.indexOfFirst { it.authorId == post.authorId }
+                                    if (index >= 0) {
+                                        seenStoryIds = ArrayList((seenStoryIds + active[index].id).distinct())
+                                        onOpenStory(active, index)
+                                    } else onOpenProfile(post.authorId)
+                                },
                                 onCopyLink = {
                                     if (post.audience == "private") viewModel.showToast("Private posts cannot be shared.")
                                     else {
@@ -608,8 +633,11 @@ fun PostFeedCard(
     onCopyLink: () -> Unit,
     onShare: () -> Unit,
     onReport: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    hasActiveStory: Boolean = false,
+    onOpenAuthorAvatar: () -> Unit = onOpenProfile
 ) {
+    if (!FeedMediaPolicy.hasSupportedMedia(post.mediaType, post.mediaUrls)) return
     val scope = rememberCoroutineScope()
     val likesFlow = remember(post.id) { viewModel.socialRepo.observePostLikes(post.id) }
     val likedBy by likesFlow.collectAsStateWithLifecycle(initialValue = emptySet())
@@ -705,12 +733,14 @@ fun PostFeedCard(
                     name = post.authorName,
                     photoUrl = post.authorPhotoUrl,
                     size = 38.dp,
-                    modifier = Modifier.clickable { onOpenProfile() }
+                    showStoryRing = hasActiveStory,
+                    modifier = Modifier.testTag("post_avatar_${post.id}").clickable { onOpenAuthorAvatar() }
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(
                     modifier = Modifier
                         .weight(1f)
+                        .testTag("post_author_${post.id}")
                         .clickable { onOpenProfile() }
                 ) {
                     Text(
@@ -729,6 +759,8 @@ fun PostFeedCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Text(MediaUtils.formatRelativeTime(post.createdAt?.toDate()?.time ?: 0L),
+                        style = MaterialTheme.typography.labelSmall, color = SoftLoveSecondaryText)
                     if (post.location.isNotBlank()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
@@ -781,7 +813,8 @@ fun PostFeedCard(
                                 menuExpanded = false
                                 scope.launch {
                                     viewModel.socialRepo.hidePost(post.id)
-                                    viewModel.showToast("Post hidden from feed.")
+                                        .onSuccess { viewModel.showToast("Post hidden from feed.") }
+                                        .onFailure { viewModel.showToast(it.localizedMessage ?: "Could not hide post.") }
                                 }
                             }
                         )
@@ -982,7 +1015,6 @@ fun PostFeedCard(
                             .clickable { onOpenComments() }
                     )
                 }
-                Text(MediaUtils.formatRelativeTime(post.createdAt?.toDate()?.time ?: 0L), style = MaterialTheme.typography.labelSmall, color = SoftLoveSecondaryText)
             }
         }
     }
