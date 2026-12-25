@@ -314,7 +314,27 @@ fun IndividualChatScreen(
                 }
             } catch (error: Exception) {
                 callError = error.localizedMessage ?: if (incoming != null) "Could not accept call." else "Could not start call."
+                callSession?.close()
+                callSession = null
+                val failedCallId = incoming?.id ?: activeCallId
+                activeCallId = null
+                connectedAtMillis = 0L
+                muted = false
                 callStatus = "failed"
+                if (failedCallId != null) {
+                    // Do not leave an accepted/ringing Firestore call orphaned when
+                    // local WebRTC setup fails. This also lets the other phone exit.
+                    runCatching {
+                        viewModel.callRepo.updateStatus(
+                            failedCallId,
+                            if (incoming != null) "rejected" else "ended"
+                        )
+                    }
+                    if (incoming != null) {
+                        (context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
+                            .cancel(("call_$failedCallId").hashCode())
+                    }
+                }
                 viewModel.showToast(callError!!)
             } finally {
                 pendingIncomingCall = null
@@ -337,6 +357,8 @@ fun IndividualChatScreen(
             if (incoming != null) {
                 scope.launch {
                     runCatching { viewModel.callRepo.updateStatus(incoming.id, "rejected") }
+                    (context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
+                        .cancel(("call_${incoming.id}").hashCode())
                 }
             }
         }
@@ -1184,6 +1206,8 @@ fun IndividualChatScreen(
                                     if (call != null) scope.launch {
                                         runCatching { viewModel.callRepo.updateStatus(call.id, "rejected") }
                                             .onFailure { callError = it.localizedMessage ?: "Could not reject call." }
+                                        (context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
+                                            .cancel(("call_${call.id}").hashCode())
                                     }
                                 },
                                 colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color(0xFFB3261E), contentColor = Color.White)
