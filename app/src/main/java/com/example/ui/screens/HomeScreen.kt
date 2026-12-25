@@ -68,6 +68,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -92,6 +93,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.FeedMediaPolicy
+import com.example.core.FeedViewportPolicy
+import com.example.core.VisibleFeedItem
 import com.example.core.MediaUtils
 import com.example.data.model.AiCompanions
 import com.example.data.model.Post
@@ -135,6 +138,7 @@ fun HomeScreen(
 
     val postsState by viewModel.feedPostsState.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
+    val refreshGeneration by viewModel.feedRefreshGeneration.collectAsStateWithLifecycle()
     val stories by viewModel.storiesState.collectAsStateWithLifecycle()
     val storyError by viewModel.storyError.collectAsStateWithLifecycle()
     val savedIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
@@ -165,7 +169,7 @@ fun HomeScreen(
     val friendUids = remember(friendships) { viewModel.friendUidsFrom(friendships) }
     val blockedUids = remember(blockedUsers) { blockedUsers.map { it.blockedUid }.toSet() }
 
-    val v2Flow = remember(me.userId, friendUids, refreshing) { storyV2Repo.observeTray(me.userId, friendUids) }
+    val v2Flow = remember(me.userId, friendUids, refreshGeneration) { storyV2Repo.observeTray(me.userId, friendUids) }
     val v2Stories by v2Flow.collectAsStateWithLifecycle(initialValue = emptyList())
     val mutedFlow = remember(me.userId){storyV2Repo.muted(me.userId)}
     val mutedV2 by mutedFlow.collectAsStateWithLifecycle(initialValue = emptySet())
@@ -223,6 +227,29 @@ fun HomeScreen(
         }
     }
     fun addStory() = storyPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+
+    val filteredPosts = remember(postsState, hiddenIds, blockedUids, friendUids, me.userId, clipsOnly) {
+        (postsState as? UiState.Success)?.data.orEmpty().filter { post ->
+            FeedMediaPolicy.hasSupportedMedia(post.mediaType, post.mediaUrls) &&
+                post.id !in hiddenIds && post.authorId !in blockedUids &&
+                (post.authorId == me.userId || post.audience == "public" ||
+                    (post.audience == "friends" && post.authorId in friendUids)) &&
+                (!clipsOnly || post.mediaType == "video")
+        }.distinctBy { it.id }
+    }
+    val videoPostIds = remember(filteredPosts) { filteredPosts.filter { it.mediaType == "video" }.map { it.id }.toSet() }
+    val primaryVideoId by remember(listState, videoPostIds) {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            FeedViewportPolicy.select(
+                layout.visibleItemsInfo.mapNotNull { item ->
+                    (item.key as? String)?.takeIf { it in videoPostIds }?.let { VisibleFeedItem(it, item.offset, item.size) }
+                }, layout.viewportStartOffset, layout.viewportEndOffset
+            )
+        }
+    }
+    val mediaObscured = openedPost != null || commentTargetPost != null || shareTargetPost != null ||
+        deleteTargetPost != null || reportTargetPost != null || storyCaptionDialogUri != null
 
     PullToRefreshBox(
         isRefreshing = refreshing,
@@ -367,18 +394,14 @@ fun HomeScreen(
                     item {
                         EmptyStateCard(
                             title = "Could not load feed",
-                            subtitle = state.message
+                            subtitle = state.message,
+                            actionLabel = "Retry",
+                            onAction = viewModel::refreshHome
                         )
                     }
                 }
                 is UiState.Success -> {
-                    val filtered = state.data.filter { post ->
-                        FeedMediaPolicy.hasSupportedMedia(post.mediaType, post.mediaUrls) &&
-                            post.id !in hiddenIds &&
-                            post.authorId !in blockedUids &&
-                            (post.authorId == me.userId || post.audience == "public" || (post.audience == "friends" && post.authorId in friendUids)) &&
-                            (!clipsOnly || post.mediaType == "video")
-                    }.distinctBy { it.id }
+                    val filtered = filteredPosts
                     if (filtered.isEmpty()) {
                         item {
                             EmptyStateCard(
@@ -395,6 +418,7 @@ fun HomeScreen(
                                 viewer = me,
                                 isSaved = post.id in savedIds,
                                 viewModel = viewModel,
+                                autoPlayVideo = !mediaObscured && primaryVideoId == post.id,
                                 onPostTapped = { openedPost = post },
                                 onOpenComments = { commentTargetPost = post },
                                 onOpenProfile = { onOpenProfile(post.authorId) },
@@ -659,7 +683,8 @@ fun PostFeedCard(
     onReport: () -> Unit,
     onDelete: () -> Unit,
     hasActiveStory: Boolean = false,
-    onOpenAuthorAvatar: () -> Unit = onOpenProfile
+    onOpenAuthorAvatar: () -> Unit = onOpenProfile,
+    autoPlayVideo: Boolean = false
 ) {
     if (!FeedMediaPolicy.hasSupportedMedia(post.mediaType, post.mediaUrls)) return
     val scope = rememberCoroutineScope()
@@ -737,9 +762,7 @@ fun PostFeedCard(
     )
 
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onPostTapped() },
+        modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(15.dp),
         color = Color(0xFFFFFCF7),
         border = BorderStroke(1.dp, Color(0xFFE0DACF)),
@@ -860,20 +883,30 @@ fun PostFeedCard(
                 val pagerState = rememberPagerState(pageCount = { post.mediaUrls.size })
                 val aspectRatios = remember(post.id, post.mediaUrls) { mutableStateMapOf<Int, Float>() }
                 val mediaRatio = if (post.mediaType == "video") 4f / 5f else aspectRatios[pagerState.currentPage] ?: 1f
+                var videoMuted by remember(post.id, autoPlayVideo) { mutableStateOf(true) }
+                var videoPaused by remember(post.id, autoPlayVideo) { mutableStateOf(false) }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(mediaRatio)
-                        .pointerInput(post.id, isLiked, likeInFlight) {
+                        .pointerInput(post.id, isLiked, likeInFlight, autoPlayVideo) {
                             detectTapGestures(
-                                onTap = { onPostTapped() },
+                                onTap = {
+                                    if (post.mediaType == "video" && autoPlayVideo) videoMuted = !videoMuted
+                                    else onPostTapped()
+                                },
                                 onDoubleTap = { if (!isLiked) performLike(); showHeart = true }
                             )
                         }
                 ) {
                     HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
-                        if (post.mediaType == "video") Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("▶ Play clip", color = SoftLoveDarkText, fontWeight = FontWeight.Bold) }
-                        else MediaImage(
+                        if (post.mediaType == "video") {
+                            if (autoPlayVideo && page == pagerState.currentPage) {
+                                InlineFeedVideo(post.mediaUrls[page], muted = videoMuted, paused = videoPaused, modifier = Modifier.fillMaxSize())
+                            } else Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+                                Text("▶ Play clip", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        } else MediaImage(
                             mediaUrl = post.mediaUrls[page],
                             contentDescription = "Post photo ${page + 1}",
                             modifier = Modifier.fillMaxSize(),
@@ -883,6 +916,12 @@ fun PostFeedCard(
                                     (width.toFloat() / height.toFloat()).coerceIn(0.5f, 2.4f)
                             }
                         )
+                    }
+                    if (post.mediaType == "video" && autoPlayVideo) {
+                        Row(Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = .65f))) {
+                            TextButton(onClick = { videoPaused = !videoPaused }) { Text(if (videoPaused) "Play" else "Pause", color = Color.White) }
+                            TextButton(onClick = { videoMuted = !videoMuted }) { Text(if (videoMuted) "Unmute" else "Mute", color = Color.White) }
+                        }
                     }
                     if (showHeart) Icon(Icons.Filled.Favorite, contentDescription = "Liked", tint = Color.White,
                         modifier = Modifier.align(Alignment.Center).size(72.dp))

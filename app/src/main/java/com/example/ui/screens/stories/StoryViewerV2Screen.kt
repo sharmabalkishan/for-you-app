@@ -32,6 +32,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -53,7 +54,7 @@ private fun storyLink(id:String)="https://for-you-f6027.web.app/story/"+id
 @OptIn(UnstableApi::class)
 @Composable
 fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:MainViewModel, repo:StoryV2Repository,
-    onClose:()->Unit,onOpen:(String)->Unit,onRepost:(String)->Unit,authors:List<String> = emptyList()) {
+    onClose:()->Unit,onOpen:(String)->Unit,onRepost:(String)->Unit,authors:List<String> = emptyList(),onOpenProfile:(String)->Unit = {}) {
     if(ids.isEmpty()){LaunchedEffect(Unit){onClose()};return}
     var index by rememberSaveable(ids){mutableIntStateOf(initialIndex.coerceIn(0,ids.lastIndex))}
     val id=ids[index]
@@ -92,8 +93,14 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
         if(s!=null){try{url=StoryMediaClient.url(s.id)}catch(e:CancellationException){throw e}catch(e:Exception){error="Could not load media. Tap retry."}}
     }
     val player=remember(id,url,s?.mediaType) { if(s?.mediaType=="video"&&url.isNotBlank()) ExoPlayer.Builder(context).build().apply{setMediaItem(MediaItem.fromUri(url));prepare()}else null }
-    DisposableEffect(player){onDispose{player?.release()}}
-    val paused=pressed||shareSheet||insights||menu||confirmDelete||reply.isNotBlank()||!foreground||sending
+    DisposableEffect(player){
+        val listener=object:Player.Listener{
+            override fun onPlayerError(failure:PlaybackException){error="Video could not be loaded. Retry.";playingReady=false}
+        }
+        player?.addListener(listener)
+        onDispose{player?.removeListener(listener);player?.release()}
+    }
+    val paused=pressed||shareSheet||insights||menu||confirmDelete||reply.isNotBlank()||!foreground||sending||error.isNotBlank()
     LaunchedEffect(player,paused,muted){player?.volume=if(muted)0f else 1f;player?.playWhenReady=!paused}
     LaunchedEffect(player){
         val resume=progress;var restored=false
@@ -126,7 +133,14 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
     }
     Box(Modifier.fillMaxSize().background(Color(0xFF171512))){
         if(!resolved){CircularProgressIndicator(Modifier.align(Alignment.Center),color=Color.White)}
-        else if(s==null){Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){Text("Story expired or unavailable",color=Color.White);TextButton(onClick={move(1)}){Text("Next")};TextButton(onClick=onClose){Text("Close")}}}
+        else if(s==null){Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){
+            Text("Story expired or unavailable",color=Color.White)
+            Button(onClick={retry++}){Text("Retry")}
+            authors.getOrNull(index)?.takeIf{it.isNotBlank()}?.let{author->TextButton(onClick={onOpenProfile(author)}){Text("Open profile")}}
+            TextButton(onClick={scope.launch{notice=if(vm.socialRepo.submitReport("story",id,"Could not load story").isSuccess)"Report submitted" else "Could not submit report"}}){Text("Report a problem")}
+            if(notice.isNotBlank())Text(notice,color=Color.White)
+            TextButton(onClick={move(1)}){Text("Next")};TextButton(onClick=onClose){Text("Close")}
+        }}
         else {
             Box(Modifier.fillMaxSize().pointerInput(id){var totalX=0f;var totalY=0f
             detectDragGestures(onDragStart={totalX=0f;totalY=0f;pressed=true},onDragEnd={pressed=false
@@ -139,12 +153,12 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
                 }
                 if(burst.isNotBlank()) Text(burst,style=MaterialTheme.typography.displayLarge,modifier=Modifier.align(Alignment.Center))
                 if(!playingReady&&error.isBlank())CircularProgressIndicator(Modifier.align(Alignment.Center),color=Color.White)
-                if(error.isNotBlank())Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){Text(error,color=Color.White);Button(onClick={retry++}){Text("Retry")}}
+                if(error.isNotBlank())Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){Text(error,color=Color.White);Button(onClick={retry++}){Text("Retry")};TextButton(onClick={scope.launch{notice=if(vm.socialRepo.submitReport("story",id,"Could not load story media").isSuccess)"Report submitted" else "Could not submit report"}}){Text("Report a problem")}}
             }
             Column(Modifier.align(Alignment.TopCenter).statusBarsPadding().fillMaxWidth().background(Color.Black.copy(alpha=.36f)).padding(10.dp)){
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(3.dp)){ids.forEachIndexed{i,_->if(ids.size<=40)LinearProgressIndicator(progress={if(i<index)1f else if(i==index)progress else 0f},modifier=Modifier.weight(1f).height(3.dp),color=Color.White,trackColor=Color.White.copy(alpha=.3f))}}
                 Row(verticalAlignment=Alignment.CenterVertically){
-                    UserAvatar(s.authorName,s.authorAvatar,size=36.dp);Column(Modifier.weight(1f).padding(start=8.dp)){Text(s.authorName,color=Color.White);Text(MediaUtils.formatRelativeTime(s.createdAt?.toDate()?.time?:0L),color=Color.LightGray,style=MaterialTheme.typography.labelSmall)}
+                    UserAvatar(s.authorName,s.authorAvatar,size=36.dp,modifier=Modifier.clickable{onOpenProfile(s.authorId)});Column(Modifier.weight(1f).padding(start=8.dp).clickable{onOpenProfile(s.authorId)}){Text(s.authorName,color=Color.White);Text(MediaUtils.formatRelativeTime(s.createdAt?.toDate()?.time?:0L),color=Color.LightGray,style=MaterialTheme.typography.labelSmall)}
                     if(s.mediaType=="video")TextButton(onClick={muted=!muted}){Text(if(muted)"Sound off" else "Sound on",color=Color.White)}
                     Box{TextButton(onClick={menu=true}){Text("•••",color=Color.White)};DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
                         if(s.authorId==me.userId){

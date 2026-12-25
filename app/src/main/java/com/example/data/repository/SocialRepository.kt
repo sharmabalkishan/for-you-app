@@ -698,7 +698,9 @@ class SocialRepository(
                 db.collection("posts").whereEqualTo("authorId", userId),
                 db.collection("stories").whereIn("audience", listOf("public", "friends")),
                 db.collection("friendships").whereArrayContains("participantUids", userId),
-                db.collection("friendRequests").whereArrayContains("participantUids", userId)
+                db.collection("friendRequests").whereArrayContains("participantUids", userId),
+                db.collection("users").document(userId).collection("savedPosts"),
+                db.collection("users").document(userId).collection("hiddenPosts")
             )
             queries.map { query -> async { query.get(Source.SERVER).await() } }.forEach { it.await() }
         }

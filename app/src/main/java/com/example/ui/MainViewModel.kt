@@ -86,6 +86,7 @@ class MainViewModel(
         socialRepo.observeDirectory().toSafeStateFlow("Directory", emptyList())
 
     private val refreshGeneration = MutableStateFlow(0)
+    val feedRefreshGeneration = refreshGeneration.asStateFlow()
     private val _refreshing = MutableStateFlow(false)
     val refreshing = _refreshing.asStateFlow()
 
@@ -141,7 +142,7 @@ class MainViewModel(
         }.toSafeStateFlow("Stories", emptyList())
 
     val savedPostIdsState: StateFlow<Set<String>> =
-        socialRepo.observeSavedPostIds(currentUserId).toSafeStateFlow("SavedPosts", emptySet())
+        refreshGeneration.flatMapLatest { socialRepo.observeSavedPostIds(currentUserId) }.toSafeStateFlow("SavedPosts", emptySet())
 
     val likedPostIdsState: StateFlow<Set<String>> =
         combine(feedPostsState, friendshipsState) { state, friends ->
@@ -154,7 +155,7 @@ class MainViewModel(
         }.toSafeStateFlow("LikedPosts", emptySet())
 
     val hiddenPostIdsState: StateFlow<Set<String>> =
-        socialRepo.observeHiddenPostIds(currentUserId).toSafeStateFlow("HiddenPosts", emptySet())
+        refreshGeneration.flatMapLatest { socialRepo.observeHiddenPostIds(currentUserId) }.toSafeStateFlow("HiddenPosts", emptySet())
 
     val notificationsState: StateFlow<List<AppNotification>> =
         socialRepo.observeNotifications(currentUserId).toSafeStateFlow("Notifications", emptyList())

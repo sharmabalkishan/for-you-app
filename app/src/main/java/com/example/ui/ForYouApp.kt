@@ -557,7 +557,11 @@ private fun ForYouMainShell(
                     is AppOverlay.StoryViewerV2 -> com.example.ui.screens.stories.StoryViewerV2Screen(
                         overlay.ids, overlay.initialIndex, me, viewModel, viewModel.storyV2Repo,
                         onClose = pop, onOpen = { id -> push(AppOverlay.StoryViewerV2(listOf(id),0)) },
-                        onRepost = { id -> push(AppOverlay.StoryComposerV2(id)) }, authors = overlay.authors
+                        onRepost = { id -> push(AppOverlay.StoryComposerV2(id)) }, authors = overlay.authors,
+                        onOpenProfile = { uid ->
+                            if (uid == me.userId) { backStack.clear(); currentTab = MainTab.PROFILE }
+                            else push(AppOverlay.FriendProfile(uid))
+                        }
                     )
                     is AppOverlay.StoryComposerV2 -> com.example.ui.screens.stories.StoryComposerScreen(
                         me,viewModel,viewModel.storyV2Repo,overlay.repostId,onBack=pop,
