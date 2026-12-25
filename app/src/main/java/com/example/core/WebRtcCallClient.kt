@@ -169,16 +169,15 @@ class WebRtcCallClient private constructor(
         // Explicitly negotiate a bidirectional audio m-line on BOTH peers.
         // This makes the answerer's microphone transmission an explicit part
         // of the negotiated session rather than relying on implicit defaults.
-        audioTransceiver = requireNotNull(peer.addTransceiver(
-            track,
-            RtpTransceiver.RtpTransceiverInit(
-                RtpTransceiver.RtpTransceiverDirection.SEND_RECV,
-                listOf("foryou-stream")
-            )
-        )) { "Could not create bidirectional audio transceiver." }
+        val localSender = requireNotNull(peer.addTrack(track, listOf("foryou-stream"))) {
+            "Could not add the local microphone track to the peer connection."
+        }
+        audioTransceiver = requireNotNull(peer.transceivers.firstOrNull { it.sender.track() === track }) {
+            "Could not find the local microphone transceiver after addTrack."
+        }
         audioTransceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
-        audioTransceiver.sender.setTrack(track, false)
-        Log.i(TAG, "LOCAL_AUDIO role=$role added enabled=${track.enabled()} senderTrackEnabled=${(audioTransceiver.sender.track() as? AudioTrack)?.enabled()} transceiverDirection=${audioTransceiver.direction}")
+        localSender.setTrack(track, false)
+        Log.i(TAG, "LOCAL_AUDIO role=$role addedBeforeAnswer=true enabled=${track.enabled()} senderTrackEnabled=${(localSender.track() as? AudioTrack)?.enabled()} transceiverDirection=${audioTransceiver.direction}")
     }
 
     private fun applyVoiceAudioRoute(reason: String) {
@@ -327,10 +326,10 @@ class WebRtcCallClient private constructor(
             override fun onComplete(reports: Array<StatsReport>) {
                 reports.filter {
                     it.type == "inbound-rtp" || it.type == "outbound-rtp" ||
-                        it.type == "remote-inbound-rtp" || it.type == "candidate-pair"
+                        it.type == "remote-inbound-rtp" || it.type == "candidate-pair" || it.type == "transport"
                 }.forEach { report ->
                     val values = report.values.associate { it.name to it.value }
-                    val isAudio = values["kind"] == "audio" || values["mediaType"] == "audio" || report.type == "candidate-pair"
+                    val isAudio = values["kind"] == "audio" || values["mediaType"] == "audio" || report.type == "candidate-pair" || report.type == "transport"
                     if (isAudio) Log.i(TAG, "WEBRTC_STATS role=$role type=${report.type} id=${report.id} selected=${values["selected"]} nominated=${values["nominated"]} state=${values["state"]} localCandidateId=${values["localCandidateId"]} remoteCandidateId=${values["remoteCandidateId"]} values=$values")
                 }
                 Log.i(TAG, "WEBRTC_STATE role=$role ice=${peer.iceConnectionState()} signaling=${peer.signalingState()} localTrackEnabled=${audioTrack?.enabled()} transceiverDirection=${audioTransceiver.direction} currentDirection=${audioTransceiver.currentDirection}")
