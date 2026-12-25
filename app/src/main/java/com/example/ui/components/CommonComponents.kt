@@ -154,8 +154,7 @@ fun MainHeader(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = Color(0xFFF4F1EA),
-        shadowElevation = 2.dp
+        color = Color.White
     ) {
         Column(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
             Row(
@@ -219,7 +218,7 @@ fun MainHeader(
                     Icon(Icons.Filled.Add, contentDescription = "Create post", tint = Color(0xFF302D28))
                 }
             }
-            HorizontalDivider(thickness = 1.dp, color = Color(0xFFE0DACF))
+            HorizontalDivider(thickness = 1.dp, color = Color(0xFFF0EDE9))
         }
     }
 }
@@ -254,7 +253,9 @@ fun MainBottomBar(
     currentTab: MainTab,
     pendingRequestsCount: Int,
     onSelectTab: (MainTab) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    profileName: String = "",
+    profilePhotoUrl: String = ""
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -293,7 +294,9 @@ fun MainBottomBar(
                                     .background(if (selected) Color(0xFFE7DED0) else Color.Transparent),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
+                                if (tab == MainTab.PROFILE && profileName.isNotBlank()) {
+                                    UserAvatar(profileName, profilePhotoUrl, size = 25.dp)
+                                } else Icon(
                                     imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
                                     contentDescription = tab.label,
                                     tint = tint,
@@ -381,7 +384,8 @@ fun UserAvatar(
     showOnline: Boolean = false,
     online: Boolean = false,
     showStoryRing: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    storySeen: Boolean = false
 ) {
     val outerSize = if (showStoryRing) size + 6.dp else size
     Box(
@@ -395,7 +399,7 @@ fun UserAvatar(
                     .clip(CircleShape)
                     .background(
                         Brush.sweepGradient(
-                            listOf(SoftLoveDeepPink, SoftLovePrimaryPink, Color(0xFFFFB5CE), SoftLoveDeepPink)
+                            if (storySeen) listOf(Color(0xFFD8D8D8), Color(0xFFD8D8D8)) else listOf(SoftLoveDeepPink, Color(0xFFF6B46C), SoftLovePrimaryPink, SoftLoveDeepPink)
                         )
                     )
                     .padding(2.5.dp)

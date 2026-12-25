@@ -104,7 +104,7 @@ fun CameraCaptureScreen(
     ) { granted ->
         hasPermission = granted
         if (!granted) {
-            cameraError = "Camera permission is turned off. You can still pick a photo/video from Gallery or write a text post."
+            cameraError = "Camera permission is turned off. You can still pick a photo/video from Gallery."
         } else {
             cameraError = null
         }
@@ -162,7 +162,7 @@ fun CameraCaptureScreen(
                     cameraError = null
                 } catch (e: Exception) {
                     Log.w("CameraCapture", "Camera preview unavailable: ${e.message}", e)
-                    cameraError = "Camera preview is unavailable on this device. Choose media from your gallery or create a text post."
+                    cameraError = "Camera preview is unavailable on this device. Choose media from your gallery."
                 }
             }, ContextCompat.getMainExecutor(context))
         }
@@ -295,17 +295,7 @@ fun CameraCaptureScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Choose from Gallery", color = SoftLoveDeepPink, fontWeight = FontWeight.SemiBold)
                         }
-                        OutlinedButton(
-                            onClick = onWriteTextPost,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                        ) {
-                            Icon(Icons.Filled.EditNote, contentDescription = null, tint = SoftLoveDarkText, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Write Text / Shayari", color = SoftLoveDarkText)
-                        }
+
                     }
                 }
             }
@@ -345,34 +335,7 @@ fun CameraCaptureScreen(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f)
                 )
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color.White.copy(alpha = 0.2f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
-                    modifier = Modifier
-                        .height(40.dp)
-                        .testTag("camera_text_post_button")
-                        .clickable { onWriteTextPost() }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.EditNote,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Text / Shayari",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
+
             }
         }
 

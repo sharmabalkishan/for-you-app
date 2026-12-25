@@ -697,7 +697,9 @@ private fun ForYouMainShell(
 
                     is AppOverlay.PostDetail -> com.example.ui.screens.PostDetailScreen(
                         postId = overlay.postId, me = me, viewModel = viewModel, onBack = pop,
-                        onOpenProfile = { uid -> push(AppOverlay.FriendProfile(uid)) }
+                        onOpenProfile = { uid -> push(AppOverlay.FriendProfile(uid)) },
+                        onOpenStory = { stories, index -> push(AppOverlay.StoryViewer(stories, index)) },
+                        onOpenStoryV2 = { stories,index -> push(AppOverlay.StoryViewerV2(stories.map { it.id },index,stories.map { it.authorId })) }
                     )
 
                     is AppOverlay.ShayariFeed -> ShayariFeedScreen(
@@ -738,6 +740,8 @@ private fun ForYouMainShell(
                         bottomBar = {
                             if (!useNavRail) {
                                 MainBottomBar(
+                                    profileName = me.fullName,
+                                    profilePhotoUrl = me.photoUrl,
                                     currentTab = currentTab,
                                     pendingRequestsCount = pendingRequests,
                                     onSelectTab = { if (it == MainTab.CREATE) push(AppOverlay.CreatePost) else currentTab = it }

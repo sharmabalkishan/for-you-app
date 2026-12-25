@@ -1,3 +1,4 @@
+import java.net.URI
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 import java.util.Base64
 
@@ -17,8 +18,14 @@ android {
     applicationId = "com.aistudio.foryou.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 9
-    versionName = "1.4.1"
+    versionCode = 10
+    versionName = "1.4.2"
+    val shareBase = (System.getenv("SHARE_BASE_URL") ?: "https://for-you-f6027.web.app").trimEnd('/')
+    val shareUri = URI(shareBase)
+    require(shareUri.scheme == "https" && shareUri.host != null && shareUri.port == -1 &&
+        shareUri.userInfo == null && shareUri.path.isEmpty() && shareUri.query == null && shareUri.fragment == null)
+    buildConfigField("String", "SHARE_BASE_URL", "\"$shareBase\"")
+    manifestPlaceholders["shareHost"] = shareUri.host
     // Read the CI/local environment directly; .env.example intentionally does not declare this key,
     // preventing the Secrets Gradle Plugin from generating a duplicate empty BuildConfig field.
     val meteredTurnApiKey = (System.getenv("METERED_TURN_API_KEY") ?: "").trim()

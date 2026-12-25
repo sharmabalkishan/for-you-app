@@ -526,6 +526,14 @@ class SocialRepository(
         }
     }
 
+    fun observePostById(postId: String): Flow<Post?> {
+        require(com.example.core.PostLinks.validId(postId))
+        return db.collection("posts").document(postId).snapshots().map { snap ->
+            snap.toObject(Post::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?.takeIf { FeedMediaPolicy.hasSupportedMedia(it.mediaType, it.mediaUrls) }
+        }
+    }
+
     fun observePostLikes(postId: String): Flow<Set<String>> =
         db.collection("posts").document(postId).collection("likes")
             .snapshots()

@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
-import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -13,43 +15,102 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.PostLinks
+import com.example.data.model.Post
+import com.example.data.model.Story
+import com.example.data.model.StoryV2
 import com.example.data.model.UserProfile
 import com.example.data.model.UiState
 import com.example.ui.MainViewModel
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 
 @Composable
-fun PostDetailScreen(postId: String, me: UserProfile, viewModel: MainViewModel, onBack: () -> Unit, onOpenProfile: (String) -> Unit) {
+fun PostDetailScreen(postId: String, me: UserProfile, viewModel: MainViewModel, onBack: () -> Unit,
+    onOpenProfile: (String) -> Unit,
+    onOpenStory: (List<Story>, Int) -> Unit = { _, _ -> },
+    onOpenStoryV2: (List<StoryV2>, Int) -> Unit = { _, _ -> }
+) {
     BackHandler { onBack() }
-    val feed by viewModel.feedPostsState.collectAsStateWithLifecycle()
+    var retry by remember(postId) { mutableIntStateOf(0) }
+    val source = remember(postId, retry, me.userId) {
+        if (!PostLinks.validId(postId)) flowOf<UiState<Post?>>(UiState.Success(null))
+        else viewModel.socialRepo.observePostById(postId)
+            .map<Post?, UiState<Post?>> { UiState.Success(it) }
+            .catch { emit(UiState.Error("This post isn't available or could not be loaded.")) }
+    }
+    val state by source.collectAsStateWithLifecycle(initialValue = UiState.Loading)
     val friends by viewModel.friendshipsState.collectAsStateWithLifecycle()
     val blocked by viewModel.blockedUsersState.collectAsStateWithLifecycle()
-    val friendIds = viewModel.friendUidsFrom(friends)
-    val context = LocalContext.current
-    val post = (feed as? UiState.Success)?.data?.firstOrNull {
-        it.id == postId && it.authorId !in blocked.map { b -> b.blockedUid } &&
+    val saved by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
+    val stories by viewModel.storiesState.collectAsStateWithLifecycle()
+    val friendIds = remember(friends) { viewModel.friendUidsFrom(friends) }
+    val v2Source = remember(me.userId, friendIds) { viewModel.storyV2Repo.observeTray(me.userId, friendIds) }
+    val v2Stories by v2Source.collectAsStateWithLifecycle(initialValue = emptyList())
+    val post = (state as? UiState.Success)?.data?.takeIf {
+        it.authorId !in blocked.map { b -> b.blockedUid } &&
         (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in friendIds))
     }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var comments by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().background(Color(0xFFF4F1EA)).safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp)) {
-        TextButton(onClick = onBack) { Text("‹ Back") }
+    var share by remember { mutableStateOf(false) }
+    var delete by remember { mutableStateOf(false) }
+    var report by remember { mutableStateOf(false) }
+    var reason by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().background(Color.White).safeDrawingPadding().verticalScroll(rememberScrollState())) {
+        TextButton(onClick = onBack) { Text("‹ Back to For You") }
         when {
-            feed is UiState.Loading -> CircularProgressIndicator()
-            post == null -> Text("Post unavailable", modifier = Modifier.padding(18.dp))
+            state is UiState.Loading -> CircularProgressIndicator(Modifier.padding(20.dp))
+            post == null -> Column(Modifier.padding(20.dp)) {
+                Text("This post isn't available", style = MaterialTheme.typography.titleLarge)
+                Text("It may have been deleted, restricted, or could not be loaded.")
+                TextButton(onClick = { retry++ }) { Text("Retry") }
+            }
             else -> {
-                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    com.example.ui.components.UserAvatar(post.authorName, post.authorPhotoUrl)
-                    TextButton(onClick = { onOpenProfile(post.authorId) }) { Text("@${post.authorUsername}") }
-                }
-                post.mediaUrls.firstOrNull()?.let { if (post.mediaType == "video") PostVideoPlayer(it, Modifier.fillMaxWidth().aspectRatio(4f/5f)) else com.example.ui.components.MediaImage(it, post.caption, Modifier.fillMaxWidth().aspectRatio(1f)) }
-                Text(post.caption, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(vertical = 12.dp))
-                Text("${post.likesCount} likes")
-                TextButton(onClick = { comments = true }) { Text("View ${post.commentsCount} comments") }
-                if (post.audience != "private") TextButton(onClick = {
-                    val intent = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, "https://for-you-f6027.web.app/post/${post.id}") }
-                    context.startActivity(Intent.createChooser(intent, "Share post"))
-                }) { Text("Share post") }
+                val activeV2 = v2Stories.filter { it.isActive() && it.authorId !in blocked.map { b -> b.blockedUid } }
+                val activeLegacy = stories.filter { it.expiresAtMillis > System.currentTimeMillis() &&
+                    it.authorId !in blocked.map { b -> b.blockedUid } &&
+                    (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in friendIds)) }
+                PostFeedCard(post, me, post.id in saved, viewModel,
+                    onPostTapped = {}, onOpenComments = { comments = true },
+                    onOpenProfile = { onOpenProfile(post.authorId) },
+                    onCopyLink = {
+                        if (post.audience == "private") viewModel.showToast("Private posts cannot be shared.")
+                        else {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("For You Post", PostLinks.url(post.id)))
+                            viewModel.showToast("Link copied")
+                        }
+                    },
+                    onShare = { share = true }, onReport = { report = true }, onDelete = { delete = true },
+                    hasActiveStory = activeV2.any { it.authorId == post.authorId } || activeLegacy.any { it.authorId == post.authorId },
+                    onOpenAuthorAvatar = {
+                        val vi = activeV2.indexOfFirst { it.authorId == post.authorId && it.isActive() }
+                        val li = activeLegacy.indexOfFirst { it.authorId == post.authorId && it.expiresAtMillis > System.currentTimeMillis() }
+                        when {
+                            vi >= 0 -> onOpenStoryV2(activeV2, vi)
+                            li >= 0 -> onOpenStory(activeLegacy, li)
+                            else -> onOpenProfile(post.authorId)
+                        }
+                    }, autoPlayVideo = !comments && !share && !delete && !report
+                )
             }
         }
     }
-    if (comments && post != null) CommentsSheet(post, me, viewModel) { comments = false }
+    if (post != null) {
+        if (comments) CommentsSheet(post, me, viewModel) { comments = false }
+        if (share) PostShareSheet(post, me, viewModel) { share = false }
+        if (delete) AlertDialog(onDismissRequest = { delete = false }, title = { Text("Delete post?") },
+            confirmButton = { TextButton(onClick = { delete = false; scope.launch {
+                viewModel.socialRepo.deletePost(post.id).onSuccess { onBack() }.onFailure { viewModel.showToast("Could not delete post") }
+            } }) { Text("Delete") } }, dismissButton = { TextButton(onClick = { delete = false }) { Text("Cancel") } })
+        if (report) AlertDialog(onDismissRequest = { report = false }, title = { Text("Report post") },
+            text = { OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text("Reason") }) },
+            confirmButton = { TextButton(enabled = reason.isNotBlank(), onClick = { report = false; scope.launch {
+                viewModel.socialRepo.submitReport("post", post.id, reason).onSuccess { viewModel.showToast("Report submitted") }.onFailure { viewModel.showToast("Could not submit report") }
+            } }) { Text("Submit") } }, dismissButton = { TextButton(onClick = { report = false }) { Text("Cancel") } })
+    }
 }
