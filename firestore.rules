@@ -192,12 +192,36 @@ service cloud.firestore {
         (!('mutedBy' in data) || (data.mutedBy is list && data.mutedBy.size() <= 2));
     }
 
+    function validSharedPost(data) {
+      return data is map &&
+        data.keys().hasAll(['postId', 'authorId', 'authorHandle', 'authorAvatarUrl', 'thumbnailUrl', 'captionPreview', 'mediaType']) &&
+        data.keys().hasOnly(['postId', 'authorId', 'authorHandle', 'authorAvatarUrl', 'thumbnailUrl', 'captionPreview', 'mediaType']) &&
+        isValidId(data.postId) && isValidId(data.authorId) &&
+        isOptString(data, 'authorHandle', 128) && isOptString(data, 'authorAvatarUrl', 250000) &&
+        isOptString(data, 'thumbnailUrl', 250000) && isOptString(data, 'captionPreview', 240) &&
+        data.mediaType in ['image', 'video'];
+    }
+
+    function canCreateSharedPost(chatId, messageId, data) {
+      let post = get(/databases/$(database)/documents/posts/$(data.sharedPost.postId)).data;
+      let chat = getAfter(/databases/$(database)/documents/chats/$(chatId)).data;
+      return data.messageId == messageId && request.auth.uid in chat.participantUids &&
+        data.participantUids.toSet() == chat.participantUids.toSet() &&
+        data.receiverId != data.senderId && data.receiverId in chat.participantUids &&
+        post.authorId == data.sharedPost.authorId && post.audience in ['public', 'friends'] &&
+        (post.audience == 'public' ||
+          (data.sharedPost.authorHandle == '' && data.sharedPost.authorAvatarUrl == '' &&
+           data.sharedPost.thumbnailUrl == '' && data.sharedPost.captionPreview == ''));
+    }
+
     function isValidChatMessage(data) {
       return data.senderId is string && data.senderId.size() <= 128 &&
         isOptString(data, 'receiverId', 128) &&
         data.participantUids is list && data.participantUids.size() == 2 &&
         data.senderId in data.participantUids &&
-        data.type in ['text', 'photo', 'video', 'gif', 'location', 'meme', 'game_invite'] &&
+        data.type in ['text', 'photo', 'video', 'gif', 'location', 'meme', 'game_invite', 'shared_post'] &&
+        ((data.type == 'shared_post' && 'sharedPost' in data && validSharedPost(data.sharedPost)) || (data.type != 'shared_post' && !('sharedPost' in data))) &&
+        isOptString(data, 'messageId', 128) &&
         data.text is string && data.text.size() <= 2000 &&
         isOptString(data, 'mediaUrl', 350000) &&
         isOptString(data, 'clientMessageId', 128) &&
@@ -502,7 +526,7 @@ service cloud.firestore {
 
     // 7. Direct Chats + Messages (denormalized participantUids)
     match /chats/{chatId} {
-      allow get: if isSignedIn() && isValidId(chatId) && request.auth.uid in existing().participantUids;
+      allow get: if isSignedIn() && isValidId(chatId) && (!exists(/databases/$(database)/documents/chats/$(chatId)) || request.auth.uid in existing().participantUids);
       allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
       allow create: if isSignedIn() && isValidId(chatId) &&
         request.auth.uid in incoming().participantUids &&
@@ -531,9 +555,10 @@ service cloud.firestore {
           request.auth.uid in incoming().participantUids &&
           (!('receiverId' in incoming()) || incoming().receiverId == '' || !exists(/databases/$(database)/documents/users/$(incoming().receiverId)/blockedUsers/$(request.auth.uid))) &&
           isValidChatMessage(incoming()) &&
+          (incoming().type != 'shared_post' || canCreateSharedPost(chatId, messageId, incoming())) &&
           isValidTs(incoming().createdAt) &&
           incoming().keys().hasAll(['senderId', 'participantUids', 'type', 'text', 'createdAt']) &&
-          incoming().keys().hasOnly(['senderId', 'receiverId', 'participantUids', 'type', 'text', 'mediaUrl', 'clientMessageId', 'mediaSizeBytes', 'durationSeconds', 'lat', 'lng', 'locationLabel', 'gameType', 'gameSessionId', 'gameStatus', 'deliveredBy', 'readBy', 'replyToMessageId', 'replyToText', 'edited', 'deleted', 'createdAt']);
+          incoming().keys().hasOnly(['senderId', 'receiverId', 'participantUids', 'type', 'text', 'mediaUrl', 'clientMessageId', 'mediaSizeBytes', 'durationSeconds', 'lat', 'lng', 'locationLabel', 'gameType', 'gameSessionId', 'gameStatus', 'deliveredBy', 'readBy', 'replyToMessageId', 'replyToText', 'edited', 'deleted', 'createdAt', 'sharedPost', 'messageId']);
         allow update: if isSignedIn() && isValidId(messageId) &&
           isValidChatMessage(incoming()) &&
           request.auth.uid in existing().participantUids &&

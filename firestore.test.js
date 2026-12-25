@@ -665,3 +665,33 @@ test("User Shayari posts support publishing, likes, comments, and private bookma
 });
 
 
+
+test("Shared post messages are readable by chat members only and reject missing/private posts", async () => {
+  const alice = testEnv.authenticatedContext(ALICE).firestore();
+  const bob = testEnv.authenticatedContext(BOB).firestore();
+  const outsider = testEnv.authenticatedContext(CHARLIE).firestore();
+  const chatId = ALICE + "_" + BOB;
+  const now = pastTs();
+  const chat = alice.collection("chats").doc(chatId);
+  await assertSucceeds(chat.get());
+  await assertSucceeds(chat.set({participantUids:[ALICE,BOB], theme:"Soft Love",status:"active",createdAt:now,updatedAt:now}));
+  await assertSucceeds(alice.collection("posts").doc("shared_1").set({
+    authorId:ALICE,authorName:"Alice",authorUsername:"alice",caption:"Hello",mediaType:"text",audience:"public",likesCount:0,commentsCount:0,createdAt:now,updatedAt:now
+  }));
+  const payload = {messageId:"shared_msg",senderId:ALICE,receiverId:BOB,participantUids:[ALICE,BOB],type:"shared_post",text:"",
+    sharedPost:{postId:"shared_1",authorId:ALICE,authorHandle:"@alice",authorAvatarUrl:"",thumbnailUrl:"",captionPreview:"Hello",mediaType:"image"},
+    readBy:[ALICE],deliveredBy:[ALICE],createdAt:now};
+  const batch = alice.batch();
+  batch.set(chat.collection("messages").doc("shared_msg"),payload);
+  batch.update(chat,{lastMessage:"Shared a post",lastSenderId:ALICE,updatedAt:now});
+  await assertSucceeds(batch.commit());
+  await assertSucceeds(bob.collection("chats").doc(chatId).collection("messages").doc("shared_msg").get());
+  await assertFails(outsider.collection("chats").doc(chatId).collection("messages").doc("shared_msg").get());
+  await assertFails(outsider.collection("chats").doc(chatId).collection("messages").doc("bad").set({...payload,messageId:"bad",senderId:CHARLIE,participantUids:[CHARLIE,BOB]}));
+  await assertFails(chat.collection("messages").doc("missing").set({...payload,messageId:"missing",sharedPost:{...payload.sharedPost,postId:"no_such_post"}}));
+  await assertSucceeds(alice.collection("posts").doc("shared_1").update({audience:"private",updatedAt:now}));
+  await assertFails(chat.collection("messages").doc("private").set({...payload,messageId:"private"}));
+  await assertSucceeds(alice.collection("posts").doc("shared_1").update({audience:"friends",updatedAt:now}));
+  await assertFails(chat.collection("messages").doc("friends_leak").set({...payload,messageId:"friends_leak"}));
+  await assertSucceeds(chat.collection("messages").doc("friends_ref").set({...payload,messageId:"friends_ref",sharedPost:{...payload.sharedPost,authorHandle:"",captionPreview:""}}));
+});

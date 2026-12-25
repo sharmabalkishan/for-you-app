@@ -212,6 +212,18 @@ data class ChatThread(
 
 @Keep
 @IgnoreExtraProperties
+data class SharedPost(
+    val postId: String = "",
+    val authorId: String = "",
+    val authorHandle: String = "",
+    val authorAvatarUrl: String = "",
+    val thumbnailUrl: String = "",
+    val captionPreview: String = "",
+    val mediaType: String = "image"
+)
+
+@Keep
+@IgnoreExtraProperties
 data class ChatMessage(
     @DocumentId val id: String = "",
     val senderId: String = "",
@@ -236,7 +248,8 @@ data class ChatMessage(
     val edited: Boolean = false,
     val deleted: Boolean = false,
     val reactions: Map<String, String> = emptyMap(),
-    @ServerTimestamp val createdAt: Timestamp? = null
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    val sharedPost: SharedPost? = null
 )
 
 @Keep

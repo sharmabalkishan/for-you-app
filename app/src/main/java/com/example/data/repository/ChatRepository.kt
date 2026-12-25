@@ -4,6 +4,7 @@ import com.example.core.OperationType
 import com.example.core.handleFirestoreError
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatThread
+import com.example.data.model.Post
 import com.example.data.model.pairDocId
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -185,6 +186,38 @@ class ChatRepository(
             handleFirestoreError(e, OperationType.CREATE, "chats/$chatId/messages")
             Result.failure(e)
         }
+    }
+
+    suspend fun sharePost(chatId: String, otherUid: String, post: Post, note: String = ""): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (post.audience == "private") return Result.failure(IllegalArgumentException("Private posts cannot be shared."))
+        return try {
+            val chatRef = db.collection("chats").document(chatId)
+            val message = chatRef.collection("messages").document()
+            // Restricted posts are resolved from live authorized data; do not
+            // permanently copy their media into another user's chat.
+            val publicPreview = post.audience == "public"
+            val shared = mapOf(
+                "postId" to post.id, "authorId" to post.authorId,
+                "authorHandle" to (if (publicPreview) "@${post.authorUsername}" else ""),
+                "authorAvatarUrl" to (if (publicPreview) post.authorPhotoUrl.takeIf { it.length <= 250_000 }.orEmpty() else ""),
+                "thumbnailUrl" to (if (publicPreview && post.mediaType != "video") post.mediaUrls.firstOrNull()?.takeIf { it.length <= 250_000 }.orEmpty() else ""),
+                "captionPreview" to (if (publicPreview) post.caption.take(240) else ""),
+                "mediaType" to if (post.mediaType == "video") "video" else "image"
+            )
+            val batch = db.batch()
+            batch.set(message, mapOf("messageId" to message.id, "senderId" to uid,
+                "receiverId" to otherUid, "participantUids" to listOf(uid, otherUid),
+                "type" to "shared_post", "text" to note.take(2000), "sharedPost" to shared,
+                "deliveredBy" to listOf(uid), "readBy" to listOf(uid), "createdAt" to FieldValue.serverTimestamp()))
+            batch.update(chatRef, mapOf("lastMessage" to "Shared a post", "lastSenderId" to uid,
+                "unreadBy" to listOf(otherUid), "unreadCounts.$otherUid" to FieldValue.increment(1L),
+                "updatedAt" to FieldValue.serverTimestamp()))
+            batch.commit().await()
+            try { sendPushNotification(chatId, message.id) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            Result.success(Unit)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { handleFirestoreError(e, OperationType.CREATE, "chats/$chatId/messages"); Result.failure(e) }
     }
 
     private suspend fun sendPushNotification(chatId: String, messageId: String) {

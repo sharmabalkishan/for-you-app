@@ -40,6 +40,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.example.data.model.Post
+import com.example.data.model.UiState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
@@ -145,12 +148,13 @@ fun IndividualChatScreen(
     onOpenProfile: (String) -> Unit,
     onOpenGamesPicker: (String, String, String) -> Unit,
     onOpenGameSession: (String) -> Unit,
-    acceptCallId: String = ""
+    acceptCallId: String = "",
+    onOpenPost: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var pageLimit by remember(chatId) { mutableIntStateOf(40) }
+    var pageLimit by rememberSaveable(chatId) { mutableIntStateOf(40) }
     val chatFlow = remember(chatId) { viewModel.chatRepo.observeChat(chatId) }
     val chat by chatFlow.collectAsStateWithLifecycle(initialValue = null)
     val messagesFlow = remember(chatId, me.userId, pageLimit) {
@@ -486,9 +490,21 @@ fun IndividualChatScreen(
     }
 
     val listState = rememberLazyListState()
+    var lastMessageCount by rememberSaveable(chatId) { mutableIntStateOf(0) }
     LaunchedEffect(messages.size + pendingMessages.size) {
         val total = messages.size + pendingMessages.size
-        if (total > 0) listState.animateScrollToItem(total - 1)
+        if (total > 0 && total > lastMessageCount) {
+            if (lastMessageCount == 0 || listState.firstVisibleItemIndex >= (lastMessageCount - 5).coerceAtLeast(0)) listState.scrollToItem(total - 1)
+            lastMessageCount = total
+        }
+    }
+    val livePosts by viewModel.feedPostsState.collectAsStateWithLifecycle()
+    val liveFriendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
+    val accessiblePosts = remember(livePosts, liveFriendships, blockedUsers) {
+        val friends = viewModel.friendUidsFrom(liveFriendships)
+        (livePosts as? UiState.Success)?.data.orEmpty().filter { p ->
+            blockedUsers.none { it.blockedUid == p.authorId } && (p.authorId == me.userId || p.audience == "public" || (p.audience == "friends" && p.authorId in friends))
+        }.associateBy { it.id }
     }
 
     fun dispatchOptimisticMessage(
@@ -821,6 +837,9 @@ fun IndividualChatScreen(
 
                 ChatBubble(
                     msg = msg,
+                    onOpenPost = onOpenPost,
+                    liveSharedPost = accessiblePosts[msg.sharedPost?.postId],
+                    sharedPostLoading = livePosts is UiState.Loading,
                     isMine = msg.senderId == me.userId,
                     deliveryState = deliveryState,
                     theme = theme,
@@ -1407,7 +1426,10 @@ private fun ChatBubble(
     onDeclineGame: () -> Unit,
     onOpenGame: () -> Unit,
     onReact: (String?) -> Unit,
-    onOpenLocation: (Double, Double) -> Unit
+    onOpenLocation: (Double, Double) -> Unit,
+    onOpenPost: (String) -> Unit,
+    liveSharedPost: Post? = null,
+    sharedPostLoading: Boolean = false
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var showReactionPicker by remember { mutableStateOf(false) }
@@ -1420,9 +1442,13 @@ private fun ChatBubble(
             Surface(
                 modifier = Modifier
                     .widthIn(max = 280.dp)
-                    .pointerInput(msg.id, msg.deleted) {
+                    .pointerInput(msg.id, msg.deleted, msg.sharedPost) {
                         detectTapGestures(
-                            onTap = { if (!msg.deleted) menuExpanded = true },
+                            onTap = { if (!msg.deleted) {
+                                val postId = msg.sharedPost?.postId
+                                if (msg.type == "shared_post" && !postId.isNullOrBlank()) onOpenPost(postId)
+                                else menuExpanded = true
+                            } },
                             onLongPress = { if (!msg.deleted) showReactionPicker = true }
                         )
                     },
@@ -1462,6 +1488,25 @@ private fun ChatBubble(
                             style = MaterialTheme.typography.bodyMedium
                         )
                     } else when (msg.type) {
+                        "shared_post" -> {
+                            val shared = msg.sharedPost
+                            val post = liveSharedPost
+                            if (sharedPostLoading) Text("Loading post…", color = txtColor)
+                            else if (shared == null || post == null) Text("Post unavailable", color = txtColor)
+                            else {
+                                Column(Modifier.fillMaxWidth().clickable { onOpenPost(post.id) }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        UserAvatar(post.authorName, post.authorPhotoUrl, size = 28.dp)
+                                        Text("@${post.authorUsername}", fontWeight = FontWeight.Bold, color = txtColor)
+                                    }
+                                    if (post.mediaType == "video") Text("▶ Video", color = txtColor)
+                                    else post.mediaUrls.firstOrNull()?.let { MediaImage(it, "Post preview", Modifier.fillMaxWidth().height(140.dp).clip(RoundedCornerShape(10.dp))) }
+                                    if (post.caption.isNotBlank()) Text(post.caption, maxLines = 2, overflow = TextOverflow.Ellipsis, color = txtColor)
+                                    Text("Open post", color = txtColor, style = MaterialTheme.typography.labelMedium)
+                                }
+                                if (msg.text.isNotBlank()) Text(msg.text, color = txtColor)
+                            }
+                        }
                         "photo", "meme", "gif" -> {
                             if (msg.mediaUrl.isNotBlank()) {
                                 MediaImage(

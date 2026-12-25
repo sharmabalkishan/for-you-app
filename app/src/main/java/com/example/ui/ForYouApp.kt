@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -131,6 +132,7 @@ sealed interface AppOverlay {
     data class LiveGame(val sessionId: String) : AppOverlay
     data class FriendProfile(val userId: String) : AppOverlay
     data object ShayariFeed : AppOverlay
+    data class PostDetail(val postId: String) : AppOverlay
 }
 
 @Composable
@@ -349,6 +351,7 @@ private fun ForYouMainShell(
     val clipsListState = rememberLazyListState()
     var pendingPostId by remember { mutableStateOf<String?>(null) }
     val backStack = remember { mutableStateListOf<AppOverlay>() }
+    val chatStateHolder = rememberSaveableStateHolder()
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -397,8 +400,7 @@ private fun ForYouMainShell(
             backStack.add(AppOverlay.IndividualChat(chatId = link.chatId, otherUid = link.otherUid))
         }
         if (link.postId.isNotBlank()) {
-            currentTab = MainTab.HOME
-            pendingPostId = link.postId
+            backStack.add(AppOverlay.PostDetail(link.postId))
         }
         onConsumeDeepLink()
     }
@@ -532,7 +534,7 @@ private fun ForYouMainShell(
                         onOpenSettings = { push(AppOverlay.Settings) }
                     )
 
-                    is AppOverlay.IndividualChat -> IndividualChatScreen(
+                    is AppOverlay.IndividualChat -> chatStateHolder.SaveableStateProvider(overlay.chatId) { IndividualChatScreen(
                         chatId = overlay.chatId,
                         otherUid = overlay.otherUid,
                         me = me,
@@ -547,8 +549,9 @@ private fun ForYouMainShell(
                         onOpenGameSession = { sessionId ->
                             push(AppOverlay.LiveGame(sessionId))
                         },
-                        acceptCallId = deepLink?.acceptCallId.orEmpty()
-                    )
+                        acceptCallId = deepLink?.acceptCallId.orEmpty(),
+                        onOpenPost = { id -> push(AppOverlay.PostDetail(id)) }
+                    ) }
 
                     is AppOverlay.AiChat -> AiChatScreen(
                         botId = overlay.botId,
@@ -596,6 +599,11 @@ private fun ForYouMainShell(
                                 }
                             }
                         }
+                    )
+
+                    is AppOverlay.PostDetail -> com.example.ui.screens.PostDetailScreen(
+                        postId = overlay.postId, me = me, viewModel = viewModel, onBack = pop,
+                        onOpenProfile = { uid -> push(AppOverlay.FriendProfile(uid)) }
                     )
 
                     is AppOverlay.ShayariFeed -> ShayariFeedScreen(
