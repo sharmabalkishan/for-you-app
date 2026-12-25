@@ -135,7 +135,8 @@ class WebRtcCallClient private constructor(
                 (receiver.track() as? AudioTrack)?.apply {
                     setEnabled(true)
                     setVolume(1.0)
-                }
+                    Log.i(TAG, "REMOTE_AUDIO onAddTrack enabled=${enabled()} volume=1.0")
+                } ?: Log.w(TAG, "REMOTE_AUDIO onAddTrack received no audio track")
             }
             override fun onTrack(transceiver: org.webrtc.RtpTransceiver) {
                 // Explicitly enable the incoming audio track so remote playout is
