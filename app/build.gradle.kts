@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.foryou.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 7
-    versionName = "1.3.1"
+    versionCode = 8
+    versionName = "1.4.0"
     // Read the CI/local environment directly; .env.example intentionally does not declare this key,
     // preventing the Secrets Gradle Plugin from generating a duplicate empty BuildConfig field.
     val meteredTurnApiKey = (System.getenv("METERED_TURN_API_KEY") ?: "").trim()
@@ -118,6 +118,10 @@ dependencies {
   implementation(libs.firebase.auth)
   implementation(libs.firebase.messaging)
   implementation(libs.webrtc)
+  implementation("androidx.media3:media3-transformer:1.8.0")
+  implementation("androidx.media3:media3-effect:1.8.0")
+  implementation("androidx.media3:media3-exoplayer:1.8.0")
+  implementation("androidx.media3:media3-ui:1.8.0")
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)

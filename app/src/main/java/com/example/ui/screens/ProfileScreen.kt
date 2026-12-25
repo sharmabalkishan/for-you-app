@@ -260,6 +260,9 @@ fun ProfileScreen(
             }
 
             item(span = { GridItemSpan(3) }) {
+                com.example.ui.screens.stories.StoryHighlightsRow(viewModel.storyV2Repo,me.userId,me.userId,true)
+            }
+            item(span = { GridItemSpan(3) }) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (savedTab) OutlinedButton(onClick = { savedTab = false }, modifier = Modifier.weight(1f)) { Text("Posts") }
                     else Button(onClick = { savedTab = false }, modifier = Modifier.weight(1f)) { Text("Posts") }

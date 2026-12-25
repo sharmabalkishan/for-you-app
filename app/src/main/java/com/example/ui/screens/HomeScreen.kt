@@ -68,7 +68,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -90,6 +92,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.FeedMediaPolicy
+import com.example.core.FeedViewportPolicy
+import com.example.core.VisibleFeedItem
 import com.example.core.MediaUtils
 import com.example.data.model.AiCompanions
 import com.example.data.model.Post
@@ -124,13 +129,16 @@ fun HomeScreen(
     openPostId: String? = null,
     onPostOpened: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
-    clipsOnly: Boolean = false
+    clipsOnly: Boolean = false,
+    onComposeStory: (() -> Unit)? = null,
+    onOpenStoryV2: (List<com.example.data.model.StoryV2>, Int) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     val postsState by viewModel.feedPostsState.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
+    val refreshGeneration by viewModel.feedRefreshGeneration.collectAsStateWithLifecycle()
     val stories by viewModel.storiesState.collectAsStateWithLifecycle()
     val storyError by viewModel.storyError.collectAsStateWithLifecycle()
     val savedIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
@@ -146,6 +154,7 @@ fun HomeScreen(
         val loadedPosts = (postsState as? UiState.Success)?.data ?: return@LaunchedEffect
         val friendIds = viewModel.friendUidsFrom(friendships)
         val match = loadedPosts.firstOrNull { it.id == requestedId &&
+            FeedMediaPolicy.hasSupportedMedia(it.mediaType, it.mediaUrls) &&
             (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in friendIds)) }
         if (match != null) {
             openedPost = match
@@ -156,9 +165,14 @@ fun HomeScreen(
         }
     }
 
+    val storyV2Repo = viewModel.storyV2Repo
     val friendUids = remember(friendships) { viewModel.friendUidsFrom(friendships) }
     val blockedUids = remember(blockedUsers) { blockedUsers.map { it.blockedUid }.toSet() }
 
+    val v2Flow = remember(me.userId, friendUids, refreshGeneration) { storyV2Repo.observeTray(me.userId, friendUids) }
+    val v2Stories by v2Flow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val mutedFlow = remember(me.userId){storyV2Repo.muted(me.userId)}
+    val mutedV2 by mutedFlow.collectAsStateWithLifecycle(initialValue = emptySet())
     var commentTargetPost by remember { mutableStateOf<Post?>(null) }
     var shareTargetPost by remember { mutableStateOf<Post?>(null) }
     var deleteTargetPost by remember { mutableStateOf<Post?>(null) }
@@ -194,6 +208,15 @@ fun HomeScreen(
                 (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in friendUids))
         }.sortedBy { it.createdAt?.toDate()?.time ?: 0L }.groupBy { it.authorId }.values.flatten()
     }
+    val activeV2Stories = remember(v2Stories, blockedUids, storyClock) {
+        v2Stories.filter { it.authorId !in blockedUids && it.isActive(storyClock) }
+            .distinctBy { it.id }
+            .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+            .groupBy { it.authorId }.values.flatten()
+    }
+    val activeStoryAuthors = remember(visibleStories, activeV2Stories) {
+        (visibleStories.map { it.authorId } + activeV2Stories.map { it.authorId }).toSet()
+    }
     val ownStories = visibleStories.filter { it.authorId == me.userId }
     val friendStories = visibleStories.filter { it.authorId != me.userId }.distinctBy { it.authorId }
     fun openStories(author: String) {
@@ -204,6 +227,29 @@ fun HomeScreen(
         }
     }
     fun addStory() = storyPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+
+    val filteredPosts = remember(postsState, hiddenIds, blockedUids, friendUids, me.userId, clipsOnly) {
+        (postsState as? UiState.Success)?.data.orEmpty().filter { post ->
+            FeedMediaPolicy.hasSupportedMedia(post.mediaType, post.mediaUrls) &&
+                post.id !in hiddenIds && post.authorId !in blockedUids &&
+                (post.authorId == me.userId || post.audience == "public" ||
+                    (post.audience == "friends" && post.authorId in friendUids)) &&
+                (!clipsOnly || post.mediaType == "video")
+        }.distinctBy { it.id }
+    }
+    val videoPostIds = remember(filteredPosts) { filteredPosts.filter { it.mediaType == "video" }.map { it.id }.toSet() }
+    val primaryVideoId by remember(listState, videoPostIds) {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            FeedViewportPolicy.select(
+                layout.visibleItemsInfo.mapNotNull { item ->
+                    (item.key as? String)?.takeIf { it in videoPostIds }?.let { VisibleFeedItem(it, item.offset, item.size) }
+                }, layout.viewportStartOffset, layout.viewportEndOffset
+            )
+        }
+    }
+    val mediaObscured = openedPost != null || commentTargetPost != null || shareTargetPost != null ||
+        deleteTargetPost != null || reportTargetPost != null || storyCaptionDialogUri != null
 
     PullToRefreshBox(
         isRefreshing = refreshing,
@@ -225,8 +271,24 @@ fun HomeScreen(
             contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp, start = 9.dp, end = 9.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-            // 1. Stories Row
-            if (!clipsOnly) item(key = "stories_row") {
+            item(key = "feed_refresh") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (refreshing) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    TextButton(onClick = viewModel::refreshHome, enabled = !refreshing,
+                        modifier = Modifier.testTag("feed_refresh_button")) {
+                        Text(if (refreshing) "Refreshing…" else "Refresh")
+                    }
+                }
+            }
+            if (!clipsOnly && onComposeStory != null) item(key = "stories_v2") {
+                com.example.ui.screens.stories.StoriesTray(me,activeV2Stories.filter { it.authorId !in mutedV2 },storyV2Repo,onComposeStory,onOpenStoryV2)
+            }
+            // Legacy stories remain readable by older installed clients.
+            if (!clipsOnly && (onComposeStory == null || visibleStories.isNotEmpty())) item(key = "stories_row") {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = Color(0xFFFFFCF7),
@@ -237,7 +299,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         // First item: Your Story + plus icon
-                        item(key = "your_story") {
+                        if(onComposeStory == null || ownStories.isNotEmpty()) item(key = "your_story") {
                             Column(
                                 modifier = Modifier
                                     .width(72.dp)
@@ -274,7 +336,7 @@ fun HomeScreen(
                                 }
                                 Spacer(modifier = Modifier.height(5.dp))
                                 Text(
-                                    text = "Your Story",
+                                    text = if(onComposeStory == null) "Your Story" else "Earlier story",
                                     fontSize = 11.sp,
                                     color = SoftLoveDarkText,
                                     fontWeight = FontWeight.Medium,
@@ -332,17 +394,14 @@ fun HomeScreen(
                     item {
                         EmptyStateCard(
                             title = "Could not load feed",
-                            subtitle = state.message
+                            subtitle = state.message,
+                            actionLabel = "Retry",
+                            onAction = viewModel::refreshHome
                         )
                     }
                 }
                 is UiState.Success -> {
-                    val filtered = state.data.filter { post ->
-                        post.id !in hiddenIds &&
-                            post.authorId !in blockedUids &&
-                            (post.authorId == me.userId || post.audience == "public" || (post.audience == "friends" && post.authorId in friendUids)) &&
-                            (!clipsOnly || post.mediaType == "video")
-                    }
+                    val filtered = filteredPosts
                     if (filtered.isEmpty()) {
                         item {
                             EmptyStateCard(
@@ -359,9 +418,23 @@ fun HomeScreen(
                                 viewer = me,
                                 isSaved = post.id in savedIds,
                                 viewModel = viewModel,
+                                autoPlayVideo = !mediaObscured && primaryVideoId == post.id,
                                 onPostTapped = { openedPost = post },
                                 onOpenComments = { commentTargetPost = post },
                                 onOpenProfile = { onOpenProfile(post.authorId) },
+                                hasActiveStory = post.authorId in activeStoryAuthors,
+                                onOpenAuthorAvatar = {
+                                    val now = System.currentTimeMillis()
+                                    val activeV2 = activeV2Stories.filter { it.isActive(now) }
+                                    val v2Index = activeV2.indexOfFirst { it.authorId == post.authorId }
+                                    val active = visibleStories.filter { it.expiresAtMillis > now }
+                                    val index = active.indexOfFirst { it.authorId == post.authorId }
+                                    if (v2Index >= 0) onOpenStoryV2(activeV2, v2Index)
+                                    else if (index >= 0) {
+                                        seenStoryIds = ArrayList((seenStoryIds + active[index].id).distinct())
+                                        onOpenStory(active, index)
+                                    } else onOpenProfile(post.authorId)
+                                },
                                 onCopyLink = {
                                     if (post.audience == "private") viewModel.showToast("Private posts cannot be shared.")
                                     else {
@@ -608,8 +681,12 @@ fun PostFeedCard(
     onCopyLink: () -> Unit,
     onShare: () -> Unit,
     onReport: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    hasActiveStory: Boolean = false,
+    onOpenAuthorAvatar: () -> Unit = onOpenProfile,
+    autoPlayVideo: Boolean = false
 ) {
+    if (!FeedMediaPolicy.hasSupportedMedia(post.mediaType, post.mediaUrls)) return
     val scope = rememberCoroutineScope()
     val likesFlow = remember(post.id) { viewModel.socialRepo.observePostLikes(post.id) }
     val likedBy by likesFlow.collectAsStateWithLifecycle(initialValue = emptySet())
@@ -685,9 +762,7 @@ fun PostFeedCard(
     )
 
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onPostTapped() },
+        modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(15.dp),
         color = Color(0xFFFFFCF7),
         border = BorderStroke(1.dp, Color(0xFFE0DACF)),
@@ -705,12 +780,14 @@ fun PostFeedCard(
                     name = post.authorName,
                     photoUrl = post.authorPhotoUrl,
                     size = 38.dp,
-                    modifier = Modifier.clickable { onOpenProfile() }
+                    showStoryRing = hasActiveStory,
+                    modifier = Modifier.testTag("post_avatar_${post.id}").clickable { onOpenAuthorAvatar() }
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(
                     modifier = Modifier
                         .weight(1f)
+                        .testTag("post_author_${post.id}")
                         .clickable { onOpenProfile() }
                 ) {
                     Text(
@@ -729,6 +806,8 @@ fun PostFeedCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Text(MediaUtils.formatRelativeTime(post.createdAt?.toDate()?.time ?: 0L),
+                        style = MaterialTheme.typography.labelSmall, color = SoftLoveSecondaryText)
                     if (post.location.isNotBlank()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
@@ -781,7 +860,8 @@ fun PostFeedCard(
                                 menuExpanded = false
                                 scope.launch {
                                     viewModel.socialRepo.hidePost(post.id)
-                                    viewModel.showToast("Post hidden from feed.")
+                                        .onSuccess { viewModel.showToast("Post hidden from feed.") }
+                                        .onFailure { viewModel.showToast(it.localizedMessage ?: "Could not hide post.") }
                                 }
                             }
                         )
@@ -798,29 +878,50 @@ fun PostFeedCard(
                 }
             }
 
-            // CENTER: Media carousel or soft romantic text card
+            // CENTER: Media only; use actual photo dimensions rather than a decorative square.
             if (post.mediaUrls.isNotEmpty()) {
                 val pagerState = rememberPagerState(pageCount = { post.mediaUrls.size })
+                val aspectRatios = remember(post.id, post.mediaUrls) { mutableStateMapOf<Int, Float>() }
+                val mediaRatio = if (post.mediaType == "video") 4f / 5f else aspectRatios[pagerState.currentPage] ?: 1f
+                var videoMuted by remember(post.id, autoPlayVideo) { mutableStateOf(true) }
+                var videoPaused by remember(post.id, autoPlayVideo) { mutableStateOf(false) }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .background(Color(0xFFEDE7DC))
-                        .pointerInput(post.id, isLiked, likeInFlight) {
+                        .aspectRatio(mediaRatio)
+                        .pointerInput(post.id, isLiked, likeInFlight, autoPlayVideo) {
                             detectTapGestures(
-                                onTap = { onPostTapped() },
+                                onTap = {
+                                    if (post.mediaType == "video" && autoPlayVideo) videoMuted = !videoMuted
+                                    else onPostTapped()
+                                },
                                 onDoubleTap = { if (!isLiked) performLike(); showHeart = true }
                             )
                         }
                 ) {
                     HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
-                        if (post.mediaType == "video") Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("▶ Play clip", color = SoftLoveDarkText, fontWeight = FontWeight.Bold) }
-                        else MediaImage(
+                        if (post.mediaType == "video") {
+                            if (autoPlayVideo && page == pagerState.currentPage) {
+                                InlineFeedVideo(post.mediaUrls[page], muted = videoMuted, paused = videoPaused, modifier = Modifier.fillMaxSize())
+                            } else Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+                                Text("▶ Play clip", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        } else MediaImage(
                             mediaUrl = post.mediaUrls[page],
                             contentDescription = "Post photo ${page + 1}",
                             modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop
+                            contentScale = ContentScale.Fit,
+                            onImageDimensions = { width, height ->
+                                if (width > 0 && height > 0) aspectRatios[page] =
+                                    (width.toFloat() / height.toFloat()).coerceIn(0.5f, 2.4f)
+                            }
                         )
+                    }
+                    if (post.mediaType == "video" && autoPlayVideo) {
+                        Row(Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = .65f))) {
+                            TextButton(onClick = { videoPaused = !videoPaused }) { Text(if (videoPaused) "Play" else "Pause", color = Color.White) }
+                            TextButton(onClick = { videoMuted = !videoMuted }) { Text(if (videoMuted) "Unmute" else "Mute", color = Color.White) }
+                        }
                     }
                     if (showHeart) Icon(Icons.Filled.Favorite, contentDescription = "Liked", tint = Color.White,
                         modifier = Modifier.align(Alignment.Center).size(72.dp))
@@ -844,18 +945,6 @@ fun PostFeedCard(
                             }
                         }
                     }
-                }
-            } else if (post.caption.isNotBlank()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = post.caption,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = SoftLoveDarkText
-                    )
                 }
             }
 
@@ -982,7 +1071,6 @@ fun PostFeedCard(
                             .clickable { onOpenComments() }
                     )
                 }
-                Text(MediaUtils.formatRelativeTime(post.createdAt?.toDate()?.time ?: 0L), style = MaterialTheme.typography.labelSmall, color = SoftLoveSecondaryText)
             }
         }
     }
@@ -1155,7 +1243,10 @@ internal fun CommentsSheet(
                                 if (target?.botComment == true) {
                                     viewModel.aiRepo.generateAndPostBotReply(me, post, target, txt)
                                 }
-                            }.onFailure { viewModel.showToast("Failed to post comment.") }
+                            }.onFailure {
+                                if (input.isBlank()) { input = txt; replyTarget = target }
+                                viewModel.showToast("Failed to post comment. Please retry.")
+                            }
                             sending = false
                         }
                     }
@@ -1215,3 +1306,4 @@ private fun CommentRow(
         }
     }
 }
+
