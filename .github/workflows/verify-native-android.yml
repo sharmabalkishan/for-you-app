@@ -2,7 +2,7 @@ name: Verify native Android app
 # Safe CI only: debug build, unit tests, Firestore emulator rules, and Functions syntax; no release or deployment.
 on:
   push:
-    branches: [fix/restore-social-features-dec-2026, fix/two-way-voice-audio-diagnostics, fix/voice-audio-route-and-rtp-diagnostics, fix/voice-playout-route-and-permission-diagnostics]
+    branches: [fix/restore-social-features-dec-2026, fix/two-way-voice-audio-diagnostics, fix/voice-audio-route-and-rtp-diagnostics, fix/voice-playout-route-and-permission-diagnostics, fix/friend-request-permission-denied]
   pull_request:
     branches: [main]
   workflow_dispatch:
