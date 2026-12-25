@@ -219,6 +219,7 @@ fun IndividualChatScreen(
     var activeCallId by remember(chatId) { mutableStateOf<String?>(null) }
     var isStartingCall by remember(chatId) { mutableStateOf(false) }
     var callStatus by remember { mutableStateOf("idle") }
+    var isOutgoingCall by remember(chatId) { mutableStateOf(false) }
     var callError by remember { mutableStateOf<String?>(null) }
     var muted by remember { mutableStateOf(false) }
     var callSession by remember { mutableStateOf<FirebaseWebRtcCallSession?>(null) }
@@ -244,8 +245,11 @@ fun IndividualChatScreen(
         }
     }
 
-    DisposableEffect(callStatus) {
-        val ringing = callStatus == "connecting" || callStatus == "ringing"
+    DisposableEffect(callStatus, isOutgoingCall) {
+        // Ringback belongs only to the caller. The receiver's ringtone is the
+        // incoming-call notification sound; never play a second ringtone while
+        // the receiver is already answering/connecting.
+        val ringing = isOutgoingCall && (callStatus == "connecting" || callStatus == "ringing")
         val tone = if (ringing) runCatching { ToneGenerator(AudioManager.STREAM_VOICE_CALL, 75) }.getOrNull() else null
         tone?.startTone(ToneGenerator.TONE_SUP_RINGTONE, 60_000)
         onDispose { runCatching { tone?.stopTone(); tone?.release() } }
@@ -278,9 +282,12 @@ fun IndividualChatScreen(
         scope.launch {
             try {
                 if (incoming != null) {
+                    isOutgoingCall = false
                     // Accept first, then create the receiver peer and subscribe to
                     // signaling. Keep the call screen alive for the whole handshake.
                     viewModel.callRepo.updateStatus(incoming.id, "accepted")
+                    (context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
+                        .cancel(("call_${incoming.id}").hashCode())
                     activeCallId = incoming.id
                     callStatus = "connecting"
                     callError = null
@@ -292,6 +299,7 @@ fun IndividualChatScreen(
                     callSession = session
                     session.connect()
                 } else {
+                    isOutgoingCall = true
                     val id = viewModel.callRepo.startCall(chatId, otherUid, "audio")
                     activeCallId = id
                     callStatus = "connecting"
