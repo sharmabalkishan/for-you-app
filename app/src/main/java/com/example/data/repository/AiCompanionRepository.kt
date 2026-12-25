@@ -15,10 +15,9 @@ import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -66,26 +65,18 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    private fun createModel(
-        modelName: String,
-        level: ThinkingLevel,
-        systemPrompt: String
-    ): GenerativeModel = Firebase.ai.generativeModel(
-        modelName = modelName,
-        generationConfig = generationConfig {
-            thinkingConfig = thinkingConfig {
-                thinkingLevel = level
-            }
-        },
-        systemInstruction = content { text(systemPrompt) }
-    )
+    private fun createModel(modelName: String, systemPrompt: String): GenerativeModel =
+        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
+            modelName = modelName,
+            systemInstruction = content { text(systemPrompt) }
+        )
 
     private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (e is RequestTimeoutException || e is QuotaExceededException || (e is IllegalStateException && e.message == "AI returned an empty response.")) return true
         if (e is ServerException) {
             val message = e.message.orEmpty().lowercase()
             if ("app check" in message || NON_TRANSIENT_REGEX.containsMatchIn(message)) return false
-            return TRANSIENT_REGEX.containsMatchIn(message) ||
+            return TRANSIENT_REGEX.containsMatchIn(message) || "not found" in message || "not supported" in message || "404" in message ||
                 TRANSIENT_PHRASES.any { it in message }
         }
         return false
@@ -107,7 +98,11 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
             if (!isTransientAiFailure(e)) throw e
             Log.w(TAG, "Primary model transient error; failing over to flash-lite", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+        return try { withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) } }
+        catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            throw IllegalStateException("AI response timed out. Please try again.", e)
+        }
     }
 
     fun observeAiMessages(userId: String, botId: String): Flow<List<AiMessage>> =
@@ -151,25 +146,29 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
         }
 
         val prompt = systemPromptFor(botId, userName)
-        val primary = createModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, prompt)
-        val fallback = createModel("gemini-3.8-flash", ThinkingLevel.LOW, prompt)
 
-        val chatHistory = history.takeLast(14).map { msg ->
-            content(if (msg.role == "model") "model" else "user") { text(msg.text) }
+        // A welcome-model turn or failed previous request can leave Firestore history
+        // non-alternating. Send a bounded transcript as a single user turn so no
+        // model prefill or invalid chat-history roles reach Gemini.
+        val transcript = history.takeLast(14).joinToString("\n") { msg ->
+            "${if (msg.role == "model") "Companion" else "User"}: ${msg.text.take(1200)}"
         }
+        val requestText = "Previous conversation (context only):\n$transcript\n\nLatest user message:\n$clean"
 
         return try {
+            val primary = createModel("gemini-3.5-flash-lite", prompt)
+            val fallback = createModel("gemini-3.8-flash", prompt)
             val fullReply = runWithFallback(primary, fallback) { model ->
-                val chat = model.startChat(history = chatHistory)
                 val acc = StringBuilder()
-                chat.sendMessageStream(clean).collect { chunk ->
+                onPartialReply("")
+                model.generateContentStream(requestText).collect { chunk ->
                     val delta = chunk.text
                     if (!delta.isNullOrEmpty()) {
                         acc.append(delta)
                         onPartialReply(acc.toString())
                     }
                 }
-                acc.toString().trim()
+                acc.toString().trim().ifBlank { throw IllegalStateException("AI returned an empty response.") }
             }
 
             if (fullReply.isBlank()) {
@@ -191,7 +190,12 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "AI companion error for $botId", e)
-            Result.failure(e)
+            val reason = e.message.orEmpty().lowercase()
+            Result.failure(IllegalStateException(when {
+                "app check" in reason || "appcheck" in reason || "403" in reason -> "AI service authentication failed. Update For You and try again."
+                "quota" in reason || "429" in reason -> "Free AI limit reached. Try again later."
+                else -> "AI reply unavailable. Please try again shortly."
+            }, e))
         }
     }
 
@@ -208,9 +212,9 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
             Write ONE completely original, heartfelt 2 to 4 line Shayari in natural Hindi (Devanagari script) with gentle romantic/poetic warmth.
             Return ONLY the Shayari lines — no title, no quotes, no explanation.
         """.trimIndent()
-        val primary = createModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, sys)
-        val fallback = createModel("gemini-3.8-flash", ThinkingLevel.LOW, sys)
         return try {
+            val primary = createModel("gemini-3.5-flash-lite", sys)
+            val fallback = createModel("gemini-3.8-flash", sys)
             val text = runWithFallback(primary, fallback) { model ->
                 model.generateContent("Write a fresh original Shayari in category: $category. Today IST date: ${todayIstDateKey()}.").text.orEmpty().trim()
             }
@@ -229,12 +233,13 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
      * Uses deterministic Firestore document IDs (`daily_sanvi_YYYY-MM-DD`, `daily_jordan_YYYY-MM-DD`)
      * so concurrent launches or retries can NEVER create duplicate daily posts.
      */
-    suspend fun ensureDailyBotShayariPosts(me: UserProfile) {
+    suspend fun ensureDailyBotShayariPosts(me: UserProfile): Boolean {
         val dateKey = todayIstDateKey()
-        val daySeed = dateKey.hashCode().let { if (it < 0) -it else it }
+        val daySeed = dateKey.hashCode() and Int.MAX_VALUE
+        var allPublished = true
         val bots = listOf(
             AiCompanions.SANVI to ShayariCategories[daySeed % ShayariCategories.size],
-            AiCompanions.JORDAN to ShayariCategories[(daySeed + 4) % ShayariCategories.size]
+            AiCompanions.JORDAN to ShayariCategories[((daySeed.toLong() + 4) % ShayariCategories.size).toInt()]
         )
 
         bots.forEach { (bot, category) ->
@@ -244,9 +249,10 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
                 val existing = docRef.get().await()
                 if (existing.exists()) return@forEach
 
-                val aiResult = generateOriginalShayari(bot.id, category)
-                val shayariText = aiResult.getOrNull()?.takeIf { it.isNotBlank() }
-                    ?: fallbackShayariFor(bot.id, daySeed)
+                val aiResult = try { generateOriginalShayari(bot.id, category).getOrNull() }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { null }
+                val shayariText = aiResult?.takeIf { it.isNotBlank() } ?: fallbackShayariFor(bot.id, daySeed)
 
                 val payload = mapOf(
                     "authorId" to me.userId,
@@ -268,13 +274,17 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                docRef.set(payload).await()
+                db.runTransaction { transaction ->
+                    if (!transaction.get(docRef).exists()) transaction.set(docRef, payload)
+                }.await()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                allPublished = false
                 Log.w(TAG, "Daily Shayari publish skipped for ${bot.id}: ${e.message}")
             }
         }
+        return allPublished
     }
 
     /**
@@ -340,8 +350,8 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
                 Use natural Hindi (Devanagari) mixed naturally with simple English where fitting. Do not repeat clichés.
                 Return ONLY the comment text.
             """.trimIndent()
-            val primary = createModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, sys)
-            val fallback = createModel("gemini-3.8-flash", ThinkingLevel.LOW, sys)
+            val primary = createModel("gemini-3.5-flash-lite", sys)
+            val fallback = createModel("gemini-3.8-flash", sys)
             val promptText = "Post author: ${post.authorName}\nCategory: ${post.category.ifBlank { "General" }}\nPost text: ${post.caption.ifBlank { "Photo post" }}"
             val commentText = runWithFallback(primary, fallback) { model ->
                 model.generateContent(promptText).text.orEmpty().trim()
@@ -391,8 +401,8 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
                 A user replied to your public comment on a post. Respond warmly, naturally, and contextually in 1 short sentence (max 160 chars) using Hindi (Devanagari) and/or English.
                 Return ONLY the reply text.
             """.trimIndent()
-            val primary = createModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, sys)
-            val fallback = createModel("gemini-3.8-flash", ThinkingLevel.LOW, sys)
+            val primary = createModel("gemini-3.5-flash-lite", sys)
+            val fallback = createModel("gemini-3.8-flash", sys)
             val promptText = "Post: ${post.caption.take(300)}\nYour comment: ${botComment.text}\n${me.fullName}'s reply: $userReplyText"
             val replyText = runWithFallback(primary, fallback) { model ->
                 model.generateContent(promptText).text.orEmpty().trim()
@@ -455,7 +465,7 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
                 "चाँदनी भी फीकी लगे तेरी मुस्कान के आगे,\nसारी खुशियाँ छोटी लगें तेरे साथ के आगे।"
             )
         }
-        return pool[seed % pool.size]
+        return pool[(seed and Int.MAX_VALUE) % pool.size]
     }
 
     companion object {

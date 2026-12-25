@@ -37,6 +37,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.retryWhen
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -92,6 +94,7 @@ class MainViewModel(
         viewModelScope.launch {
             try {
                 socialRepo.refreshHome(currentUserId)
+                (profileState.value as? UiState.Success)?.data?.let(::ensureDailyBotShayari)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { showToast("Could not refresh: check your connection.") }
             finally {
@@ -122,9 +125,18 @@ class MainViewModel(
     val myPostsState: StateFlow<List<Post>> =
         socialRepo.observeMyPosts(currentUserId).toSafeStateFlow("MyPosts", emptyList())
 
+    private val _storyError = MutableStateFlow<String?>(null)
+    val storyError = _storyError.asStateFlow()
     val storiesState: StateFlow<List<Story>> =
         refreshGeneration.flatMapLatest {
-            socialRepo.observeActiveStories().catch { Log.w("MainVM", "Stories listener", it) }
+            socialRepo.observeActiveStories().map { stories -> _storyError.value = null; stories }
+                .retryWhen { error, attempt ->
+                    if (error is CancellationException) throw error
+                    _storyError.value = "Could not load stories. Retrying…"
+                    Log.w("MainVM", "Stories listener retry", error)
+                    delay((1_000L * (attempt + 1)).coerceAtMost(30_000L))
+                    true
+                }
         }.toSafeStateFlow("Stories", emptyList())
 
     val savedPostIdsState: StateFlow<Set<String>> =
@@ -200,9 +212,13 @@ class MainViewModel(
         )
     }
 
+    private var dailyBotJob: Job? = null
+    private var dailyBotDate: String? = null
     fun ensureDailyBotShayari(profile: UserProfile) {
-        viewModelScope.launch {
-            aiRepo.ensureDailyBotShayariPosts(profile)
+        val today = AiCompanionRepository.todayIstDateKey()
+        if (dailyBotJob?.isActive == true || dailyBotDate == today) return
+        dailyBotJob = viewModelScope.launch {
+            if (aiRepo.ensureDailyBotShayariPosts(profile)) dailyBotDate = today
         }
     }
 

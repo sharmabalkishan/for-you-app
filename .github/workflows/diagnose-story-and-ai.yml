@@ -48,24 +48,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: google-github-actions/auth@v2
-        id: auth
         with:
           project_id: for-you-f6027
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          token_format: access_token
       - name: Reuse or configure package-restricted free Android App Check key
-        env:
-          ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
         run: |
-          python3 - <<'PY'
+          python3 -m venv /tmp/appcheck-venv
+          /tmp/appcheck-venv/bin/pip -q install google-auth requests
+          /tmp/appcheck-venv/bin/python - <<'PY'
           import urllib.request, urllib.error, json, os, sys, time
+          import google.auth
+          from google.auth.transport.requests import Request
+          creds,_=google.auth.default(scopes=['https://www.googleapis.com/auth/cloud-platform'])
+          creds.refresh(Request())
           project='for-you-f6027'
           app='1:869563328434:android:7b7f2c2d526a7bb39c66ab'
           package='com.aistudio.foryou.app'
           cfg=f'https://firebaseappcheck.googleapis.com/v1/projects/869563328434/apps/{app}/recaptchaEnterpriseConfig'
           keys=f'https://recaptchaenterprise.googleapis.com/v1/projects/{project}/keys'
           def request(url,method='GET',body=None):
-              req=urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None, headers={'Authorization':'Bearer '+os.environ['ACCESS_TOKEN'],'Content-Type':'application/json'},method=method)
+              req=urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None, headers={'Authorization':'Bearer '+creds.token,'Content-Type':'application/json'},method=method)
               try:
                   with urllib.request.urlopen(req,timeout=30) as r:return r.status,json.load(r)
               except urllib.error.HTTPError as e:

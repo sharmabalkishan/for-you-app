@@ -422,9 +422,15 @@ class SocialRepository(
                     val participants = it.get("participantUids") as? List<*>
                     participants?.size == 2 && participants.contains(friendUid)
                 }
-            if (matches.isNotEmpty()) {
+            val acceptedRequests = db.collection("friendRequests").whereArrayContains("participantUids", uid)
+                .get(Source.SERVER).await().documents.filter { doc ->
+                    val participants = doc.get("participantUids") as? List<*>
+                    participants?.size == 2 && participants.contains(friendUid) && doc.getString("status") == "accepted"
+                }
+            if (matches.isNotEmpty() || acceptedRequests.isNotEmpty()) {
                 val batch = db.batch()
                 matches.forEach { batch.delete(it.reference) }
+                acceptedRequests.forEach { batch.update(it.reference, mapOf("status" to "unfriended", "updatedAt" to FieldValue.serverTimestamp())) }
                 batch.commit().await()
             }
             Result.success(Unit)
@@ -737,8 +743,10 @@ class SocialRepository(
             .snapshots()
             .map { snap ->
                 val now = System.currentTimeMillis()
-                snap.toObjects(Story::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    .filter { it.expiresAtMillis > now }
+                snap.documents.mapNotNull { doc ->
+                    try { doc.toObject(Story::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                    catch (e: Exception) { android.util.Log.w("Stories", "Skipping malformed story document", e); null }
+                }.filter { it.expiresAtMillis > now }
                     .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
             }
 

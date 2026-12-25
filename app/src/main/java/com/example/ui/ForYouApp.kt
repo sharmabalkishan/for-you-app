@@ -365,15 +365,21 @@ private fun ForYouMainShell(
     ) { /* Gracefully continue regardless of grant */ }
 
     LaunchedEffect(me.userId) {
+        viewModel.ensureDailyBotShayari(me)
         ForYouMessagingService.syncFcmToken(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
             if (!granted) notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        viewModel.ensureDailyBotShayari(me)
         viewModel.checkAndPlayScheduledGreeting(me)
     }
 
+    LaunchedEffect(me.userId) {
+        while (true) {
+            kotlinx.coroutines.delay(60_000)
+            viewModel.ensureDailyBotShayari(me)
+        }
+    }
     val chats by viewModel.chatsState.collectAsStateWithLifecycle()
     val incomingCalls by viewModel.incomingCallsState.collectAsStateWithLifecycle()
     val notifications by viewModel.notificationsState.collectAsStateWithLifecycle()

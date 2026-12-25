@@ -695,3 +695,47 @@ test("Shared post messages are readable by chat members only and reject missing/
   await assertFails(chat.collection("messages").doc("friends_leak").set({...payload,messageId:"friends_leak"}));
   await assertSucceeds(chat.collection("messages").doc("friends_ref").set({...payload,messageId:"friends_ref",sharedPost:{...payload.sharedPost,authorHandle:"",captionPreview:""}}));
 });
+
+test("Daily bot creation can check a missing deterministic post and cannot overwrite another author's post", async () => {
+  const a = testEnv.authenticatedContext(ALICE).firestore();
+  const b = testEnv.authenticatedContext(BOB).firestore();
+  const id = "daily_sanvi_2026_12_25";
+  const ref = a.collection("posts").doc(id);
+  const now = pastTs();
+  await assertSucceeds(ref.get());
+  await assertFails(a.collection("posts").doc("random_missing_post").get());
+  const post = {authorId:ALICE,authorName:"Sanvi",authorUsername:"sanvi.ai",caption:"A daily poem",mediaType:"text",audience:"public",postType:"shayari",botPost:true,botId:"sanvi",dailyKey:id,likesCount:0,commentsCount:0,createdAt:now,updatedAt:now};
+  await assertSucceeds(a.runTransaction(async t => { if (!(await t.get(ref)).exists) t.set(ref,post); }));
+  const bobRef=b.collection("posts").doc(id);
+  await assertSucceeds(bobRef.get());
+  await assertFails(bobRef.set({...post,authorId:BOB}));
+});
+
+test("Story listener sees newly shared story metadata; unfriend marks accepted request without deleting chat or story", async()=>{
+  const a=testEnv.authenticatedContext(ALICE).firestore();
+  const b=testEnv.authenticatedContext(BOB).firestore();
+  const now=pastTs();
+  const request=a.collection("friendRequests").doc("req_ab");
+  await assertSucceeds(request.set({fromUid:ALICE,toUid:BOB,status:"pending",participantUids:[ALICE,BOB],createdAt:now,updatedAt:now}));
+  const batch=b.batch();
+  batch.update(b.collection("friendRequests").doc("req_ab"),{status:"accepted",updatedAt:now});
+  batch.set(b.collection("friendships").doc(ALICE+"_"+BOB),{participantUids:[ALICE,BOB],createdAt:now});
+  await assertSucceeds(batch.commit());
+  const query=b.collection("stories").where("audience","in",["public","friends"]);
+  let unsubscribe=()=>{};
+  const event=new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(new Error("Story listener did not receive new story")),10000);
+    unsubscribe=query.onSnapshot(snapshot=>{if(snapshot.docs.some(d=>d.id==="new_story")){clearTimeout(timer);resolve();}},error=>{clearTimeout(timer);reject(error);});
+  });
+  try {
+    await assertSucceeds(a.collection("stories").doc("new_story").set({authorId:ALICE,authorName:"Alice",authorUsername:"alice",mediaUrl:"",caption:"Hello",audience:"friends",expiresAtMillis:Date.now()+86400000,createdAt:now}));
+    await event;
+  } finally { unsubscribe(); }
+  const remove=b.batch();
+  remove.delete(b.collection("friendships").doc(ALICE+"_"+BOB));
+  remove.update(b.collection("friendRequests").doc("req_ab"),{status:"unfriended",updatedAt:now});
+  await assertSucceeds(remove.commit());
+  const snapshot=await assertSucceeds(request.get());
+  if(snapshot.data().status!=="unfriended")throw new Error("Unfriend marker was not recorded");
+  await assertSucceeds(a.collection("stories").doc("new_story").get());
+});

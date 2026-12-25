@@ -132,6 +132,7 @@ fun HomeScreen(
     val postsState by viewModel.feedPostsState.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val stories by viewModel.storiesState.collectAsStateWithLifecycle()
+    val storyError by viewModel.storyError.collectAsStateWithLifecycle()
     val savedIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
     val hiddenIds by viewModel.hiddenPostIdsState.collectAsStateWithLifecycle()
     val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
@@ -167,6 +168,7 @@ fun HomeScreen(
     // Zero-permission Photo Picker for adding a 24h story
     var storyCaptionDialogUri by remember { mutableStateOf<String?>(null) }
     var storyCaption by remember { mutableStateOf("") }
+    var storyAudience by rememberSaveable { mutableStateOf("friends") }
     var uploadingStory by remember { mutableStateOf(false) }
 
     val storyPicker = rememberLauncherForActivityResult(
@@ -308,6 +310,9 @@ fun HomeScreen(
                     }
                 }
             }
+            if (!clipsOnly && storyError != null) item(key = "story_error") {
+                TextButton(onClick = viewModel::refreshHome) { Text(storyError.orEmpty()) }
+            }
 
             // 2. Social Feed (post creation lives exclusively in the top-left + Upload button)
             when (val state = postsState) {
@@ -394,6 +399,11 @@ fun HomeScreen(
                             .height(200.dp)
                             .clip(RoundedCornerShape(14.dp))
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { storyAudience = "friends" }) { Text(if (storyAudience == "friends") "✓ Friends" else "Friends") }
+                        TextButton(onClick = { storyAudience = "public" }) { Text(if (storyAudience == "public") "✓ Public" else "Public") }
+                    }
+                    Text(if (storyAudience == "friends") "Accepted friends can see this story." else "Signed-in For You users can see this story.", style = MaterialTheme.typography.bodySmall)
                     OutlinedTextField(
                         value = storyCaption,
                         onValueChange = { storyCaption = it },
@@ -415,7 +425,7 @@ fun HomeScreen(
                         val uriData = storyCaptionDialogUri ?: return@TextButton
                         uploadingStory = true
                         scope.launch {
-                            val res = viewModel.socialRepo.createStory(me, uriData, storyCaption)
+                            val res = viewModel.socialRepo.createStory(me, uriData, storyCaption, storyAudience)
                             uploadingStory = false
                             storyCaptionDialogUri = null
                             storyCaption = ""
