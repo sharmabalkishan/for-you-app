@@ -11,6 +11,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -41,6 +45,8 @@ class CallSignalingRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
 ) {
+    private val callPushScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private fun uid(): String = auth.currentUser?.uid
         ?: throw IllegalStateException("Please sign in before calling.")
 
@@ -82,9 +88,9 @@ class CallSignalingRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         ).await()
-        // Push is best-effort: Firestore remains the realtime signalling source,
-        // and a relay outage must never undo a successfully-created voice call.
-        try { sendIncomingCallPush(callId) } catch (_: Exception) { }
+        // Never block the caller UI on the push gateway. The Firestore call document
+        // is already live; the receiver observes it in realtime while push is best-effort.
+        callPushScope.launch { runCatching { sendIncomingCallPush(callId) } }
         return callId
     }
 
