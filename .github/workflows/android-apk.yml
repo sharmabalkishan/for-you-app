@@ -52,6 +52,8 @@ jobs:
         run: |
           set +x
           status=$(curl --silent --show-error --output /tmp/metered-turn-response.json --write-out '%{http_code}' --get --data-urlencode "apiKey=$METERED_TURN_API_KEY" "https://foryouvoice.metered.live/api/v1/turn/credentials")
+          fingerprint=$(printf %s "$METERED_TURN_API_KEY" | sha256sum | cut -c1-12)
+          echo "Metered TURN credential fingerprint: $fingerprint"
           echo "Metered TURN credential endpoint HTTP status: $status"
           if [ "$status" != "200" ]; then
             echo "Metered rejected the configured credential. Replace METERED_TURN_API_KEY with the API key shown under TURN Server > Credentials > the ForYou-Voice credential > Get credential > Show API Key. Do not use the account Secret Key."
