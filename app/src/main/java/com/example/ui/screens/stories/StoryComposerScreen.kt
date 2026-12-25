@@ -18,6 +18,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -41,6 +50,14 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
     val ctx=LocalContext.current; val scope=rememberCoroutineScope()
     var selected by rememberSaveable { mutableStateOf("") }; var video by rememberSaveable { mutableStateOf(false) }
     var capture by rememberSaveable { mutableStateOf("") }
+    var thumbnail by remember(selected,video){mutableStateOf<Bitmap?>(null)}
+    LaunchedEffect(selected,video){if(video&&selected.isNotBlank())thumbnail=withContext(Dispatchers.IO){
+        val r=MediaMetadataRetriever()
+        try{r.setDataSource(ctx,Uri.parse(selected));if(android.os.Build.VERSION.SDK_INT>=27)r.getScaledFrameAtTime(0,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,360,640)else r.getFrameAtTime(0)}
+        catch(_:Exception){null}finally{r.release()}
+    }}
+    DisposableEffect(thumbnail){val bitmap=thumbnail;onDispose{bitmap?.recycle()}}
+    var overlaySize by remember{mutableStateOf(IntSize.Zero)}
     var audience by rememberSaveable { mutableStateOf("followers") }; var fill by rememberSaveable { mutableStateOf(false) }
     var hd by rememberSaveable { mutableStateOf(false) }; var share by rememberSaveable { mutableStateOf(true) }
     var reshare by rememberSaveable { mutableStateOf(false) }; var gradient by rememberSaveable { mutableIntStateOf(0) }
@@ -86,7 +103,10 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
                 val uri=selected.takeIf { it.isNotBlank() }?.let(Uri::parse)
                 val content=if(text.isNotBlank()) text else if(repostId.isNotBlank()) "Shared story" else ""
                 val overlays=if(content.isBlank()) emptyList() else listOf(StoryOverlay(content,x,y,scale,angle,textColor,pill))
-                val result=if(video&&uri!=null) StoryMediaProcessor.video(ctx,uri,fill,hd) else StoryMediaProcessor.photo(ctx,uri,fill,overlays,palette.first.toArgb() to palette.second.toArgb(),zoom,dx,dy,hd)
+                val result=if(video&&uri!=null) {
+                    try { StoryMediaProcessor.video(ctx,uri,fill,hd,overlays) }
+                    catch(e:CancellationException){throw e}catch(e:Exception){if(!hd)throw e;stage="Retrying at 720p";hd=false;StoryMediaProcessor.video(ctx,uri,fill,false,overlays)}
+                } else StoryMediaProcessor.photo(ctx,uri,fill,overlays,palette.first.toArgb() to palette.second.toArgb(),zoom,dx,dy,hd)
                 prepared=result
                 val id=draft.ifBlank { UUID.randomUUID().toString().also { draft=it } }
                 repo.createDraft(id,me,result.type,if(fill) "cover" else "contain",audience,share,reshare,result.width,result.height,result.seconds,mentions.toList(),repostId)
@@ -101,16 +121,19 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
             TextButton(onClick=onBack,enabled=!busy){Text("Cancel")};Text("Create story",style=MaterialTheme.typography.titleLarge);Button(onClick=::publish,enabled=!busy){Text(if(draft.isNotBlank()) "Retry" else "Share")}
         }
-        BoxWithConstraints(Modifier.fillMaxWidth().heightIn(max=540.dp).aspectRatio(9f/16f).clip(RoundedCornerShape(16.dp)).background(Brush.linearGradient(listOf(palette.first,palette.second)))) {
+        BoxWithConstraints(Modifier.align(Alignment.CenterHorizontally).widthIn(max=300.dp).fillMaxWidth().aspectRatio(9f/16f).clip(RoundedCornerShape(16.dp)).background(Brush.linearGradient(listOf(palette.first,palette.second)))) {
             val pw=maxWidth;val ph=maxHeight
             if(selected.isNotBlank()&&!video) {
                 AsyncImage(model=Uri.parse(selected),contentDescription="Selected media",contentScale=if(fill) ContentScale.Crop else ContentScale.Fit,modifier=Modifier.fillMaxSize().graphicsLayer { scaleX=zoom;scaleY=zoom;translationX=dx*size.width;translationY=dy*size.height }.pointerInput(busy){detectTransformGestures { _,pan,z,_ -> if(!busy){zoom=(zoom*z).coerceIn(1f,3f);dx=(dx+pan.x/size.width).coerceIn(-.5f,.5f);dy=(dy+pan.y/size.height).coerceIn(-.5f,.5f)} }})
             }
-            if(video) Text("Video · first 15s · MP4",color=Color.White,modifier=Modifier.align(Alignment.Center))
+            if(video) {
+                thumbnail?.let{Image(it.asImageBitmap(),"Video first frame",Modifier.fillMaxSize(),contentScale=if(fill)ContentScale.Crop else ContentScale.Fit)}
+                Text("Video · first 15s · MP4",color=Color.White,modifier=Modifier.align(Alignment.BottomCenter).padding(8.dp))
+            }
             Box(Modifier.fillMaxSize().padding(start=pw*.055f,end=pw*.055f,top=ph*.14f,bottom=ph*.18f).border(1.dp,Color.White.copy(alpha=.6f),RoundedCornerShape(8.dp)))
             Text("Keep text inside this area",color=Color.White,fontSize=10.sp,modifier=Modifier.align(Alignment.TopCenter).padding(8.dp))
-            if(!video&&text.isNotBlank()) {
-                Text(text,color=Color(textColor),fontSize=20.sp,modifier=Modifier.offset(x=pw*x-48.dp,y=ph*y-18.dp).graphicsLayer{scaleX=scale;scaleY=scale;rotationZ=angle}.background(if(pill) Color.Black.copy(alpha=.6f) else Color.Transparent,RoundedCornerShape(9.dp)).padding(6.dp).pointerInput(busy){ detectTransformGestures { _,pan,z,r ->
+            if(text.isNotBlank()) {
+                Text(text,color=Color(textColor),fontSize=20.sp,modifier=Modifier.offset{IntOffset((pw.toPx()*x-overlaySize.width/2f).roundToInt(), (ph.toPx()*y-overlaySize.height/2f).roundToInt())}.onSizeChanged{overlaySize=it}.graphicsLayer{scaleX=scale;scaleY=scale;rotationZ=angle}.background(if(pill) Color.Black.copy(alpha=.6f) else Color.Transparent,RoundedCornerShape(9.dp)).padding(6.dp).pointerInput(busy){ detectTransformGestures { _,pan,z,r ->
                     if(!busy){val pos=StorySpec.clampOverlay(x+pan.x/(pw.toPx()),y+pan.y/(ph.toPx()));x=if(kotlin.math.abs(pos.first-.5f)<.025f) .5f else pos.first;y=pos.second;scale=(scale*z).coerceIn(.5f,2.5f);angle+=r}
                 } })
             }
@@ -120,14 +143,15 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
             OutlinedButton(onClick={camera(false)},enabled=!busy){Text("Camera")}
             OutlinedButton(onClick={camera(true)},enabled=!busy){Text("Video")}
         }
-        if(!video) {
+        run {
             OutlinedTextField(text,{text=it.take(120);draft=""},label={Text("Text / emoji")},modifier=Modifier.fillMaxWidth(),enabled=!busy)
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 gradients.forEachIndexed { i,g -> Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(Brush.linearGradient(listOf(g.first,g.second))).clickable(enabled=!busy){gradient=i;draft=""}.then(if(i==gradient) Modifier.border(2.dp,Color.White,RoundedCornerShape(8.dp)) else Modifier)) }
                 TextButton(onClick={textColor=if(textColor==android.graphics.Color.WHITE) android.graphics.Color.BLACK else android.graphics.Color.WHITE},enabled=!busy){Text("Color")}
                 TextButton(onClick={pill=!pill},enabled=!busy){Text("Pill")}
             }
-        } else Text("Long videos are trimmed to the first 15 seconds. Text editing is available for photo stories.",style=MaterialTheme.typography.bodySmall)
+        }
+        if(video) Text("Long videos are trimmed to the first 15 seconds. HD automatically falls back to 720p if needed.",style=MaterialTheme.typography.bodySmall)
         Row(verticalAlignment=Alignment.CenterVertically){Text("Fill media",Modifier.weight(1f));Switch(fill,{fill=it;draft=""},enabled=!busy)}
         Row(verticalAlignment=Alignment.CenterVertically){Text("1080 × 1920 HD (more data)",Modifier.weight(1f));Switch(hd,{hd=it;draft=""},enabled=!busy)}
         Text("Audience",style=MaterialTheme.typography.titleMedium)
@@ -137,7 +161,7 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
         Row(verticalAlignment=Alignment.CenterVertically){Text("Allow sharing",Modifier.weight(1f));Switch(share,{share=it;draft=""},enabled=!busy)}
         Row(verticalAlignment=Alignment.CenterVertically){Text("Allow resharing",Modifier.weight(1f));Switch(reshare,{reshare=it;draft=""},enabled=!busy)}
         if(busy){Text(stage);LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth())}
-        if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
+        if(error.isNotBlank()) {Text(error,color=MaterialTheme.colorScheme.error);if(draft.isNotBlank())TextButton(onClick={draft="";error=""},enabled=!busy){Text("Start a new upload")}}
     }
     if(picks) AlertDialog(onDismissRequest={picks=false},title={Text("Close friends")},text={
         Column(Modifier.heightIn(max=340.dp).verticalScroll(rememberScrollState())) {

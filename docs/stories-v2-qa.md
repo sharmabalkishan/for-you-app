@@ -29,7 +29,7 @@ This feature branch descends from the approved version 7 social-fix base. No pac
 
 ## Explicit scope and remaining limitations
 - Friends maps to the existing mutual friendship graph, not a new follower network.
-- Photo/text overlay is baked into image; current editor supports movable text/emoji, color and pill, not a full sticker library, brush or multiple independently styled overlays. Video contain uses letterbox (not blurred video backdrop), and video captions/overlays are not baked. Long videos trim to 15s rather than split. HD export on codecs/devices that support it.
+- Photo/text overlay is baked into image, and video uses a Media3 static bitmap overlay; current editor supports movable text/emoji, color and pill, not a full sticker library, brush or multiple independently styled overlays. Video contain uses letterbox (not blurred video backdrop), and the composer previews the video first frame instead of full playback. Long videos trim to 15s rather than split. HD export on codecs/devices that support it.
 - Viewer discovery queries carry metadata only; actual media is checked server-side. Expired metadata may remain in Firestore until administrative cleanup; relay opportunistically removes old objects on uploads. No scheduled cleanup or account highlights in this branch. Expired content never receives a new signed media URL.
 - Share counts represent distinct sharers, not every sent DM. Repost is a restricted live reference to the original, not a permanent copy. No private story media or author-name preview is embedded in DM documents.
 - Physical-device acceptance and production deployment are mandatory before calling the update complete.

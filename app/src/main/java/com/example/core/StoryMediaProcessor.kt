@@ -10,6 +10,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.OverlayEffect
 import androidx.media3.transformer.*
 import com.example.data.model.StorySpec
 import kotlinx.coroutines.Dispatchers
@@ -49,12 +51,14 @@ object StoryMediaProcessor {
         val left = (w - bw)/2 + dx*w; val top = (h - bh)/2 + dy*h
         canvas.drawBitmap(src, null, RectF(left, top, left+bw, top+bh), paint)
     }
-    private fun canvas(src: Bitmap?, w: Int, h: Int, fill: Boolean, overlays: List<StoryOverlay>, gradient: Pair<Int,Int>, zoom: Float, dx: Float, dy: Float): Bitmap {
+    private fun canvas(src: Bitmap?, w: Int, h: Int, fill: Boolean, overlays: List<StoryOverlay>, gradient: Pair<Int,Int>, zoom: Float, dx: Float, dy: Float, transparent: Boolean = false): Bitmap {
         val result = Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
         val c = Canvas(result)
         val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        p.shader = LinearGradient(0f,0f,w.toFloat(),h.toFloat(),gradient.first,gradient.second,Shader.TileMode.CLAMP)
-        c.drawRect(0f,0f,w.toFloat(),h.toFloat(),p); p.shader = null
+        if(!transparent) {
+            p.shader = LinearGradient(0f,0f,w.toFloat(),h.toFloat(),gradient.first,gradient.second,Shader.TileMode.CLAMP)
+            c.drawRect(0f,0f,w.toFloat(),h.toFloat(),p); p.shader = null
+        }
         if (src != null) {
             // A deliberately tiny background texture yields soft bokeh without a costly blur pass.
             val tiny = Bitmap.createScaledBitmap(src, 12, 12, true)
@@ -99,7 +103,7 @@ object StoryMediaProcessor {
             PreparedStory(media,thumb,if(uri==null) "text" else "image",5,w,h)
         } catch(e: Throwable) { media.delete(); thumb.delete(); throw e }
     }
-    suspend fun video(ctx: Context, uri: Uri, fill: Boolean, hd: Boolean): PreparedStory {
+    suspend fun video(ctx: Context, uri: Uri, fill: Boolean, hd: Boolean, overlays: List<StoryOverlay> = emptyList()): PreparedStory {
         val w = if(hd) 1080 else 720; val h = if(hd) 1920 else 1280
         val duration = withContext(Dispatchers.IO) {
             val r = MediaMetadataRetriever()
@@ -108,12 +112,17 @@ object StoryMediaProcessor {
         require(duration > 0) { "Invalid video" }
         val end = min(15_000L,duration)
         val output = cache(ctx,".mp4").also { it.delete() }; val thumb=cache(ctx,".jpg")
+        val overlayBitmap = if(overlays.isEmpty()) null else withContext(Dispatchers.Default) {
+            canvas(null,w,h,false,overlays,Color.TRANSPARENT to Color.TRANSPARENT,1f,0f,0f,true)
+        }
         try {
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine<Unit> { cont ->
                     val item = MediaItem.Builder().setUri(uri).setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setEndPositionMs(end).build()).build()
                     val presentation=Presentation.createForWidthAndHeight(w,h,if(fill) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP else Presentation.LAYOUT_SCALE_TO_FIT)
-                    val edited=EditedMediaItem.Builder(item).setFrameRate(30).setEffects(Effects(emptyList(),listOf(presentation))).build()
+                    val videoEffects=mutableListOf<androidx.media3.common.Effect>(presentation)
+                    if(overlayBitmap!=null) videoEffects.add(OverlayEffect(listOf(BitmapOverlay.createStaticBitmapOverlay(overlayBitmap))))
+                    val edited=EditedMediaItem.Builder(item).setFrameRate(30).setEffects(Effects(emptyList(),videoEffects)).build()
                     val transformer=Transformer.Builder(ctx).setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)
                         .addListener(object: Transformer.Listener {
                             override fun onCompleted(composition: Composition, exportResult: ExportResult) { if(cont.isActive) cont.resume(Unit) }
@@ -130,6 +139,12 @@ object StoryMediaProcessor {
                     retriever.setDataSource(output.absolutePath)
                     val actual = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: error("Video export failed")
                     require(actual in 1..15_100L) { "Video exceeds 15 seconds" }
+                    val encodedWidth=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                    val encodedHeight=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                    val rotation=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                    val displayW=if(rotation%180!=0) encodedHeight else encodedWidth
+                    val displayH=if(rotation%180!=0) encodedWidth else encodedHeight
+                    require(displayW==w && displayH==h) { "Device could not export the selected story resolution" }
                     val frame=retriever.getFrameAtTime(0) ?: error("No video thumbnail")
                     val t=canvas(frame,360,640,true,emptyList(),Color.BLACK to Color.BLACK,1f,0f,0f)
                     try { jpeg(t,thumb) } finally { t.recycle(); frame.recycle() }
@@ -137,5 +152,6 @@ object StoryMediaProcessor {
                 } finally { retriever.release() }
             }
         } catch(e: Throwable) { output.delete(); thumb.delete(); throw e }
+        finally { overlayBitmap?.recycle() }
     }
 }
