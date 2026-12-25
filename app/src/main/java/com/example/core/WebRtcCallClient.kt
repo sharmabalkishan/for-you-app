@@ -308,7 +308,7 @@ class WebRtcCallClient private constructor(
     }
 
     private fun logAudioSdp(stage: String, sdp: String) {
-        val audioSection = sdp.substringAfter("m=audio", "").substringBefore("\\nm=", "")
+        val audioSection = sdp.substringAfter("m=audio", "").substringBefore("\nm=", "")
         val direction = audioSection.lineSequence().firstOrNull { it in setOf("a=sendrecv", "a=sendonly", "a=recvonly", "a=inactive") } ?: "a=sendrecv(default)"
         Log.i(TAG, "SDP_AUDIO role=$role stage=$stage direction=$direction sectionPresent=${audioSection.isNotEmpty()}")
     }
