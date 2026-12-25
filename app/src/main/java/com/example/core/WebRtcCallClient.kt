@@ -1,6 +1,13 @@
 package com.example.core
 
 import android.content.Context
+import com.example.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import org.json.JSONObject
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
@@ -17,10 +24,11 @@ import org.webrtc.audio.JavaAudioDeviceModule
  * Minimal peer-to-peer audio engine. Signaling is supplied by CallSignalingRepository;
  * media remains on the direct peer connection. STUN-only connectivity is best effort.
  */
-class WebRtcCallClient(
+class WebRtcCallClient private constructor(
     context: Context,
     private val onSignal: (type: String, payload: String) -> Unit,
-    private val onState: (String) -> Unit
+    private val onState: (String) -> Unit,
+    iceServers: List<PeerConnection.IceServer>
 ) {
     private val appContext = context.applicationContext
     private val audioModule = JavaAudioDeviceModule.builder(appContext).createAudioDeviceModule()
@@ -45,10 +53,6 @@ class WebRtcCallClient(
         factory = PeerConnectionFactory.builder()
             .setAudioDeviceModule(audioModule)
             .createPeerConnectionFactory()
-        val iceServers = listOf(
-            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer()
-        )
         val config = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
@@ -175,5 +179,58 @@ class WebRtcCallClient(
 
     companion object {
         @Volatile private var initialized = false
+
+        suspend fun create(
+            context: Context,
+            onSignal: (type: String, payload: String) -> Unit,
+            onState: (String) -> Unit
+        ): WebRtcCallClient {
+            val iceServers = withContext(Dispatchers.IO) {
+                val apiKey = BuildConfig.METERED_TURN_API_KEY
+                check(apiKey.isNotBlank()) {
+                    "Secure voice relay is not configured in this build. Please install the latest signed update."
+                }
+                val encodedKey = URLEncoder.encode(apiKey, "UTF-8")
+                val endpoint = URL(
+                    "https://foryouvoice.metered.live/api/v1/turn/credentials?apiKey=$encodedKey&region=india"
+                )
+                val connection = (endpoint.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 10000
+                    readTimeout = 10000
+                    setRequestProperty("Accept", "application/json")
+                }
+                try {
+                    val status = connection.responseCode
+                    val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                    val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    check(status in 200..299) {
+                        "Could not load voice relay servers (HTTP $status). Please retry."
+                    }
+                    val response = JSONArray(body)
+                    buildList {
+                        for (index in 0 until response.length()) {
+                            val item = response.getJSONObject(index)
+                            val urlValue = item.get("urls")
+                            val urls = when (urlValue) {
+                                is JSONArray -> (0 until urlValue.length()).map { urlValue.getString(it) }
+                                else -> listOf(urlValue.toString())
+                            }
+                            urls.forEach { relayUrl ->
+                                val builder = PeerConnection.IceServer.builder(relayUrl)
+                                val username = item.optString("username")
+                                val password = item.optString("credential")
+                                if (username.isNotBlank()) builder.setUsername(username)
+                                if (password.isNotBlank()) builder.setPassword(password)
+                                add(builder.createIceServer())
+                            }
+                        }
+                    }.also { check(it.isNotEmpty()) { "Metered returned no ICE servers." } }
+                } finally {
+                    connection.disconnect()
+                }
+            }
+            return WebRtcCallClient(context, onSignal, onState, iceServers)
+        }
     }
 }
