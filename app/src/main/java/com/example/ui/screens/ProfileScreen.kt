@@ -49,6 +49,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.example.data.model.UiState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,7 +90,17 @@ fun ProfileScreen(
     // Likes are feed interactions and must never populate the profile grid.
     val profilePosts = remember(myPosts, me.userId) { myPosts.filter { it.authorId == me.userId && FeedMediaPolicy.hasSupportedMedia(it.mediaType,it.mediaUrls) }.distinctBy { it.id } }
     val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
-    val friendsCount = remember(friendships) { viewModel.friendUidsFrom(friendships).size }
+    val followRepo = remember(viewModel) { com.example.data.repository.FollowRepository(viewModel.socialRepo.firestoreDb) }
+    val followerFlow = remember(me.userId) { followRepo.ids(me.userId, "followers") }
+    val followingFlow = remember(me.userId) { followRepo.ids(me.userId, "following") }
+    val requestsFlow = remember(me.userId) { followRepo.ids(me.userId, "followRequests") }
+    val followers by followerFlow.collectAsStateWithLifecycle(initialValue = null)
+    val following by followingFlow.collectAsStateWithLifecycle(initialValue = null)
+    val requests by requestsFlow.collectAsStateWithLifecycle(initialValue = null)
+    val directory by viewModel.directoryState.collectAsStateWithLifecycle()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var showRequests by remember { mutableStateOf(false) }
+    var responding by remember { mutableStateOf(false) }
     val savedIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
     val feed by viewModel.feedPostsState.collectAsStateWithLifecycle()
     val blocked by viewModel.blockedUsersState.collectAsStateWithLifecycle()
@@ -186,9 +197,10 @@ fun ProfileScreen(
                             horizontalArrangement = Arrangement.SpaceEvenly
                         ) {
                             ProfileStat("Posts", profilePosts.size.toString())
-                            ProfileStat("Friends", friendsCount.toString())
-                            ProfileStat("AI Friends", "2")
+                            ProfileStat("Followers", followers?.size?.toString() ?: "—")
+                            ProfileStat("Following", following?.size?.toString() ?: "—")
                         }
+                        TextButton(onClick = { showRequests = true }) { Text("Follow requests (${requests?.size ?: 0})") }
 
                         Spacer(modifier = Modifier.height(14.dp))
 
@@ -335,6 +347,30 @@ fun ProfileScreen(
         }
     }
 
+    if (showRequests) AlertDialog(onDismissRequest = { if (!responding) showRequests = false }, title = { Text("Follow requests") },
+        text = {
+            val ids = requests.orEmpty().toList()
+            if (ids.isEmpty()) Text(if (requests == null) "Could not load requests" else "No pending requests")
+            else androidx.compose.foundation.lazy.LazyColumn(Modifier.height(260.dp)) {
+                items(ids.size) { index ->
+                    val uid = ids[index]
+                    val user = directory.firstOrNull { it.userId == uid }
+                    Column(Modifier.padding(vertical = 6.dp)) {
+                        Text(user?.fullName ?: "For You user")
+                        Row {
+                            TextButton(enabled = !responding, onClick = { responding = true; scope.launch {
+                                followRepo.respond(me.userId, uid, true).onFailure { viewModel.showToast("Could not accept request") }
+                                responding = false
+                            } }) { Text("Accept") }
+                            TextButton(enabled = !responding, onClick = { responding = true; scope.launch {
+                                followRepo.respond(me.userId, uid, false).onFailure { viewModel.showToast("Could not decline request") }
+                                responding = false
+                            } }) { Text("Decline") }
+                        }
+                    }
+                }
+            }
+        }, confirmButton = { TextButton(onClick = { showRequests = false }, enabled = !responding) { Text("Close") } })
     selectedPost?.let { post ->
         AlertDialog(
             onDismissRequest = { selectedPost = null },

@@ -139,6 +139,9 @@ fun HomeScreen(
     val postsState by viewModel.feedPostsState.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val refreshGeneration by viewModel.feedRefreshGeneration.collectAsStateWithLifecycle()
+    val followRepo = remember(viewModel) { com.example.data.repository.FollowRepository(viewModel.socialRepo.firestoreDb) }
+    val followingFlow = remember(me.userId, refreshGeneration) { followRepo.ids(me.userId, "following") }
+    val followingIds by followingFlow.collectAsStateWithLifecycle(initialValue = null)
     val stories by viewModel.storiesState.collectAsStateWithLifecycle()
     val storyError by viewModel.storyError.collectAsStateWithLifecycle()
     val savedIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
@@ -405,6 +408,7 @@ fun HomeScreen(
                                 onOpenComments = { commentTargetPost = post },
                                 onOpenProfile = { onOpenProfile(post.authorId) },
                                 hasActiveStory = post.authorId in activeStoryAuthors,
+                                isFollowing = post.authorId in followingIds.orEmpty(),
                                 storySeen = post.authorId in activeStoryAuthors && !hasUnseen(post.authorId),
                                 onOpenAuthorAvatar = { if (!openAuthorStory(post.authorId)) onOpenProfile(post.authorId) },
                                 onCopyLink = {
@@ -1258,13 +1262,16 @@ internal fun PostShareSheet(post: Post, me: UserProfile, viewModel: MainViewMode
     val blockedUsers by viewModel.blockedUsersState.collectAsStateWithLifecycle()
     val friendUids = remember(friendships) { viewModel.friendUidsFrom(friendships) }
     val blockedUids = remember(blockedUsers) { blockedUsers.map { it.blockedUid }.toSet() }
+    val followRepo = remember(viewModel) { com.example.data.repository.FollowRepository(viewModel.socialRepo.firestoreDb) }
+    val followingFlow = remember(me.userId) { followRepo.ids(me.userId, "following") }
+    val follows by followingFlow.collectAsStateWithLifecycle(initialValue = null)
         var query by remember(post.id) { mutableStateOf("") }
         var sending by remember(post.id) { mutableStateOf(false) }
         val chats by viewModel.chatsState.collectAsStateWithLifecycle()
-        val recipients = remember(directory, friendUids, chats, query, blockedUids) {
+        val recipients = remember(directory, friendUids, chats, query, blockedUids, follows) {
             val recent = chats.flatMap { it.participantUids }.filter { it != me.userId }.distinct()
             directory.filter { it.userId != me.userId && it.userId !in blockedUids &&
-                (it.userId in friendUids || it.userId in recent) &&
+                (it.userId in friendUids || it.userId in recent || it.userId in follows.orEmpty()) &&
                 (it.fullName.contains(query, true) || it.username.contains(query, true)) }
                 .sortedBy { if (it.userId in recent) recent.indexOf(it.userId) else Int.MAX_VALUE }
         }

@@ -86,28 +86,26 @@ fun FriendProfileScreen(
     val scope = rememberCoroutineScope()
     val directory by viewModel.directoryState.collectAsStateWithLifecycle()
     val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
-    val requests by viewModel.friendRequestsState.collectAsStateWithLifecycle()
     val feedState by viewModel.feedPostsState.collectAsStateWithLifecycle()
-
     val entry = remember(directory, userId) { directory.firstOrNull { it.userId == userId } }
     val isFriend = remember(friendships, userId) { userId in viewModel.friendUidsFrom(friendships) }
-    val pendingSent = remember(requests, userId, me.userId) {
-        requests.firstOrNull { it.fromUid == me.userId && it.toUid == userId && it.status == "pending" }
-    }
-    val pendingReceived = remember(requests,userId,me.userId) {
-        requests.firstOrNull { it.fromUid == userId && it.toUid == me.userId && it.status == "pending" }
-    }
-    val actualState = when { isFriend -> "friends"; pendingSent != null -> "outgoing"; pendingReceived != null -> "incoming"; else -> "none" }
+    val followRepo = remember(viewModel) { com.example.data.repository.FollowRepository(viewModel.socialRepo.firestoreDb) }
+    val actualFlow = remember(me.userId, userId) { followRepo.relationship(me.userId, userId) }
+    val actualState by actualFlow.collectAsStateWithLifecycle(initialValue = null)
+    val followerFlow = remember(userId) { followRepo.ids(userId, "followers") }
+    val followingFlow = remember(userId) { followRepo.ids(userId, "following") }
+    val followers by followerFlow.collectAsStateWithLifecycle(initialValue = null)
+    val following by followingFlow.collectAsStateWithLifecycle(initialValue = null)
     var optimisticState by remember(userId) { mutableStateOf<String?>(null) }
     var actionPending by remember(userId) { mutableStateOf(false) }
     val relationship = optimisticState ?: actualState
-    LaunchedEffect(actualState) { if (optimisticState == actualState) optimisticState = null }
-    fun changeFriend(target:String, action:suspend ()->Result<Unit>) {
-        if(actionPending)return
-        optimisticState=target;actionPending=true
+    LaunchedEffect(actualState, actionPending) { if (!actionPending && optimisticState == actualState) optimisticState = null }
+    fun changeFollow(target: String, action: suspend () -> Result<Unit>) {
+        if (actionPending) return
+        optimisticState = target; actionPending = true
         scope.launch {
-            try { action().onFailure { optimisticState=null;viewModel.showToast(it.message?:"Friend action failed") } }
-            finally { actionPending=false }
+            try { action().onFailure { optimisticState = null; viewModel.showToast(it.message ?: "Follow action failed") } }
+            finally { actionPending = false }
         }
     }
     val userPosts = remember(feedState, userId, isFriend, me.userId) {
@@ -117,8 +115,7 @@ fun FriendProfileScreen(
                 (userId == me.userId || post.audience == "public" || (post.audience == "friends" && isFriend))
         }
     }
-    var confirmUnfriend by remember(userId) { mutableStateOf(false) }
-    var removingFriend by remember(userId) { mutableStateOf(false) }
+    var confirmUnfollow by remember(userId) { mutableStateOf(false) }
     var selectedPost by remember { mutableStateOf<Post?>(null) }
 
     Column(
@@ -206,15 +203,16 @@ fun FriendProfileScreen(
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.weight(1f)
                                 ) { Text("Message") }
-                                when(relationship) {
-                                    "friends" -> OutlinedButton(onClick={confirmUnfriend=true},enabled=!actionPending,modifier=Modifier.weight(1f)){Text("Friends")}
-                                    "outgoing" -> OutlinedButton(onClick={pendingSent?.let{r->changeFriend("none"){viewModel.socialRepo.cancelFriendRequest(r.id)}}},enabled=!actionPending&&pendingSent!=null,modifier=Modifier.weight(1f)){Text("Requested")}
-                                    "incoming" -> OutlinedButton(onClick={pendingReceived?.let{r->changeFriend("friends"){viewModel.socialRepo.respondFriendRequest(r,true,me)}}},enabled=!actionPending&&pendingReceived!=null,modifier=Modifier.weight(1f)){Text("Accept")}
-                                    else -> OutlinedButton(onClick={changeFriend("outgoing"){viewModel.socialRepo.sendFriendRequest(me,entry)}},enabled=!actionPending&&userId!=me.userId,modifier=Modifier.weight(1f)){Text("Add Friend")}
+                                when (relationship) {
+                                    "following" -> OutlinedButton(onClick = { confirmUnfollow = true }, enabled = !actionPending, modifier = Modifier.weight(1f)) { Text("Following") }
+                                    "requested" -> OutlinedButton(onClick = { changeFollow("none") { followRepo.remove(me.userId, userId) } }, enabled = !actionPending, modifier = Modifier.weight(1f)) { Text("Requested") }
+                                    else -> OutlinedButton(onClick = { changeFollow(if (entry.privateProfile) "requested" else "following") {
+                                        followRepo.follow(me.userId, userId, entry.privateProfile)
+                                    } }, enabled = !actionPending && actualState != null && userId != me.userId, modifier = Modifier.weight(1f)) { Text("Follow") }
                                 }
                             }
-                            if(relationship=="incoming")TextButton(enabled=!actionPending,onClick={pendingReceived?.let{r->changeFriend("none"){viewModel.socialRepo.respondFriendRequest(r,false,me)}}}){Text("Decline")}
-                            if(relationship=="friends")TextButton(onClick={onPlayGame(userId,entry.fullName)}){Text("Play game")}
+                            Text("${followers?.size?.toString() ?: "—"} followers · ${following?.size?.toString() ?: "—"} following", color = SoftLoveSecondaryText)
+                            if (isFriend) TextButton(onClick = { onPlayGame(userId, entry.fullName) }) { Text("Play game") }
                         }
                     }
                 }
@@ -224,7 +222,7 @@ fun FriendProfileScreen(
                 }
                 item(span = { GridItemSpan(3) }) {
                     Text(
-                        text = "Posts & Shayari (${userPosts.size})",
+                        text = "Posts (${userPosts.size})",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = SoftLoveDarkText,
@@ -236,7 +234,7 @@ fun FriendProfileScreen(
                     item(span = { GridItemSpan(3) }) {
                         EmptyStateCard(
                             title = "No visible posts yet",
-                            subtitle = if (isFriend) "${entry.fullName} hasn't shared any posts or Shayari yet." else "Public posts and Shayari appear here. Add them as a friend to see more."
+                            subtitle = if (isFriend) "${entry.fullName} hasn't shared any posts yet." else "Only posts available to your account appear here."
                         )
                     }
                 } else {
@@ -292,25 +290,13 @@ fun FriendProfileScreen(
         }
     }
 
-    if (confirmUnfriend && isFriend) {
-        AlertDialog(
-            onDismissRequest = { confirmUnfriend = false },
-            title = { Text("Remove friend?") },
-            text = { Text("Your existing messages will not be deleted.") },
-            confirmButton = { TextButton(onClick = {
-                confirmUnfriend = false
-                removingFriend = true
-                scope.launch {
-                    try {
-                        viewModel.socialRepo.removeFriend(userId)
-                            .onSuccess { viewModel.showToast("Friend removed") }
-                            .onFailure { viewModel.showToast(it.message ?: "Unable to remove friend") }
-                    } finally { removingFriend = false }
-                }
-            }) { Text("Unfriend") } },
-            dismissButton = { TextButton(onClick = { confirmUnfriend = false }) { Text("Cancel") } }
-        )
-    }
+    if (confirmUnfollow) AlertDialog(
+        onDismissRequest = { confirmUnfollow = false },
+        title = { Text("Unfollow?") },
+        text = { Text("Your existing messages and accepted friendships will remain.") },
+        confirmButton = { TextButton(onClick = { confirmUnfollow = false; changeFollow("none") { followRepo.remove(me.userId, userId) } }) { Text("Unfollow") } },
+        dismissButton = { TextButton(onClick = { confirmUnfollow = false }) { Text("Cancel") } }
+    )
 
     selectedPost?.let { post ->
         AlertDialog(

@@ -419,6 +419,51 @@ service cloud.firestore {
       allow delete: if isOwner(userId) && isValidId(userId);
     }
 
+    // Directional follow graph. Legacy friend documents remain intact.
+    function followUnblocked(from, to) {
+      return from != to && isValidId(from) && isValidId(to) &&
+        exists(/databases/$(database)/documents/directory/$(from)) &&
+        exists(/databases/$(database)/documents/directory/$(to)) &&
+        !exists(/databases/$(database)/documents/users/$(from)/blockedUsers/$(to)) &&
+        !exists(/databases/$(database)/documents/users/$(to)/blockedUsers/$(from));
+    }
+    function publicFollowProfile(uid) {
+      return exists(/databases/$(database)/documents/directory/$(uid)) &&
+        get(/databases/$(database)/documents/directory/$(uid)).data.get('privateProfile', false) == false;
+    }
+    function followCreateAllowed(from, to) {
+      return isSignedIn() && followUnblocked(from,to) &&
+        incoming().keys().hasOnly(['createdAt']) && incoming().createdAt == request.time &&
+        ((request.auth.uid == from && publicFollowProfile(to)) ||
+          (request.auth.uid == to &&
+            exists(/databases/$(database)/documents/users/$(to)/followRequests/$(from)) &&
+            !existsAfter(/databases/$(database)/documents/users/$(to)/followRequests/$(from))));
+    }
+    match /users/{from}/following/{to} {
+      allow get: if isSignedIn() && (request.auth.uid in [from,to] || publicFollowProfile(from));
+      allow list: if isSignedIn() && (request.auth.uid == from || publicFollowProfile(from));
+      allow create: if followCreateAllowed(from,to) &&
+        existsAfter(/databases/$(database)/documents/users/$(to)/followers/$(from));
+      allow delete: if isSignedIn() && request.auth.uid in [from,to] &&
+        !existsAfter(/databases/$(database)/documents/users/$(to)/followers/$(from));
+    }
+    match /users/{to}/followers/{from} {
+      allow get: if isSignedIn() && (request.auth.uid in [from,to] || publicFollowProfile(to));
+      allow list: if isSignedIn() && (request.auth.uid == to || publicFollowProfile(to));
+      allow create: if followCreateAllowed(from,to) &&
+        existsAfter(/databases/$(database)/documents/users/$(from)/following/$(to));
+      allow delete: if isSignedIn() && request.auth.uid in [from,to] &&
+        !existsAfter(/databases/$(database)/documents/users/$(from)/following/$(to));
+    }
+    match /users/{to}/followRequests/{from} {
+      allow get: if isSignedIn() && request.auth.uid in [from,to];
+      allow list: if isOwner(to);
+      allow create: if isOwner(from) && followUnblocked(from,to) && !publicFollowProfile(to) &&
+        !exists(/databases/$(database)/documents/users/$(from)/following/$(to)) &&
+        incoming().keys().hasOnly(['createdAt']) && incoming().createdAt == request.time;
+      allow delete: if isSignedIn() && request.auth.uid in [from,to];
+    }
+
     // 3. Friend Requests
     match /friendRequests/{requestId} {
       allow get: if isSignedIn() && isValidId(requestId) &&

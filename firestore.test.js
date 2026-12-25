@@ -949,3 +949,28 @@ test("Non-friends cannot create active chats or spoof read receipts; only receiv
   await assertFails(chat.update({["readAt."+BOB]:ts}));
   await assertSucceeds(bob.doc("chats/"+id).update({["readAt."+BOB]:ts}));
 });
+
+
+test("Follow edges are atomic and private accounts require approval", async () => {
+  const alice=testEnv.authenticatedContext(ALICE).firestore();
+  const bob=testEnv.authenticatedContext(BOB).firestore();
+  const fb=require("firebase/compat/app");require("firebase/compat/firestore");
+  const ts=(fb.default||fb).firestore.FieldValue.serverTimestamp();
+  await testEnv.withSecurityRulesDisabled(async c=>{
+    await c.firestore().doc("directory/"+ALICE).set({userId:ALICE,privateProfile:false});
+    await c.firestore().doc("directory/"+BOB).set({userId:BOB,privateProfile:false});
+  });
+  const a="users/"+ALICE+"/following/"+BOB, b="users/"+BOB+"/followers/"+ALICE;
+  await assertFails(alice.doc(a).set({createdAt:ts}));
+  let batch=alice.batch(); batch.set(alice.doc(a),{createdAt:ts}); batch.set(alice.doc(b),{createdAt:ts});
+  await assertSucceeds(batch.commit());
+  await assertFails(alice.doc(a).delete());
+  batch=alice.batch();batch.delete(alice.doc(a));batch.delete(alice.doc(b));await assertSucceeds(batch.commit());
+  await testEnv.withSecurityRulesDisabled(async c=>c.firestore().doc("directory/"+BOB).update({privateProfile:true}));
+  batch=alice.batch(); batch.set(alice.doc(a),{createdAt:ts}); batch.set(alice.doc(b),{createdAt:ts});
+  await assertFails(batch.commit());
+  const req="users/"+BOB+"/followRequests/"+ALICE;
+  await assertSucceeds(alice.doc(req).set({createdAt:ts}));
+  batch=bob.batch();batch.set(bob.doc(a),{createdAt:ts});batch.set(bob.doc(b),{createdAt:ts});batch.delete(bob.doc(req));
+  await assertSucceeds(batch.commit());
+});
