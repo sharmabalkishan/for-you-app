@@ -23,7 +23,7 @@ import org.webrtc.audio.JavaAudioDeviceModule
 
 /**
  * Minimal peer-to-peer audio engine. Signaling is supplied by CallSignalingRepository;
- * media remains on the direct peer connection. STUN-only connectivity is best effort.
+ * media remains on the peer connection configured with short-lived Metered ICE/TURN credentials.
  */
 class WebRtcCallClient private constructor(
     context: Context,
