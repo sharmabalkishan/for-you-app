@@ -301,6 +301,10 @@ fun IndividualChatScreen(
     fun beginAudioCall(incoming: CallSession?) {
         scope.launch {
             try {
+                // Both peers own the communication audio session; the answerer
+                // acquires it on Accept before any network work, and the caller
+                // acquires it before creating the outgoing peer.
+                WebRtcCallClient.acquireCallAudioFocus(context)
                 if (incoming != null) {
                     isOutgoingCall = false
                     // Silence the OS-owned notification-channel ringtone immediately,
@@ -308,7 +312,6 @@ fun IndividualChatScreen(
                     // There is no app-owned MediaPlayer/SoundPool in this code path.
                     (context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
                         .cancel(("call_${incoming.id}").hashCode())
-                    WebRtcCallClient.acquireCallAudioFocus(context)
                     viewModel.callRepo.updateStatus(incoming.id, "accepted")
                     activeCallId = incoming.id
                     callStatus = "connecting"
