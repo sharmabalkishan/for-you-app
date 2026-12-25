@@ -1,5 +1,8 @@
 name: Deploy Firestore security rules
 on:
+  push:
+    branches:
+      - deploy/firestore-rules-once
   workflow_dispatch:
 permissions:
   contents: read
