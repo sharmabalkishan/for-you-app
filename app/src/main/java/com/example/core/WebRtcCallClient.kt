@@ -265,21 +265,43 @@ class WebRtcCallClient private constructor(
     companion object {
         @Volatile private var initialized = false
         private val callAudioFocusListener = AudioManager.OnAudioFocusChangeListener { }
+        @Volatile private var callAudioFocusRequest: android.media.AudioFocusRequest? = null
 
-        @Suppress("DEPRECATION")
         fun acquireCallAudioFocus(context: Context) {
             val manager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            manager.requestAudioFocus(
-                callAudioFocusListener,
-                AudioManager.STREAM_VOICE_CALL,
-                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
-            )
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                val request = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(
+                        android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setOnAudioFocusChangeListener(callAudioFocusListener)
+                    .setAcceptsDelayedFocusGain(false)
+                    .setWillPauseWhenDucked(false)
+                    .build()
+                callAudioFocusRequest = request
+                manager.requestAudioFocus(request)
+            } else {
+                @Suppress("DEPRECATION")
+                manager.requestAudioFocus(
+                    callAudioFocusListener,
+                    AudioManager.STREAM_VOICE_CALL,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                )
+            }
         }
 
-        @Suppress("DEPRECATION")
         fun releaseCallAudioFocus(context: Context) {
             val manager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            manager.abandonAudioFocus(callAudioFocusListener)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                callAudioFocusRequest?.let { manager.abandonAudioFocusRequest(it) }
+                callAudioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                manager.abandonAudioFocus(callAudioFocusListener)
+            }
         }
 
         suspend fun create(
