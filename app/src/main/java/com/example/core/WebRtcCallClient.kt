@@ -174,21 +174,25 @@ class WebRtcCallClient private constructor(
     }
 
     private fun applyVoiceAudioRoute(reason: String) {
+        // Start calls on the private earpiece route. Forcing the loudspeaker here
+        // can feed the remote voice back into the microphone on devices where the
+        // OEM echo canceller is ineffective, producing repeated/echoed speech.
+        // Android can still select a Bluetooth communication device when paired.
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val speaker = audioManager.availableCommunicationDevices.firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+            val earpiece = audioManager.availableCommunicationDevices.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
             }
-            val routed = speaker != null && audioManager.setCommunicationDevice(speaker)
+            val routed = earpiece != null && audioManager.setCommunicationDevice(earpiece)
             Log.i(
                 TAG,
-                "VOICE_ROUTE reason=$reason speaker_available=${speaker != null} routed=$routed " +
+                "VOICE_ROUTE reason=$reason earpiece_available=${earpiece != null} routed=$routed " +
                     "active_device=${audioManager.communicationDevice?.type} " +
                     "voice_volume=${audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)}/${audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)} " +
                     "microphone_muted=${audioManager.isMicrophoneMute}"
             )
         } else {
-            audioManager.isSpeakerphoneOn = true
+            audioManager.isSpeakerphoneOn = false
             Log.i(
                 TAG,
                 "VOICE_ROUTE reason=$reason speakerphone=${audioManager.isSpeakerphoneOn} " +
