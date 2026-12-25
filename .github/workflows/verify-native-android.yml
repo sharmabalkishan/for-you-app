@@ -13,6 +13,41 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify Metered TURN credentials without exposing them
+        env:
+          METERED_TURN_API_KEY: ${{ secrets.METERED_TURN_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${METERED_TURN_API_KEY:-}" ]; then
+            echo "::error::GitHub secret METERED_TURN_API_KEY is missing or empty."
+            exit 1
+          fi
+          response_file="$(mktemp)"
+          status="$(curl --silent --show-error --output "$response_file" --write-out '%{http_code}' --max-time 25 --get 'https://foryouvoice.metered.live/api/v1/turn/credentials' --data-urlencode "apiKey=$METERED_TURN_API_KEY")"
+          echo "Metered API HTTP status: $status"
+          if [ "$status" != "200" ]; then
+            echo "::error::Metered TURN API did not return HTTP 200. Response body is intentionally not printed."
+            rm -f "$response_file"
+            exit 1
+          fi
+          python3 - "$response_file" <<'PY'
+          import json, sys
+          try:
+              data = json.load(open(sys.argv[1], encoding="utf-8"))
+          except Exception:
+              print("FAIL: response is not valid JSON")
+              raise SystemExit(1)
+          if not isinstance(data, list) or not data:
+              print("FAIL: expected a non-empty ICE credential array")
+              raise SystemExit(1)
+          valid = sum(1 for item in data if isinstance(item, dict) and item.get("urls") and item.get("username") and item.get("credential"))
+          if not valid:
+              print("FAIL: no usable ICE server entries")
+              raise SystemExit(1)
+          print(f"PASS: {valid} usable ICE server entr(y/ies); credential values withheld.")
+          PY
+          rm -f "$response_file"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
