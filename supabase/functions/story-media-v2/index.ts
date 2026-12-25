@@ -28,7 +28,7 @@ Deno.serve(async (req) => {
     const author=f.authorId?.stringValue??""; const state=f.state?.stringValue;
     if(!idValid(author)) return response(404,{error:"unavailable"});
     const ext=part==="media"&&f.mediaType?.stringValue==="video"?"mp4":"jpg";
-    const path=author+"__"+id+"__"+part+"."+ext;
+    const path=author+"."+id+"."+part+"."+ext;
     const store=storage.from(bucket);
     if(action==="upload"){
       const age=Date.now()-Date.parse(f.createdAt?.timestampValue??"");
@@ -59,7 +59,7 @@ Deno.serve(async (req) => {
     }
     if(action==="delete"){
       if(author!==uid) return response(403,{error:"owner required"});
-      const {error}=await store.remove([author+"__"+id+"__media.jpg",author+"__"+id+"__media.mp4",author+"__"+id+"__thumbnail.jpg"]);
+      const {error}=await store.remove([author+"."+id+".media.jpg",author+"."+id+".media.mp4",author+"."+id+".thumbnail.jpg"]);
       return response(error?503:200,{ok:!error});
     }
     return response(400,{error:"invalid action"});

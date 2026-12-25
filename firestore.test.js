@@ -715,10 +715,10 @@ test("Story listener sees newly shared story metadata; unfriend marks accepted r
   const a=testEnv.authenticatedContext(ALICE).firestore();
   const b=testEnv.authenticatedContext(BOB).firestore();
   const now=pastTs();
-  const request=a.collection("friendRequests").doc("req_ab");
+  const request=a.collection("friendRequests").doc("req_"+[ALICE,BOB].sort().join("_"));
   await assertSucceeds(request.set({fromUid:ALICE,toUid:BOB,status:"pending",participantUids:[ALICE,BOB],createdAt:now,updatedAt:now}));
   const batch=b.batch();
-  batch.update(b.collection("friendRequests").doc("req_ab"),{status:"accepted",updatedAt:now});
+  batch.update(b.collection("friendRequests").doc("req_"+[ALICE,BOB].sort().join("_")),{status:"accepted",updatedAt:now});
   batch.set(b.collection("friendships").doc(ALICE+"_"+BOB),{participantUids:[ALICE,BOB],createdAt:now});
   await assertSucceeds(batch.commit());
   const query=b.collection("stories").where("audience","in",["public","friends"]);
@@ -733,7 +733,7 @@ test("Story listener sees newly shared story metadata; unfriend marks accepted r
   } finally { unsubscribe(); }
   const remove=b.batch();
   remove.delete(b.collection("friendships").doc(ALICE+"_"+BOB));
-  remove.update(b.collection("friendRequests").doc("req_ab"),{status:"unfriended",updatedAt:now});
+  remove.update(b.collection("friendRequests").doc("req_"+[ALICE,BOB].sort().join("_")),{status:"unfriended",updatedAt:now});
   await assertSucceeds(remove.commit());
   const snapshot=await assertSucceeds(request.get());
   if(snapshot.data().status!=="unfriended")throw new Error("Unfriend marker was not recorded");
@@ -753,7 +753,9 @@ async function seedV2(audience="followers",extra={}) {
   await testEnv.withSecurityRulesDisabled(async c=>{
     const db=c.firestore();
     await db.collection("storiesV2").doc("story_1").set(data);
-    await db.collection("friendships").doc([ALICE,BOB].sort().join("_")).set({participantUids:[ALICE,BOB],createdAt:pastTs()});
+    const pair=[ALICE,BOB].sort().join("_");
+    await db.collection("friendships").doc(pair).set({participantUids:[ALICE,BOB],createdAt:pastTs()});
+    await db.collection("friendRequests").doc("req_"+pair).set({participantUids:[ALICE,BOB],fromUid:ALICE,toUid:BOB,status:"accepted",createdAt:pastTs(),updatedAt:pastTs()});
   });
   return data;
 }
@@ -827,4 +829,13 @@ test("V2 private DM share authorization is checked for recipient and sender",asy
   await assertFails(alice.doc("chats/"+chatAC+"/messages/msg2").set(make("msg2",CHARLIE)));
   await assertSucceeds(bob.doc("chats/"+chatAB+"/messages/msg1").get());
   await assertFails(alice.doc("chats/"+chatAB+"/messages/msg3").set({...make("msg3",BOB),storyShare:{...make("msg3",BOB).storyShare,storyAuthorName:"leaked metadata"}}));
+});
+
+test("V2 cannot self-grant access by fabricating a friendship",async()=>{
+  await seedV2("followers");
+  const charlie=testEnv.authenticatedContext(CHARLIE).firestore();
+  const pair=[ALICE,CHARLIE].sort().join("_");
+  await assertFails(charlie.doc("friendships/"+pair).set({participantUids:[ALICE,CHARLIE],createdAt:pastTs()}));
+  await testEnv.withSecurityRulesDisabled(async c=>c.firestore().doc("friendships/"+pair).set({participantUids:[ALICE,CHARLIE],createdAt:pastTs()}));
+  await assertFails(charlie.doc("storiesV2/story_1").get());
 });

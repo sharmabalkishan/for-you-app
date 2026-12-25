@@ -431,12 +431,23 @@ service cloud.firestore {
     }
 
     // 4. Friendships
+    function canonicalPair(a,b) {
+      return a < b ? a + "_" + b : b + "_" + a;
+    }
+    function acceptedPairAfter(a,b) {
+      let pair = canonicalPair(a,b);
+      let accepted = getAfter(/databases/$(database)/documents/friendRequests/$("req_" + pair)).data;
+      return accepted.status == 'accepted' && accepted.participantUids.hasAll([a,b]) &&
+        accepted.participantUids.size() == 2 && accepted.toUid == request.auth.uid;
+    }
     match /friendships/{friendshipId} {
       allow get: if isSignedIn() && isValidId(friendshipId) && request.auth.uid in existing().participantUids;
       allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
       allow create: if isSignedIn() && isValidId(friendshipId) &&
         request.auth.uid in incoming().participantUids &&
         isValidFriendship(incoming()) &&
+        friendshipId == canonicalPair(incoming().participantUids[0], incoming().participantUids[1]) &&
+        acceptedPairAfter(incoming().participantUids[0], incoming().participantUids[1]) &&
         isValidTs(incoming().createdAt) &&
         incoming().keys().hasAll(['participantUids', 'createdAt']) &&
         incoming().keys().hasOnly(['participantUids', 'createdAt']);
@@ -531,7 +542,11 @@ service cloud.firestore {
     // Story V2 uses the existing mutual friendship model. Private media is served
     // only after a live authorized document GET, never from a permanent public URL.
     function v2Friend(a,b) {
-      return exists(/databases/$(database)/documents/friendships/$(a < b ? a + "_" + b : b + "_" + a));
+      let pair = canonicalPair(a,b);
+      let friendship = get(/databases/$(database)/documents/friendships/$(pair)).data;
+      let accepted = get(/databases/$(database)/documents/friendRequests/$("req_" + pair)).data;
+      return friendship.participantUids.hasAll([a,b]) && friendship.participantUids.size() == 2 &&
+        accepted.status == 'accepted' && accepted.participantUids.hasAll([a,b]) && accepted.participantUids.size() == 2;
     }
     function v2Audience(s,uid) {
       return s.authorId == uid || s.audience == 'public' ||
@@ -638,7 +653,8 @@ service cloud.firestore {
       return m.messageId == messageId && m.senderId == request.auth.uid &&
         m.receiverId != m.senderId && m.receiverId in chat.participantUids && m.senderId in chat.participantUids &&
         m.participantUids.toSet() == chat.participantUids.toSet() &&
-        !(m.receiverId in [m.senderId]) && v2CanRead(s,m.senderId) &&
+        v2Live(s) && v2Audience(s,m.senderId) &&
+        !exists(/databases/$(database)/documents/users/$(s.authorId)/blockedUsers/$(m.senderId)) &&
         s.authorId == m.storyShare.storyAuthorId && s.expiresAt == m.storyShare.storyExpiresAt && s.audience == m.storyShare.audience &&
         ((m.type == 'story_reply' && m.receiverId == s.authorId) ||
          (m.type == 'story_share' && s.allowShare == true && v2CanRead(s,m.receiverId)));
