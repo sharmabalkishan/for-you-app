@@ -44,6 +44,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import org.json.JSONObject
+import org.json.JSONArray
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -136,6 +140,57 @@ sealed interface AppOverlay {
     data object ShayariFeed : AppOverlay
     data class PostDetail(val postId: String) : AppOverlay
 }
+
+// Save route identifiers, not Firestore media or user documents, across Activity recreation.
+private val overlayStackSaver = listSaver<SnapshotStateList<AppOverlay>, String>(
+    save = { stack -> stack.mapNotNull { route ->
+        val j=JSONObject()
+        when(route){
+            AppOverlay.CreatePost -> j.put("kind","create")
+            is AppOverlay.NewPostDetails -> j.put("kind","postMedia").put("uris",JSONArray(route.mediaUris.map{it.toString()})).put("mediaType",route.mediaType)
+            is AppOverlay.StoryViewer -> null // legacy viewer contains large in-memory data-URI stories; don't serialize those.
+            is AppOverlay.StoryViewerV2 -> j.put("kind","story").put("ids",JSONArray(route.ids)).put("index",route.initialIndex).put("authors",JSONArray(route.authors))
+            is AppOverlay.StoryComposerV2 -> j.put("kind","composer").put("id",route.repostId)
+            AppOverlay.Search -> j.put("kind","search")
+            AppOverlay.EditProfile -> j.put("kind","edit")
+            AppOverlay.Settings -> j.put("kind","settings")
+            AppOverlay.Notifications -> j.put("kind","notifications")
+            AppOverlay.ChatInbox -> j.put("kind","chatInbox")
+            is AppOverlay.IndividualChat -> j.put("kind","chat").put("id",route.chatId).put("other",route.otherUid)
+            is AppOverlay.AiChat -> j.put("kind","ai").put("id",route.botId)
+            is AppOverlay.GamesPicker -> j.put("kind","games").put("id",route.chatId).put("other",route.friendUid).put("name",route.friendName)
+            is AppOverlay.LiveGame -> j.put("kind","game").put("id",route.sessionId)
+            is AppOverlay.FriendProfile -> j.put("kind","profile").put("id",route.userId)
+            AppOverlay.ShayariFeed -> j.put("kind","shayari")
+            is AppOverlay.PostDetail -> j.put("kind","post").put("id",route.postId)
+        }?.toString()
+    } },
+    restore = { saved -> mutableStateListOf<AppOverlay>().apply {
+        addAll(saved.mapNotNull { raw -> try {
+            val j=JSONObject(raw)
+            fun strings(key:String):List<String>{val list=j.optJSONArray(key)?:return emptyList();return (0 until list.length()).map{list.getString(it)}}
+            when(j.getString("kind")){
+                "create" -> AppOverlay.CreatePost
+                "postMedia" -> AppOverlay.NewPostDetails(strings("uris").map(Uri::parse),j.optString("mediaType","photo"))
+                "story" -> AppOverlay.StoryViewerV2(strings("ids"),j.optInt("index"),strings("authors"))
+                "composer" -> AppOverlay.StoryComposerV2(j.optString("id"))
+                "search" -> AppOverlay.Search
+                "edit" -> AppOverlay.EditProfile
+                "settings" -> AppOverlay.Settings
+                "notifications" -> AppOverlay.Notifications
+                "chatInbox" -> AppOverlay.ChatInbox
+                "chat" -> AppOverlay.IndividualChat(j.getString("id"),j.getString("other"))
+                "ai" -> AppOverlay.AiChat(j.getString("id"))
+                "games" -> AppOverlay.GamesPicker(j.getString("id"),j.getString("other"),j.getString("name"))
+                "game" -> AppOverlay.LiveGame(j.getString("id"))
+                "profile" -> AppOverlay.FriendProfile(j.getString("id"))
+                "shayari" -> AppOverlay.ShayariFeed
+                "post" -> AppOverlay.PostDetail(j.getString("id"))
+                else -> null
+            }
+        } catch(_:Exception){null} })
+    } }
+)
 
 @Composable
 fun ForYouAppRoot(
@@ -359,7 +414,7 @@ private fun ForYouMainShell(
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (_: Exception) { /* Keep the current app usable when offline. */ }
     }
-    val backStack = remember { mutableStateListOf<AppOverlay>() }
+    val backStack = rememberSaveable(me.userId, saver=overlayStackSaver) { mutableStateListOf<AppOverlay>() }
     val chatStateHolder = rememberSaveableStateHolder()
 
     val notifPermLauncher = rememberLauncherForActivityResult(

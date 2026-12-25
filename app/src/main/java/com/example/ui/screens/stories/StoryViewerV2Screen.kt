@@ -61,7 +61,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
     val flow=remember(id){repo.observeStory(id)}
     var resolved by remember(id){mutableStateOf(false)};var current by remember(id){mutableStateOf<StoryV2?>(null)}
     var url by remember(id){mutableStateOf("")};var error by remember(id){mutableStateOf("")};var retry by remember(id){mutableIntStateOf(0)}
-    var clock by remember{mutableLongStateOf(System.currentTimeMillis())};var progress by remember(id){mutableFloatStateOf(0f)}
+    var clock by remember{mutableLongStateOf(System.currentTimeMillis())};var progress by rememberSaveable(id){mutableFloatStateOf(0f)}
     var pressed by remember{mutableStateOf(false)};var muted by rememberSaveable{mutableStateOf(true)}
     var shareSheet by remember{mutableStateOf(false)};var insights by remember{mutableStateOf(false)};var menu by remember{mutableStateOf(false)};var confirmDelete by remember{mutableStateOf(false)}
     var burst by remember(id){mutableStateOf("")}
@@ -96,8 +96,12 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
     val paused=pressed||shareSheet||insights||menu||confirmDelete||reply.isNotBlank()||!foreground||sending
     LaunchedEffect(player,paused,muted){player?.volume=if(muted)0f else 1f;player?.playWhenReady=!paused}
     LaunchedEffect(player){
-        if(player!=null)while(true){delay(70);if(player.playbackState==Player.STATE_READY)playingReady=true
-            if(player.duration>0)progress=(player.currentPosition.toFloat()/player.duration).coerceIn(0f,1f)
+        val resume=progress;var restored=false
+        if(player!=null)while(true){delay(70);if(player.playbackState==Player.STATE_READY){
+                if(!restored){restored=true;if(resume>0f&&player.duration>0)player.seekTo((player.duration*resume).toLong())}
+                playingReady=true
+            }
+            if(restored&&player.duration>0)progress=(player.currentPosition.toFloat()/player.duration).coerceIn(0f,1f)
             if(player.playbackState==Player.STATE_ENDED){move(1);break}
             if(player.playerError!=null){error="Video playback failed. Retry.";break}
         }
