@@ -8,6 +8,7 @@ import org.json.JSONArray
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.Base64
 import org.json.JSONObject
 import org.webrtc.AudioSource
@@ -191,6 +192,7 @@ class WebRtcCallClient private constructor(
                 check(apiKey.isNotBlank()) {
                     "Secure voice relay is not configured in this build. Please install the latest signed update."
                 }
+                val keyFingerprint = MessageDigest.getInstance("SHA-256").digest(apiKey.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }.take(12)
                 val encodedKey = URLEncoder.encode(apiKey, "UTF-8")
                 val endpoint = URL(
                     "https://foryouvoice.metered.live/api/v1/turn/credentials?apiKey=$encodedKey"
@@ -206,7 +208,7 @@ class WebRtcCallClient private constructor(
                     val stream = if (status in 200..299) connection.inputStream else connection.errorStream
                     val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
                     check(status in 200..299) {
-                        "Could not load voice relay servers (HTTP $status). Please retry."
+                        "Could not load voice relay servers (HTTP $status; key $keyFingerprint; ${body.take(100)}). Please retry."
                     }
                     val response = JSONArray(body)
                     buildList {
