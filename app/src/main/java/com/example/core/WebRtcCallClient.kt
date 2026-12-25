@@ -1,7 +1,12 @@
 package com.example.core
 
 import android.content.Context
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import android.media.MediaRecorder
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +27,8 @@ import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
+import org.webrtc.StatsObserver
+import org.webrtc.StatsReport
 import org.webrtc.SessionDescription
 import org.webrtc.audio.JavaAudioDeviceModule
 
@@ -39,6 +46,15 @@ class WebRtcCallClient private constructor(
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val previousAudioMode = audioManager.mode
     private val previousSpeakerphoneState = audioManager.isSpeakerphoneOn
+    private val previousCommunicationDevice: AudioDeviceInfo? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) audioManager.communicationDevice else null
+    private val statsHandler = Handler(Looper.getMainLooper())
+    private val statsPoll = object : Runnable {
+        override fun run() {
+            if (closed) return
+            collectRtpDiagnostics()
+            statsHandler.postDelayed(this, 5000L)
+        }
+    }
     private val audioModule: JavaAudioDeviceModule
     private val factory: PeerConnectionFactory
     private val peer: PeerConnection
@@ -55,7 +71,16 @@ class WebRtcCallClient private constructor(
         // silently routed to an earpiece at a low in-call volume on either phone.
         // Android's VOICE_COMMUNICATION capture source is the platform VoIP path;
         // unlike raw MIC it cooperates with the device's call-mode microphone DSP.
-        audioManager.isSpeakerphoneOn = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val speaker = audioManager.availableCommunicationDevices.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+            }
+            val routed = speaker != null && audioManager.setCommunicationDevice(speaker)
+            Log.i(TAG, "VOICE_ROUTE speaker_requested=true speaker_available=${speaker != null} routed=$routed")
+        } else {
+            audioManager.isSpeakerphoneOn = true
+            Log.i(TAG, "VOICE_ROUTE legacy_speakerphone=${audioManager.isSpeakerphoneOn}")
+        }
         audioModule = JavaAudioDeviceModule.builder(appContext)
             .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
             .setUseHardwareAcousticEchoCanceler(true)
@@ -83,7 +108,7 @@ class WebRtcCallClient private constructor(
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
                 onState(when (state) {
                     PeerConnection.IceConnectionState.CONNECTED,
-                    PeerConnection.IceConnectionState.COMPLETED -> "connected"
+                    PeerConnection.IceConnectionState.COMPLETED -> {\n                        statsHandler.removeCallbacks(statsPoll)\n                        statsHandler.post(statsPoll)\n                        "connected"\n                    }
                     PeerConnection.IceConnectionState.DISCONNECTED -> "reconnecting"
                     PeerConnection.IceConnectionState.FAILED -> "failed:ICE connection failed. Check both phones' internet connection and retry."
                     // A local PeerConnection teardown is not proof that the other
@@ -242,7 +267,7 @@ class WebRtcCallClient private constructor(
     private fun checkOpen() = check(!closed) { "Call has already ended." }
 
     companion object {
-        @Volatile private var initialized = false
+        private const val TAG = "ForYouVoice"\n        @Volatile private var initialized = false
 
         suspend fun create(
             context: Context,
