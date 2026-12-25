@@ -264,6 +264,7 @@ fun IndividualChatScreen(
                 val failedCallId = activeCallId
                 callSession?.close()
                 callSession = null
+                WebRtcCallClient.releaseCallAudioFocus(context)
                 activeCallId = null
                 connectedAtMillis = 0L
                 connectedSeconds = 0L
@@ -301,12 +302,12 @@ fun IndividualChatScreen(
             try {
                 if (incoming != null) {
                     isOutgoingCall = false
-                    // Accept first, then create the receiver peer and subscribe to
-                    // signaling. Keep the call screen alive for the whole handshake.
-                    // Stop the audible incoming-call alert immediately on tap;
-                    // Firestore status propagation can take another network round-trip.
+                    // Silence the OS-owned notification-channel ringtone immediately,
+                    // then take VoIP audio focus before Firebase/TURN work begins.
+                    // There is no app-owned MediaPlayer/SoundPool in this code path.
                     (context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
                         .cancel(("call_${incoming.id}").hashCode())
+                    WebRtcCallClient.acquireCallAudioFocus(context)
                     viewModel.callRepo.updateStatus(incoming.id, "accepted")
                     activeCallId = incoming.id
                     callStatus = "connecting"
@@ -314,6 +315,7 @@ fun IndividualChatScreen(
                     val session = FirebaseWebRtcCallSession.create(
                         context, incoming.id, me.userId, false, viewModel.callRepo, scope,
                         onState = ::handleCallState,
+                        role = "answerer",
                         onError = { error -> handleCallState("failed:$error") }
                     )
                     callSession = session
@@ -327,6 +329,7 @@ fun IndividualChatScreen(
                     val session = FirebaseWebRtcCallSession.create(
                         context, id, me.userId, true, viewModel.callRepo, scope,
                         onState = ::handleCallState,
+                        role = "caller",
                         onError = { error -> handleCallState("failed:$error") }
                     )
                     callSession = session
@@ -336,6 +339,7 @@ fun IndividualChatScreen(
                 callError = error.localizedMessage ?: if (incoming != null) "Could not accept call." else "Could not start call."
                 callSession?.close()
                 callSession = null
+                WebRtcCallClient.releaseCallAudioFocus(context)
                 val failedCallId = incoming?.id ?: activeCallId
                 activeCallId = null
                 connectedAtMillis = 0L
@@ -407,6 +411,7 @@ fun IndividualChatScreen(
         val id = activeCallId
         callSession?.close()
         callSession = null
+        WebRtcCallClient.releaseCallAudioFocus(context)
         activeCallId = null
         connectedAtMillis = 0L
         callStatus = "idle"
