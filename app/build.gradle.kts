@@ -18,6 +18,8 @@ android {
     targetSdk = 36
     versionCode = 3
     versionName = "1.2"
+    val meteredTurnApiKey = System.getenv("METERED_TURN_API_KEY") ?: ""
+    buildConfigField("String", "METERED_TURN_API_KEY", "\"${meteredTurnApiKey}\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
