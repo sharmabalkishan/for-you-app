@@ -2,8 +2,6 @@ name: Verify Metered TURN credentials
 on:
   push:
     branches: [fix/restore-social-features-dec-2026]
-    paths:
-      - ".github/workflows/verify-metered-turn.yml"
   workflow_dispatch:
 permissions:
   contents: read
