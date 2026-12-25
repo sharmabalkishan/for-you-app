@@ -50,18 +50,15 @@ class WebRtcCallClient private constructor(
     init {
         // Route both capture and playout through Android's in-call audio path.
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-        audioManager.isSpeakerphoneOn = false
-        // Create the native audio device only AFTER entering communication mode.
-        // WebRTC may initialize its input/output routing during ADM construction;
-        // creating it earlier can leave microphone capture on the wrong Android path.
+        // Use the loudspeaker as the default call output so received voice is not
+        // silently routed to an earpiece at a low in-call volume on either phone.
+        // Android's VOICE_COMMUNICATION capture source is the platform VoIP path;
+        // unlike raw MIC it cooperates with the device's call-mode microphone DSP.
+        audioManager.isSpeakerphoneOn = true
         audioModule = JavaAudioDeviceModule.builder(appContext)
-            // Use the raw microphone input for capture. Some OEM VOICE_COMMUNICATION
-            // AudioRecord paths apply aggressive vendor processing and can produce
-            // near-silent uplink audio in third-party WebRTC sessions. WebRTC's own
-            // audio processing remains enabled; the Android hardware effects stay off.
-            .setAudioSource(MediaRecorder.AudioSource.MIC)
-            .setUseHardwareAcousticEchoCanceler(false)
-            .setUseHardwareNoiseSuppressor(false)
+            .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+            .setUseHardwareAcousticEchoCanceler(true)
+            .setUseHardwareNoiseSuppressor(true)
             .createAudioDeviceModule()
         synchronized(WebRtcCallClient::class.java) {
             if (!initialized) {
@@ -123,7 +120,16 @@ class WebRtcCallClient private constructor(
                 }
             }
         }) ?: error("Could not create WebRTC peer connection."))
-        val source = factory.createAudioSource(MediaConstraints())
+        // Explicitly request WebRTC voice processing as well as the Android
+        // communication-mode input path. These constraints are understood by the
+        // bundled WebRTC 125 engine and keep quiet uplinks from being suppressed.
+        val audioConstraints = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
+            mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
+        }
+        val source = factory.createAudioSource(audioConstraints)
         val track = factory.createAudioTrack("foryou-audio", source)
         audioSource = source
         audioTrack = track
@@ -132,13 +138,15 @@ class WebRtcCallClient private constructor(
         // Explicitly negotiate a bidirectional audio m-line on BOTH peers.
         // This makes the answerer's microphone transmission an explicit part
         // of the negotiated session rather than relying on implicit defaults.
-        peer.addTransceiver(
+        val audioTransceiver = peer.addTransceiver(
             track,
             RtpTransceiver.RtpTransceiverInit(
                 RtpTransceiver.RtpTransceiverDirection.SEND_RECV,
                 listOf("foryou-stream")
             )
-        )
+        ) ?: error("Could not create bidirectional audio transceiver.")
+        audioTransceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+        audioTransceiver.sender.setTrack(track, false)
     }
 
     fun createOffer() {
@@ -163,6 +171,16 @@ class WebRtcCallClient private constructor(
         val offer = SessionDescription(SessionDescription.Type.OFFER, sdp)
         peer.setRemoteDescription(object : SdpObserver {
             override fun onSetSuccess() {
+                // Re-assert the local microphone sender after applying the remote
+                // offer. This avoids an answer being generated with a receive-only
+                // audio m-line on devices whose WebRTC stack changes transceiver
+                // direction while applying the offer.
+                peer.transceivers
+                    .firstOrNull { it.mediaType() == org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }
+                    ?.apply {
+                        setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+                        sender.setTrack(audioTrack, false)
+                    }
                 onRemoteDescriptionSet()
                 peer.createAnswer(object : SdpObserver {
                     override fun onCreateSuccess(description: SessionDescription) {
