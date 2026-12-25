@@ -244,6 +244,23 @@ class WebRtcCallClient private constructor(
 
     companion object {
         @Volatile private var initialized = false
+        private val callAudioFocusListener = AudioManager.OnAudioFocusChangeListener { }
+
+        @Suppress("DEPRECATION")
+        fun acquireCallAudioFocus(context: Context) {
+            val manager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            manager.requestAudioFocus(
+                callAudioFocusListener,
+                AudioManager.STREAM_VOICE_CALL,
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+            )
+        }
+
+        @Suppress("DEPRECATION")
+        fun releaseCallAudioFocus(context: Context) {
+            val manager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            manager.abandonAudioFocus(callAudioFocusListener)
+        }
 
         suspend fun create(
             context: Context,
