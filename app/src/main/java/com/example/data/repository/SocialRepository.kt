@@ -10,6 +10,7 @@ import com.example.data.model.FavoriteMeme
 import com.example.data.model.FriendRequest
 import com.example.data.model.Friendship
 import com.example.data.model.Post
+import com.example.data.model.PostMediaPolicy
 import com.example.data.model.PostComment
 import com.example.data.model.Story
 import com.example.data.model.UserPresence
@@ -474,10 +475,11 @@ class SocialRepository(
     ): Result<String> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val cleanCaption = caption.trim().take(2000)
-        if (cleanCaption.isBlank() && mediaDataUris.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Add a caption or photo first."))
-        }
         val cleanPostType = if (postType == "shayari") "shayari" else "post"
+        val cleanMediaType = if (mediaDataUris.isEmpty()) "text" else mediaType
+        if (!PostMediaPolicy.canPublish(cleanPostType, cleanCaption, cleanMediaType, mediaDataUris)) {
+            return Result.failure(IllegalArgumentException("Select valid media before publishing."))
+        }
         return try {
             val ref = db.collection("posts").document()
             val payload = mutableMapOf<String, Any>(
@@ -486,8 +488,8 @@ class SocialRepository(
                 "authorUsername" to me.username.take(40),
                 "authorPhotoUrl" to me.photoUrl.take(350_000),
                 "caption" to cleanCaption,
-                "mediaUrls" to mediaDataUris.take(3),
-                "mediaType" to if (mediaDataUris.isEmpty()) "text" else mediaType,
+                "mediaUrls" to mediaDataUris,
+                "mediaType" to cleanMediaType,
                 "location" to location.trim().take(120),
                 "audience" to audience.lowercase().let { if (it in listOf("public", "friends", "private")) it else "friends" },
                 "postType" to cleanPostType,
@@ -695,7 +697,8 @@ class SocialRepository(
                 db.collection("posts").whereEqualTo("authorId", userId),
                 db.collection("stories").whereIn("audience", listOf("public", "friends")),
                 db.collection("friendships").whereArrayContains("participantUids", userId),
-                db.collection("friendRequests").whereArrayContains("participantUids", userId)
+                db.collection("friendRequests").whereArrayContains("participantUids", userId),
+                db.collection("users").document(userId).collection("savedPosts")
             )
             queries.map { query -> async { query.get(Source.SERVER).await() } }.forEach { it.await() }
         }
@@ -1004,3 +1007,4 @@ class SocialRepository(
         }
     }
 }
+

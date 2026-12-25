@@ -162,7 +162,8 @@ test("Posts enforce owner deletion, visibility, and safe counter updates", async
       authorName: "Alice",
       authorUsername: "alice",
       caption: "Moonlight evening",
-      mediaType: "text",
+      mediaType: "photo",
+      mediaUrls: ["https://example.com/first.jpg"],
       audience: "friends",
       likesCount: 0,
       commentsCount: 0,
@@ -182,6 +183,21 @@ test("Posts enforce owner deletion, visibility, and safe counter updates", async
   await assertFails(bobDb.collection("posts").doc("post_1").delete());
   // Owner can delete
   await assertSucceeds(aliceDb.collection("posts").doc("post_1").delete());
+});
+
+test("New regular Feed posts require media; all carousel URLs are checked", async () => {
+  const db = testEnv.authenticatedContext(ALICE).firestore();
+  const now = pastTs();
+  const base = { authorId: ALICE, authorName: "Alice", authorUsername: "alice",
+    caption: "Caption", audience: "friends", likesCount: 0, commentsCount: 0,
+    createdAt: now, updatedAt: now, postType: "post" };
+  const put = (id, data) => db.collection("posts").doc(id).set({ ...base, ...data });
+  await assertFails(put("text_only", { mediaType: "text" }));
+  await assertFails(put("empty_photo", { mediaType: "photo", mediaUrls: [] }));
+  await assertFails(put("bad_carousel", { mediaType: "photo", mediaUrls: ["https://example.com/a.jpg", ""] }));
+  await assertFails(put("bad_video", { mediaType: "video", mediaUrls: ["data:image/jpeg;base64,AAAA"] }));
+  await assertSucceeds(put("good_carousel", { mediaType: "photo", mediaUrls: ["https://example.com/a.jpg", "data:image/jpeg;base64,AAAA"] }));
+  await assertSucceeds(put("good_video", { mediaType: "video", mediaUrls: ["https://example.com/a.mp4"] }));
 });
 
 test("Private AI chats for Sanvi and Jordan are strictly owner-only", async () => {
@@ -860,3 +876,4 @@ test("V2 highlight is explicit author-only retention with original audience",asy
   await assertSucceeds(bob.doc("storyHighlightsV2/story_1").get());
   await assertSucceeds(ref.delete());
 });
+
