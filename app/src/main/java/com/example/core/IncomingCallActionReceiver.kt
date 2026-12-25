@@ -22,6 +22,9 @@ class IncomingCallActionReceiver : BroadcastReceiver() {
         if (callId.isBlank()) return
         val pending = goAsync()
         val appContext = context.applicationContext
+        // Silence the notification immediately; do not wait for a Firestore round-trip.
+        val notificationManager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        notificationManager.cancel(("call_$callId").hashCode())
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val uid = Firebase.auth.currentUser?.uid ?: return@launch
@@ -39,8 +42,6 @@ class IncomingCallActionReceiver : BroadcastReceiver() {
                         )
                     ).await()
                 }
-                val manager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-                manager.cancel(("call_$callId").hashCode())
             } catch (error: Exception) {
                 Log.w(TAG, "Could not reject incoming call from notification", error)
             } finally {
