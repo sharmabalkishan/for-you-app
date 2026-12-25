@@ -143,7 +143,8 @@ fun IndividualChatScreen(
     onBack: () -> Unit,
     onOpenProfile: (String) -> Unit,
     onOpenGamesPicker: (String, String, String) -> Unit,
-    onOpenGameSession: (String) -> Unit
+    onOpenGameSession: (String) -> Unit,
+    acceptCallId: String = ""
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -312,6 +313,12 @@ fun IndividualChatScreen(
         // RequestPermission immediately returns GRANTED when permission is already held,
         // so one path safely handles both first-time and repeat calls.
         microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    LaunchedEffect(acceptCallId, incomingForChat) {
+        if (acceptCallId.isNotBlank() && incomingForChat?.id == acceptCallId && activeCallId == null && !isStartingCall) {
+            requestAudioCall(incomingForChat)
+        }
     }
 
     fun endAudioCall(status: String = "ended", onFinished: (() -> Unit)? = null) {
