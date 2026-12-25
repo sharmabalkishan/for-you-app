@@ -1,7 +1,11 @@
 package com.example.core
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
@@ -40,7 +44,8 @@ class WebRtcCallClient private constructor(
     context: Context,
     private val onSignal: (type: String, payload: String) -> Unit,
     private val onState: (String) -> Unit,
-    iceServers: List<PeerConnection.IceServer>
+    iceServers: List<PeerConnection.IceServer>,
+    private val role: String
 ) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -60,7 +65,7 @@ class WebRtcCallClient private constructor(
     private val peer: PeerConnection
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
-    private lateinit var audioTransceiver: RtpTransceiver
+    private var audioTransceiver: RtpTransceiver
     private val seenCandidates = mutableSetOf<String>()
     private var closed = false
 
@@ -94,6 +99,7 @@ class WebRtcCallClient private constructor(
         peer = requireNotNull(factory.createPeerConnection(config, object : PeerConnection.Observer {
             override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
+                Log.i(TAG, "ICE_STATE role=$role state=$state")
                 onState(when (state) {
                     PeerConnection.IceConnectionState.CONNECTED,
                     PeerConnection.IceConnectionState.COMPLETED -> {
@@ -131,8 +137,8 @@ class WebRtcCallClient private constructor(
                 (receiver.track() as? AudioTrack)?.apply {
                     setEnabled(true)
                     setVolume(1.0)
-                    Log.i(TAG, "REMOTE_AUDIO onAddTrack enabled=${enabled()} volume=1.0")
-                } ?: Log.w(TAG, "REMOTE_AUDIO onAddTrack received no audio track")
+                    Log.i(TAG, "REMOTE_AUDIO role=$role callback=onAddTrack enabled=${enabled()} volume=1.0")
+                } ?: Log.w(TAG, "REMOTE_AUDIO role=$role callback=onAddTrack received no audio track")
             }
             override fun onTrack(transceiver: org.webrtc.RtpTransceiver) {
                 // Explicitly enable the incoming audio track so remote playout is
@@ -140,8 +146,8 @@ class WebRtcCallClient private constructor(
                 (transceiver.receiver.track() as? AudioTrack)?.apply {
                     setEnabled(true)
                     setVolume(1.0)
-                    Log.i(TAG, "REMOTE_AUDIO onTrack enabled=${enabled()} volume=1.0 direction=${transceiver.direction} currentDirection=${transceiver.currentDirection}")
-                } ?: Log.w(TAG, "REMOTE_AUDIO onTrack has no audio track direction=${transceiver.direction} currentDirection=${transceiver.currentDirection}")
+                    Log.i(TAG, "REMOTE_AUDIO role=$role callback=onTrack enabled=${enabled()} volume=1.0 direction=${transceiver.direction} currentDirection=${transceiver.currentDirection}")
+                } ?: Log.w(TAG, "REMOTE_AUDIO role=$role callback=onTrack has no audio track direction=${transceiver.direction} currentDirection=${transceiver.currentDirection}")
             }
         }) ?: error("Could not create WebRTC peer connection."))
         // Explicitly request WebRTC voice processing as well as the Android
@@ -159,6 +165,7 @@ class WebRtcCallClient private constructor(
         audioTrack = track
         track.setEnabled(true)
         track.setVolume(1.0)
+        Log.i(TAG, "LOCAL_AUDIO role=$role created enabled=${track.enabled()} mutedByDefault=false permissionGranted=true")
         // Explicitly negotiate a bidirectional audio m-line on BOTH peers.
         // This makes the answerer's microphone transmission an explicit part
         // of the negotiated session rather than relying on implicit defaults.
@@ -171,6 +178,7 @@ class WebRtcCallClient private constructor(
         )) { "Could not create bidirectional audio transceiver." }
         audioTransceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
         audioTransceiver.sender.setTrack(track, false)
+        Log.i(TAG, "LOCAL_AUDIO role=$role added enabled=${track.enabled()} senderTrackEnabled=${(audioTransceiver.sender.track() as? AudioTrack)?.enabled()} transceiverDirection=${audioTransceiver.direction}")
     }
 
     private fun applyVoiceAudioRoute(reason: String) {
@@ -204,8 +212,11 @@ class WebRtcCallClient private constructor(
 
     fun createOffer() {
         checkOpen()
+        Log.i(TAG, "SDP_DIRECTION role=$role stage=before-createOffer direction=${audioTransceiver.direction} trackEnabled=${audioTrack?.enabled()}")
         peer.createOffer(object : SdpObserver {
             override fun onCreateSuccess(description: SessionDescription) {
+                logAudioSdp("offer", description.description)
+                logTransceiverDirections("offer-created")
                 peer.setLocalDescription(object : SdpObserver {
                     override fun onSetSuccess() { onSignal("offer", description.description) }
                     override fun onSetFailure(error: String) { onState("failed: $error") }
@@ -221,20 +232,36 @@ class WebRtcCallClient private constructor(
 
     fun acceptOffer(sdp: String, onRemoteDescriptionSet: () -> Unit) {
         checkOpen()
+        check(appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) { "Microphone permission is required to answer a voice call." }
+        Log.i(TAG, "ANSWERER_ACCEPT role=$role recordAudioGranted=true localTrackEnabled=${audioTrack?.enabled()} before-setRemoteDescription")
+        logAudioSdp("remote-offer", sdp)
         val offer = SessionDescription(SessionDescription.Type.OFFER, sdp)
         peer.setRemoteDescription(object : SdpObserver {
             override fun onSetSuccess() {
-                // Re-assert the local microphone sender after applying the remote
-                // offer. This avoids an answer being generated with a receive-only
-                // audio m-line on devices whose WebRTC stack changes transceiver
-                // direction while applying the offer.
+                // Bind the microphone to the audio transceiver associated with the
+                // negotiated remote m-line. A pre-created transceiver can otherwise
+                // remain unassociated under Unified Plan on some WebRTC implementations.
+                val negotiatedAudio = peer.transceivers.firstOrNull {
+                    it.mid != null && (it.receiver.track() is AudioTrack || it.sender.track() is AudioTrack)
+                } ?: audioTransceiver
+                audioTransceiver = negotiatedAudio
+                audioTrack?.let { localTrack ->
+                    localTrack.setEnabled(true)
+                    audioTransceiver.sender.setTrack(localTrack, false)
+                }
                 audioTransceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
-                audioTrack?.let { audioTransceiver.sender.setTrack(it, false) }
+                Log.i(TAG, "ANSWERER_AUDIO_PRE_ANSWER role=$role permissionGranted=true localTrackEnabled=${audioTrack?.enabled()} senderTrackEnabled=${(audioTransceiver.sender.track() as? AudioTrack)?.enabled()} mid=${audioTransceiver.mid} direction=${audioTransceiver.direction} currentDirection=${audioTransceiver.currentDirection}")
+                logTransceiverDirections("answer-before-create")
                 onRemoteDescriptionSet()
                 peer.createAnswer(object : SdpObserver {
                     override fun onCreateSuccess(description: SessionDescription) {
+                        logAudioSdp("answer", description.description)
+                        logTransceiverDirections("answer-created")
                         peer.setLocalDescription(object : SdpObserver {
-                            override fun onSetSuccess() { onSignal("answer", description.description) }
+                            override fun onSetSuccess() {
+                                Log.i(TAG, "ANSWERER_SDP_SET role=$role localTrackEnabled=${audioTrack?.enabled()} direction=${audioTransceiver.direction} currentDirection=${audioTransceiver.currentDirection}")
+                                onSignal("answer", description.description)
+                            }
                             override fun onSetFailure(error: String) { onState("failed: $error") }
                             override fun onCreateSuccess(sdp: SessionDescription) = Unit
                             override fun onCreateFailure(error: String) = Unit
@@ -280,6 +307,20 @@ class WebRtcCallClient private constructor(
         }
     }
 
+    private fun logAudioSdp(stage: String, sdp: String) {
+        val audioSection = sdp.substringAfter("m=audio", "").substringBefore("\\nm=", "")
+        val direction = audioSection.lineSequence().firstOrNull { it in setOf("a=sendrecv", "a=sendonly", "a=recvonly", "a=inactive") } ?: "a=sendrecv(default)"
+        Log.i(TAG, "SDP_AUDIO role=$role stage=$stage direction=$direction sectionPresent=${audioSection.isNotEmpty()}")
+    }
+
+    private fun logTransceiverDirections(stage: String) {
+        peer.transceivers.forEachIndexed { index, transceiver ->
+            val senderAudio = transceiver.sender.track() is AudioTrack
+            val receiverAudio = transceiver.receiver.track() is AudioTrack
+            if (senderAudio || receiverAudio) Log.i(TAG, "TRANSCEIVER role=$role stage=$stage index=$index mid=${transceiver.mid} direction=${transceiver.direction} currentDirection=${transceiver.currentDirection} senderAudio=$senderAudio receiverAudio=$receiverAudio senderEnabled=${(transceiver.sender.track() as? AudioTrack)?.enabled()}")
+        }
+    }
+
     private fun collectRtpDiagnostics() {
         if (closed) return
         peer.getStats(object : StatsObserver {
@@ -290,9 +331,9 @@ class WebRtcCallClient private constructor(
                 }.forEach { report ->
                     val values = report.values.associate { it.name to it.value }
                     val isAudio = values["kind"] == "audio" || values["mediaType"] == "audio" || report.type == "candidate-pair"
-                    if (isAudio) Log.i(TAG, "WEBRTC_STATS type=${report.type} id=${report.id} values=$values")
+                    if (isAudio) Log.i(TAG, "WEBRTC_STATS role=$role type=${report.type} id=${report.id} selected=${values["selected"]} nominated=${values["nominated"]} state=${values["state"]} localCandidateId=${values["localCandidateId"]} remoteCandidateId=${values["remoteCandidateId"]} values=$values")
                 }
-                Log.i(TAG, "WEBRTC_STATE ice=${peer.iceConnectionState()} signaling=${peer.signalingState()} localTrackEnabled=${audioTrack?.enabled()} transceiverDirection=${audioTransceiver.direction} currentDirection=${audioTransceiver.currentDirection}")
+                Log.i(TAG, "WEBRTC_STATE role=$role ice=${peer.iceConnectionState()} signaling=${peer.signalingState()} localTrackEnabled=${audioTrack?.enabled()} transceiverDirection=${audioTransceiver.direction} currentDirection=${audioTransceiver.currentDirection}")
             }
         }, null)
     }
@@ -318,6 +359,7 @@ class WebRtcCallClient private constructor(
             }
             audioManager.mode = previousAudioMode
         }
+        releaseCallAudioFocus()
     }
 
     private fun checkOpen() = check(!closed) { "Call has already ended." }
@@ -326,11 +368,56 @@ class WebRtcCallClient private constructor(
         private const val TAG = "ForYouVoice"
         @Volatile private var initialized = false
 
+        private var callAudioManager: AudioManager? = null
+        private var savedCallAudioMode: Int? = null
+        private var callFocusRequest: AudioFocusRequest? = null
+        private var legacyFocusListener: AudioManager.OnAudioFocusChangeListener? = null
+
+        @Synchronized
+        fun acquireCallAudioFocus(context: Context) {
+            val manager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            callAudioManager = manager
+            if (savedCallAudioMode == null) savedCallAudioMode = manager.mode
+            manager.mode = AudioManager.MODE_IN_COMMUNICATION
+            val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+            val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(attrs).setAcceptsDelayedFocusGain(false)
+                    .setOnAudioFocusChangeListener { change -> Log.i(TAG, "AUDIO_FOCUS change=$change") }.build()
+                callFocusRequest = request
+                manager.requestAudioFocus(request)
+            } else {
+                val listener = AudioManager.OnAudioFocusChangeListener { change -> Log.i(TAG, "AUDIO_FOCUS change=$change") }
+                legacyFocusListener = listener
+                @Suppress("DEPRECATION")
+                manager.requestAudioFocus(listener, AudioManager.STREAM_VOICE_CALL, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            }
+            Log.i(TAG, "AUDIO_FOCUS acquired result=$result mode=${manager.mode}")
+        }
+
+        @Synchronized
+        fun releaseCallAudioFocus(context: Context? = null) {
+            val manager = callAudioManager ?: (context?.applicationContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) callFocusRequest?.let { manager.abandonAudioFocusRequest(it) }
+            else legacyFocusListener?.let {
+                @Suppress("DEPRECATION")
+                manager.abandonAudioFocus(it)
+            }
+            callFocusRequest = null
+            legacyFocusListener = null
+            savedCallAudioMode?.let { manager.mode = it }
+            savedCallAudioMode = null
+            callAudioManager = null
+            Log.i(TAG, "AUDIO_FOCUS released mode=${manager.mode}")
+        }
+
         suspend fun create(
             context: Context,
             onSignal: (type: String, payload: String) -> Unit,
-            onState: (String) -> Unit
+            onState: (String) -> Unit,
+            role: String
         ): WebRtcCallClient {
+            check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) { "Microphone permission is required for audio calls." }
             val iceServers = withContext(Dispatchers.IO) {
                 val apiKey = String(Base64.getDecoder().decode(BuildConfig.METERED_TURN_API_KEY_BASE64), Charsets.UTF_8)
                 check(apiKey.isNotBlank()) {
@@ -377,7 +464,7 @@ class WebRtcCallClient private constructor(
                     connection.disconnect()
                 }
             }
-            return WebRtcCallClient(context, onSignal, onState, iceServers)
+            return WebRtcCallClient(context, onSignal, onState, iceServers, role)
         }
     }
 }
