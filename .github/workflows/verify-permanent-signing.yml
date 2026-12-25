@@ -18,6 +18,8 @@ jobs:
       KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
       STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
       KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      # Gradle embeds this key into BuildConfig for the signed release APK.
+      METERED_TURN_API_KEY: ${{ secrets.METERED_TURN_API_KEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -30,12 +32,13 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
-      - name: Require permanent signing secrets
+      - name: Require permanent signing and voice relay secrets
         shell: bash
         run: |
           test -n "$KEYSTORE_BASE64"
           test -n "$STORE_PASSWORD"
           test -n "$KEY_PASSWORD"
+          test -n "$METERED_TURN_API_KEY" || { echo "Missing METERED_TURN_API_KEY repository secret"; exit 1; }
       - name: Restore and verify permanent keystore
         shell: bash
         run: |
