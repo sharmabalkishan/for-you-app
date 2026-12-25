@@ -18,8 +18,9 @@ android {
     targetSdk = 36
     versionCode = 3
     versionName = "1.2"
-    val meteredTurnApiKey = System.getenv("METERED_TURN_API_KEY") ?: ""
-    buildConfigField("String", "METERED_TURN_API_KEY", "\"${meteredTurnApiKey}\"")
+    val meteredTurnApiKey = (System.getenv("METERED_TURN_API_KEY") ?: "").trim()
+    val meteredTurnApiKeyBase64 = java.util.Base64.getEncoder().encodeToString(meteredTurnApiKey.toByteArray(Charsets.UTF_8))
+    buildConfigField("String", "METERED_TURN_API_KEY_BASE64", "\"${meteredTurnApiKeyBase64}\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
