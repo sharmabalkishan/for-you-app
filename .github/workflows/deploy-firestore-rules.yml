@@ -1,4 +1,4 @@
-name: Deploy Firestore security rules
+name: Deploy verified Firestore security rules
 on:
   workflow_dispatch:
   push:
