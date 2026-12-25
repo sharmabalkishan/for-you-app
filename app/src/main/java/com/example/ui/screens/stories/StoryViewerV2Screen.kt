@@ -64,6 +64,8 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
     var clock by remember{mutableLongStateOf(System.currentTimeMillis())};var progress by remember(id){mutableFloatStateOf(0f)}
     var pressed by remember{mutableStateOf(false)};var muted by rememberSaveable{mutableStateOf(true)}
     var shareSheet by remember{mutableStateOf(false)};var insights by remember{mutableStateOf(false)};var menu by remember{mutableStateOf(false)};var confirmDelete by remember{mutableStateOf(false)}
+    var burst by remember(id){mutableStateOf("")}
+    LaunchedEffect(burst){if(burst.isNotBlank()){delay(850);burst=""}}
     var reply by rememberSaveable(id){mutableStateOf("")};var notice by remember{mutableStateOf("")};var sending by remember{mutableStateOf(false)}
     var playingReady by remember(id){mutableStateOf(false)}
     var foreground by remember{mutableStateOf(true)}
@@ -131,6 +133,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
                     if(player!=null)AndroidView(factory={ctx->PlayerView(ctx).apply{useController=false;resizeMode=androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT}},update={it.player=player},modifier=Modifier.fillMaxSize())
                     else AsyncImage(model=ImageRequest.Builder(context).data(url).diskCachePolicy(CachePolicy.DISABLED).memoryCachePolicy(CachePolicy.DISABLED).build(),contentDescription="Story media",contentScale=ContentScale.Fit,onSuccess={playingReady=true},onError={error="Photo could not be loaded"},modifier=Modifier.fillMaxSize())
                 }
+                if(burst.isNotBlank()) Text(burst,style=MaterialTheme.typography.displayLarge,modifier=Modifier.align(Alignment.Center))
                 if(!playingReady&&error.isBlank())CircularProgressIndicator(Modifier.align(Alignment.Center),color=Color.White)
                 if(error.isNotBlank())Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){Text(error,color=Color.White);Button(onClick={retry++}){Text("Retry")}}
             }
@@ -165,7 +168,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
                 if(s.authorId==me.userId)Button(onClick={insights=true},modifier=Modifier.fillMaxWidth()){Text("${s.viewCount} viewers · ${s.shareCount} unique sharers")}
                 else {
                     Row(verticalAlignment=Alignment.CenterVertically){OutlinedTextField(reply,{reply=it.take(1000)},placeholder={Text("Reply privately…",color=Color.LightGray)},modifier=Modifier.weight(1f),singleLine=true,colors=OutlinedTextFieldDefaults.colors(focusedTextColor=Color.White,unfocusedTextColor=Color.White));TextButton(onClick={sendReply(reply)},enabled=!sending&&reply.isNotBlank()){Text("Send",color=Color.White)}}
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){listOf("❤️","🔥","😍","😂","👏").forEach{emoji->TextButton(onClick={scope.launch{try{repo.react(s,me,emoji);notice=emoji}catch(e:CancellationException){throw e}catch(_:Exception){notice="Reaction failed"}}}){Text(emoji)}}}
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){listOf("❤️","🔥","😍","😂","👏").forEach{emoji->TextButton(onClick={scope.launch{try{repo.react(s,me,emoji);burst=emoji;notice="Reaction sent";try{vm.chatRepo.sendStory(s.authorId,s,emoji,true,s.authorId in friendIds)}catch(e:CancellationException){throw e}catch(_:Exception){}}catch(e:CancellationException){throw e}catch(_:Exception){notice="Reaction failed"}}}){Text(emoji)}}}
                 }
                 if(s.allowShare)OutlinedButton(onClick={shareSheet=true},modifier=Modifier.fillMaxWidth()){Text("Share story",color=Color.White)}
                 if(notice.isNotBlank())Text(notice,color=Color.White)

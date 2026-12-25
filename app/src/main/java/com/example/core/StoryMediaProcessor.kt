@@ -23,7 +23,7 @@ import kotlin.coroutines.resumeWithException
 import kotlin.math.*
 
 data class StoryOverlay(val text: String, val x: Float = .5f, val y: Float = .48f,
-    val scale: Float = 1f, val angle: Float = 0f, val color: Int = Color.WHITE, val pill: Boolean = true)
+    val scale: Float = 1f, val angle: Float = 0f, val color: Int = Color.WHITE, val pill: Boolean = true, val font: Int = 0, val alignment: Int = 1)
 data class PreparedStory(val media: File, val thumbnail: File, val type: String, val seconds: Int, val width: Int, val height: Int) {
     fun clear() { media.delete(); thumbnail.delete() }
 }
@@ -67,7 +67,7 @@ object StoryMediaProcessor {
         }
         overlays.take(12).forEach { o ->
             val (x,y) = StorySpec.clampOverlay(o.x,o.y)
-            p.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            p.typeface = Typeface.create(when(o.font){1->Typeface.SERIF;2->Typeface.MONOSPACE;else->Typeface.SANS_SERIF}, Typeface.BOLD)
             p.textSize = (w*.055f*o.scale.coerceIn(.5f,2.5f))
             val maxWidth = w*.83f
             val lines = o.text.take(120).split("\n").flatMap { line -> line.chunked(24) }.take(6)
@@ -77,12 +77,18 @@ object StoryMediaProcessor {
             val width = lines.maxOfOrNull { p.measureText(it) } ?: 0f
             val halfW = min(w*.44f, width/2 + w*.025f)
             val halfH = lineHeight * lines.size / 2 + w*.015f
-            val cx = (x*w).coerceIn(halfW+w*.055f, max(halfW+w*.055f,w-halfW-w*.055f))
-            val cy = (y*h).coerceIn(h*.14f+halfH,max(h*.14f+halfH,h*.82f-halfH))
-            c.save(); c.translate(cx,cy); c.rotate(o.angle)
+            val rad=Math.toRadians(o.angle.toDouble())
+            val rotatedW=(abs(cos(rad))*halfW+abs(sin(rad))*halfH).toFloat()
+            val rotatedH=(abs(sin(rad))*halfW+abs(cos(rad))*halfH).toFloat()
+            val shrink=min(1f,min(w*.44f/max(1f,rotatedW),h*.335f/max(1f,rotatedH)))
+            val rw=rotatedW*shrink;val rh=rotatedH*shrink
+            val cx = (x*w).coerceIn(rw+w*.055f, max(rw+w*.055f,w-rw-w*.055f))
+            val cy = (y*h).coerceIn(h*.14f+rh,max(h*.14f+rh,h*.82f-rh))
+            c.save(); c.translate(cx,cy); c.rotate(o.angle);c.scale(shrink,shrink)
             if(o.pill) { p.color = 0xB8000000.toInt(); c.drawRoundRect(-halfW,-halfH,halfW,halfH,18f,18f,p) }
-            p.color = o.color; p.textAlign = Paint.Align.CENTER
-            lines.forEachIndexed { i, line -> c.drawText(line,0f,(i-(lines.size-1)/2f)*lineHeight-p.ascent()/2,p) }
+            p.color = o.color; p.textAlign = when(o.alignment){0->Paint.Align.LEFT;2->Paint.Align.RIGHT;else->Paint.Align.CENTER}
+            val textX=when(o.alignment){0->-width/2;2->width/2;else->0f}
+            lines.forEachIndexed { i, line -> c.drawText(line,textX,(i-(lines.size-1)/2f)*lineHeight-p.ascent()/2,p) }
             c.restore()
         }
         return result
@@ -105,15 +111,41 @@ object StoryMediaProcessor {
     }
     suspend fun video(ctx: Context, uri: Uri, fill: Boolean, hd: Boolean, overlays: List<StoryOverlay> = emptyList()): PreparedStory {
         val w = if(hd) 1080 else 720; val h = if(hd) 1920 else 1280
-        val duration = withContext(Dispatchers.IO) {
+        data class SourceInfo(val duration:Long,val width:Int,val height:Int,val start:Int,val end:Int)
+        val source = withContext(Dispatchers.IO) {
             val r = MediaMetadataRetriever()
-            try { r.setDataSource(ctx,uri); r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L } finally { r.release() }
+            try {
+                r.setDataSource(ctx,uri)
+                val duration=r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                val rawW=r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                val rawH=r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                val rotation=r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                val frame=if(Build.VERSION.SDK_INT>=27)r.getScaledFrameAtTime(0,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,24,24)else null
+                val start=frame?.getPixel(0,0)?:0xFF2C2926.toInt()
+                val end=frame?.getPixel(frame.width-1,frame.height-1)?:0xFF56504D.toInt()
+                frame?.recycle()
+                SourceInfo(duration,if(rotation%180!=0)rawH else rawW,if(rotation%180!=0)rawW else rawH,start,end)
+            } finally { r.release() }
         }
-        require(duration > 0) { "Invalid video" }
+        val duration=source.duration
+        require(duration > 0 && source.width > 0 && source.height > 0) { "Invalid video" }
         val end = min(15_000L,duration)
         val output = cache(ctx,".mp4").also { it.delete() }; val thumb=cache(ctx,".jpg")
-        val overlayBitmap = if(overlays.isEmpty()) null else withContext(Dispatchers.Default) {
-            canvas(null,w,h,false,overlays,Color.TRANSPARENT to Color.TRANSPARENT,1f,0f,0f,true)
+        val overlayBitmap = if(overlays.isEmpty()&&fill) null else withContext(Dispatchers.Default) {
+            val top=canvas(null,w,h,false,overlays,Color.TRANSPARENT to Color.TRANSPARENT,1f,0f,0f,true)
+            if(fill)top else {
+                val bg=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
+                val c=Canvas(bg);val paint=Paint(Paint.ANTI_ALIAS_FLAG)
+                paint.shader=LinearGradient(0f,0f,w.toFloat(),h.toFloat(),source.start,source.end,Shader.TileMode.CLAMP)
+                val ratio=min(w.toFloat()/source.width,h.toFloat()/source.height)
+                val fw=source.width*ratio;val fh=source.height*ratio
+                val left=(w-fw)/2;val topY=(h-fh)/2
+                c.drawRect(0f,0f,w.toFloat(),topY,paint)
+                c.drawRect(0f,topY+fh,w.toFloat(),h.toFloat(),paint)
+                c.drawRect(0f,topY,left,topY+fh,paint)
+                c.drawRect(left+fw,topY,w.toFloat(),topY+fh,paint)
+                paint.shader=null;c.drawBitmap(top,0f,0f,paint);top.recycle();bg
+            }
         }
         try {
             withContext(Dispatchers.Main) {

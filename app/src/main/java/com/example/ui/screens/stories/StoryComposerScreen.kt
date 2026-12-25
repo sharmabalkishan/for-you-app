@@ -32,6 +32,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import org.json.JSONObject
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
@@ -64,6 +67,13 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
     var text by rememberSaveable { mutableStateOf("") }; var x by rememberSaveable { mutableFloatStateOf(.5f) }; var y by rememberSaveable { mutableFloatStateOf(.48f) }
     var scale by rememberSaveable { mutableFloatStateOf(1f) }; var angle by rememberSaveable { mutableFloatStateOf(0f) }
     var textColor by rememberSaveable { mutableIntStateOf(android.graphics.Color.WHITE) }; var pill by rememberSaveable { mutableStateOf(true) }
+    var font by rememberSaveable { mutableIntStateOf(0) }; var alignment by rememberSaveable { mutableIntStateOf(1) }
+    var layerJson by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    fun deserialize(raw:String):StoryOverlay {val j=JSONObject(raw);return StoryOverlay(j.getString("text"),j.getDouble("x").toFloat(),j.getDouble("y").toFloat(),j.getDouble("scale").toFloat(),j.getDouble("angle").toFloat(),j.getInt("color"),j.getBoolean("pill"),j.optInt("font"),j.optInt("alignment",1))}
+    fun currentOverlay()=StoryOverlay(text,x,y,scale,angle,textColor,pill,font,alignment)
+    fun commitLayer(){if(text.isNotBlank()&&layerJson.size<11){val o=currentOverlay();layerJson=ArrayList(layerJson+JSONObject().put("text",o.text).put("x",o.x.toDouble()).put("y",o.y.toDouble()).put("scale",o.scale.toDouble()).put("angle",o.angle.toDouble()).put("color",o.color).put("pill",o.pill).put("font",o.font).put("alignment",o.alignment).toString());text="";x=.5f;y=.48f;scale=1f;angle=0f;draft=""}}
+    fun selectLayer(i:Int){val o=deserialize(layerJson[i]);commitLayer();layerJson=ArrayList(layerJson.filterIndexed{index,_->index!=i});text=o.text;x=o.x;y=o.y;scale=o.scale;angle=o.angle;textColor=o.color;pill=o.pill;font=o.font;alignment=o.alignment;draft=""}
+    val layers=layerJson.map(::deserialize)
     var zoom by rememberSaveable { mutableFloatStateOf(1f) }; var dx by rememberSaveable { mutableFloatStateOf(0f) }; var dy by rememberSaveable { mutableFloatStateOf(0f) }
     var busy by remember { mutableStateOf(false) }; var stage by remember { mutableStateOf("") }; var progress by remember { mutableFloatStateOf(0f) }
     var error by remember { mutableStateOf("") }; var draft by rememberSaveable { mutableStateOf("") }
@@ -95,14 +105,14 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
     }
     fun publish() {
         if(busy) return
-        if(selected.isBlank()&&text.isBlank()&&repostId.isBlank()){error="Choose media or add text.";return}
+        if(selected.isBlank()&&text.isBlank()&&layers.isEmpty()&&repostId.isBlank()){error="Choose media or add text.";return}
         busy=true;error="";progress=0f;stage="Preparing media"
         scope.launch {
             var prepared:PreparedStory?=null
             try {
                 val uri=selected.takeIf { it.isNotBlank() }?.let(Uri::parse)
                 val content=if(text.isNotBlank()) text else if(repostId.isNotBlank()) "Shared story" else ""
-                val overlays=if(content.isBlank()) emptyList() else listOf(StoryOverlay(content,x,y,scale,angle,textColor,pill))
+                val overlays=layers + if(content.isBlank()) emptyList() else listOf(currentOverlay().copy(text=content))
                 val result=if(video&&uri!=null) {
                     try { StoryMediaProcessor.video(ctx,uri,fill,hd,overlays) }
                     catch(e:CancellationException){throw e}catch(e:Exception){if(!hd)throw e;stage="Retrying at 720p";hd=false;StoryMediaProcessor.video(ctx,uri,fill,false,overlays)}
@@ -132,8 +142,11 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
             }
             Box(Modifier.fillMaxSize().padding(start=pw*.055f,end=pw*.055f,top=ph*.14f,bottom=ph*.18f).border(1.dp,Color.White.copy(alpha=.6f),RoundedCornerShape(8.dp)))
             Text("Keep text inside this area",color=Color.White,fontSize=10.sp,modifier=Modifier.align(Alignment.TopCenter).padding(8.dp))
+            layers.forEachIndexed{i,o->
+                Text(o.text,color=Color(o.color),fontSize=19.sp,fontFamily=when(o.font){1->FontFamily.Serif;2->FontFamily.Monospace;else->FontFamily.SansSerif},modifier=Modifier.offset(pw*o.x-36.dp,ph*o.y-14.dp).graphicsLayer{scaleX=o.scale;scaleY=o.scale;rotationZ=o.angle}.background(if(o.pill)Color.Black.copy(alpha=.6f)else Color.Transparent,RoundedCornerShape(8.dp)).clickable(enabled=!busy){selectLayer(i)}.padding(5.dp))
+            }
             if(text.isNotBlank()) {
-                Text(text,color=Color(textColor),fontSize=20.sp,modifier=Modifier.offset{IntOffset((pw.toPx()*x-overlaySize.width/2f).roundToInt(), (ph.toPx()*y-overlaySize.height/2f).roundToInt())}.onSizeChanged{overlaySize=it}.graphicsLayer{scaleX=scale;scaleY=scale;rotationZ=angle}.background(if(pill) Color.Black.copy(alpha=.6f) else Color.Transparent,RoundedCornerShape(9.dp)).padding(6.dp).pointerInput(busy){ detectTransformGestures { _,pan,z,r ->
+                Text(text,color=Color(textColor),fontSize=20.sp,fontFamily=when(font){1->FontFamily.Serif;2->FontFamily.Monospace;else->FontFamily.SansSerif},textAlign=when(alignment){0->TextAlign.Start;2->TextAlign.End;else->TextAlign.Center},modifier=Modifier.offset{IntOffset((pw.toPx()*x-overlaySize.width/2f).roundToInt(), (ph.toPx()*y-overlaySize.height/2f).roundToInt())}.onSizeChanged{overlaySize=it}.graphicsLayer{scaleX=scale;scaleY=scale;rotationZ=angle}.background(if(pill) Color.Black.copy(alpha=.6f) else Color.Transparent,RoundedCornerShape(9.dp)).padding(6.dp).pointerInput(busy){ detectTransformGestures { _,pan,z,r ->
                     if(!busy){val pos=StorySpec.clampOverlay(x+pan.x/(pw.toPx()),y+pan.y/(ph.toPx()));x=if(kotlin.math.abs(pos.first-.5f)<.025f) .5f else pos.first;y=pos.second;scale=(scale*z).coerceIn(.5f,2.5f);angle+=r}
                 } })
             }
@@ -147,9 +160,16 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
             OutlinedTextField(text,{text=it.take(120);draft=""},label={Text("Text / emoji")},modifier=Modifier.fillMaxWidth(),enabled=!busy)
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 gradients.forEachIndexed { i,g -> Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(Brush.linearGradient(listOf(g.first,g.second))).clickable(enabled=!busy){gradient=i;draft=""}.then(if(i==gradient) Modifier.border(2.dp,Color.White,RoundedCornerShape(8.dp)) else Modifier)) }
-                TextButton(onClick={textColor=if(textColor==android.graphics.Color.WHITE) android.graphics.Color.BLACK else android.graphics.Color.WHITE},enabled=!busy){Text("Color")}
+                TextButton(onClick={val colors=listOf(android.graphics.Color.WHITE,android.graphics.Color.BLACK,0xFFFFD18B.toInt(),0xFFFF7896.toInt(),0xFF9EE3D0.toInt());textColor=colors[(colors.indexOf(textColor)+1)%colors.size]},enabled=!busy){Text("Color")}
                 TextButton(onClick={pill=!pill},enabled=!busy){Text("Pill")}
             }
+            Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                TextButton(onClick={font=(font+1)%3},enabled=!busy){Text(listOf("Sans","Serif","Mono")[font])}
+                TextButton(onClick={alignment=(alignment+1)%3},enabled=!busy){Text(listOf("Left","Center","Right")[alignment])}
+                TextButton(onClick=::commitLayer,enabled=!busy&&text.isNotBlank()&&layers.size<11){Text("Add layer")}
+                TextButton(onClick={text="";draft=""},enabled=!busy&&text.isNotBlank()){Text("Clear")}
+            }
+            Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){listOf("❤️","✨","🌿","😍","🔥").forEach{emoji->TextButton(onClick={if(text.isNotBlank())commitLayer();text=emoji;pill=false;draft=""},enabled=!busy&&layers.size<11){Text(emoji)}}}
         }
         if(video) Text("Long videos are trimmed to the first 15 seconds. HD automatically falls back to 720p if needed.",style=MaterialTheme.typography.bodySmall)
         Row(verticalAlignment=Alignment.CenterVertically){Text("Fill media",Modifier.weight(1f));Switch(fill,{fill=it;draft=""},enabled=!busy)}
