@@ -258,8 +258,26 @@ fun IndividualChatScreen(
     fun handleCallState(state: String) {
         when {
             state.startsWith("failed:") -> {
-                callError = state.removePrefix("failed:").trim()
+                callError = state.removePrefix("failed:").trim().ifBlank { "Voice call connection failed." }
+                // Tear down local media immediately and mark the shared call ended,
+                // so the other participant does not remain stuck in Connecting.
+                val failedCallId = activeCallId
+                callSession?.close()
+                callSession = null
+                activeCallId = null
+                connectedAtMillis = 0L
+                connectedSeconds = 0L
+                muted = false
                 callStatus = "failed"
+                if (failedCallId != null) {
+                    scope.launch {
+                        runCatching { viewModel.callRepo.updateStatus(failedCallId, "ended") }
+                            .onFailure { error ->
+                                callError = "${callError}. Could not sync call end: ${error.localizedMessage ?: "network error"}"
+                            }
+                    }
+                }
+                viewModel.showToast(callError!!)
             }
             state == "rejected" || state == "ended" -> {
                 callSession?.close()
@@ -296,7 +314,7 @@ fun IndividualChatScreen(
                     val session = FirebaseWebRtcCallSession.create(
                         context, incoming.id, me.userId, false, viewModel.callRepo, scope,
                         onState = ::handleCallState,
-                        onError = { error -> callError = error; callStatus = "failed" }
+                        onError = { error -> handleCallState("failed:$error") }
                     )
                     callSession = session
                     session.connect()
@@ -309,7 +327,7 @@ fun IndividualChatScreen(
                     val session = FirebaseWebRtcCallSession.create(
                         context, id, me.userId, true, viewModel.callRepo, scope,
                         onState = ::handleCallState,
-                        onError = { error -> callError = error; callStatus = "failed" }
+                        onError = { error -> handleCallState("failed:$error") }
                     )
                     callSession = session
                     session.connect()
