@@ -24,8 +24,8 @@ import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
-import org.webrtc.StatsObserver
-import org.webrtc.StatsReport
+import org.webrtc.RTCStatsCollectorCallback
+import org.webrtc.RTCStatsReport
 import org.webrtc.SessionDescription
 import org.webrtc.audio.JavaAudioDeviceModule
 
@@ -58,26 +58,27 @@ class WebRtcCallClient private constructor(
         override fun run() {
             if (closed) return
             runCatching {
-                peer.getStats(object : StatsObserver {
-                    override fun onComplete(reports: Array<StatsReport>) {
+                peer.getStats(object : RTCStatsCollectorCallback {
+                    override fun onStatsDelivered(report: RTCStatsReport) {
                         if (closed) return
-                        val interesting = reports.filter { report ->
-                            report.type == "inbound-rtp" ||
-                                report.type == "outbound-rtp" ||
-                                report.type == "candidate-pair" ||
-                                report.type == "transport"
+                        val interesting = report.statsMap.values.filter { stat ->
+                            stat.type == "inbound-rtp" ||
+                                stat.type == "outbound-rtp" ||
+                                stat.type == "candidate-pair" ||
+                                stat.type == "transport"
                         }
-                        interesting.forEach { report ->
-                            val fields = report.values
-                                .filter { it.name in setOf(
+                        interesting.forEach { stat ->
+                            val fields = stat.members
+                                .filterKeys { it in setOf(
                                     "kind", "mediaType", "packetsSent", "bytesSent",
                                     "packetsReceived", "bytesReceived", "audioLevel",
                                     "totalAudioEnergy", "state", "nominated",
                                     "selected", "currentRoundTripTime",
                                     "availableOutgoingBitrate", "dtlsState"
                                 ) }
-                                .joinToString(" ") { "${it.name}=${it.value}" }
-                            Log.i("ForYouVoiceStats", "${report.type} $fields")
+                                .entries
+                                .joinToString(" ") { "${it.key}=${it.value}" }
+                            Log.i("ForYouVoiceStats", "${stat.type} $fields")
                         }
                         if (interesting.isEmpty()) {
                             Log.i("ForYouVoiceStats", "No RTP/transport stats reported yet")
