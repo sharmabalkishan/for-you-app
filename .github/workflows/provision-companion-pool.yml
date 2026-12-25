@@ -1,0 +1,27 @@
+name: Provision existing companion posting identities and original media pool
+on:
+  push:
+    branches: [feat/jordan-sanvi-hourly-greetings]
+    paths: ['functions/bot/provision-pool.mjs','functions/bot/original-media-pool.json']
+permissions:
+  contents: read
+concurrency:
+  group: for-you-companion-provisioning
+  cancel-in-progress: false
+jobs:
+  provision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test functions/bot/policy.test.mjs
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - run: npm install --prefix functions --no-audit --no-fund --ignore-scripts
+      - run: node functions/bot/provision-pool.mjs
+      - run: node functions/bot/verify-live.mjs

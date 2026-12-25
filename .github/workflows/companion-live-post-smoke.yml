@@ -1,0 +1,35 @@
+name: Verify two live hourly companion posts
+on:
+  push:
+    branches: [feat/jordan-sanvi-hourly-greetings]
+    paths: ['.github/workflows/companion-live-post-smoke.yml']
+permissions:
+  contents: read
+concurrency:
+  group: for-you-companion-hourly-operations
+  cancel-in-progress: false
+jobs:
+  live-post-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      BOT_RUN_MODE: hourly
+      BOT_APPLY_POSTS: 'true'
+      BOT_CHECK_POSTS: 'true'
+      BOT_APPLY_GREETINGS: 'false'
+      BOT_CHECK_GREETINGS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test functions/bot/policy.test.mjs
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - run: npm install --prefix functions --no-audit --no-fund --ignore-scripts
+      - run: node functions/bot/run-hourly.mjs
+      - run: node functions/bot/verify-hour-posts.mjs
+      - name: Verify same-hour retries are idempotent
+        run: node functions/bot/run-hourly.mjs

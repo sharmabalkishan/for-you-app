@@ -1,0 +1,52 @@
+name: Verify Jordan and Sanvi schedule
+on:
+  push:
+    branches: [feat/jordan-sanvi-hourly-greetings]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check functions/bot/run-hourly.mjs && node --test functions/bot/policy.test.mjs
+
+  live-readonly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      SANVI_BOT_UID: ${{ vars.SANVI_BOT_UID }}
+      JORDAN_BOT_UID: ${{ vars.JORDAN_BOT_UID }}
+      BOT_ALLOWED_MEDIA_HOSTS: ${{ vars.BOT_ALLOWED_MEDIA_HOSTS }}
+      BOT_GREETING_UIDS: ${{ vars.BOT_GREETING_UIDS }}
+      BOT_POSTING_ENABLED: ${{ vars.BOT_POSTING_ENABLED }}
+      BOT_GREETING_ENABLED: ${{ vars.BOT_GREETING_ENABLED }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - id: credential
+        env:
+          CREDENTIAL_CONFIGURED: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
+        run: |
+          if [ "$CREDENTIAL_CONFIGURED" = "true" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "Existing Firebase credential configured"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::FIREBASE_SERVICE_ACCOUNT not configured; no live data accessed"
+          fi
+      - if: steps.credential.outputs.available == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - if: steps.credential.outputs.available == 'true'
+        run: npm install --prefix functions --no-audit --no-fund --ignore-scripts
+      - if: steps.credential.outputs.available == 'true'
+        run: node functions/bot/verify-live.mjs

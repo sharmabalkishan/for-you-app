@@ -1,0 +1,50 @@
+name: Sanvi and Jordan approved media and greetings
+on:
+  schedule:
+    # IST top of each hour = UTC minute 30. 22:30 IST = 17:00 UTC.
+    - cron: '30 * * * *'
+    - cron: '0 17 * * *'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: 'Publish/send only if the corresponding enabled variable is true'
+        type: boolean
+        default: false
+      mode:
+        description: 'Hourly posts and matching greeting slot, or night greeting only'
+        type: choice
+        options: [hourly, night]
+        default: hourly
+permissions:
+  contents: read
+concurrency:
+  group: for-you-companion-hourly-operations
+  cancel-in-progress: false
+jobs:
+  scheduled-companions:
+    # No runner minutes used on disabled scheduled jobs.
+    if: github.event_name == 'workflow_dispatch' || vars.BOT_POSTING_ENABLED == 'true' || vars.BOT_GREETING_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      SANVI_BOT_UID: ${{ vars.SANVI_BOT_UID }}
+      JORDAN_BOT_UID: ${{ vars.JORDAN_BOT_UID }}
+      BOT_ALLOWED_MEDIA_HOSTS: ${{ vars.BOT_ALLOWED_MEDIA_HOSTS }}
+      BOT_GREETING_UIDS: ${{ vars.BOT_GREETING_UIDS }}
+      BOT_RUN_MODE: ${{ github.event.schedule == '0 17 * * *' && 'night' || inputs.mode || 'hourly' }}
+      BOT_CHECK_POSTS: ${{ vars.BOT_POSTING_ENABLED == 'true' || github.event_name == 'workflow_dispatch' }}
+      BOT_CHECK_GREETINGS: ${{ vars.BOT_GREETING_ENABLED == 'true' || github.event_name == 'workflow_dispatch' }}
+      BOT_APPLY_POSTS: ${{ vars.BOT_POSTING_ENABLED == 'true' && (github.event_name == 'schedule' || inputs.apply == true) }}
+      BOT_APPLY_GREETINGS: ${{ vars.BOT_GREETING_ENABLED == 'true' && (github.event_name == 'schedule' || inputs.apply == true) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test functions/bot/policy.test.mjs
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - run: npm install --prefix functions --no-audit --no-fund --ignore-scripts
+      - run: node functions/bot/run-hourly.mjs
