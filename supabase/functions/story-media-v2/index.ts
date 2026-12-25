@@ -8,10 +8,32 @@ const storage = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABA
 const response = (status: number, data: unknown) => Response.json(data, {status,headers:{"Cache-Control":"no-store"}});
 const idValid = (id: string) => /^[A-Za-z0-9_-]{1,128}$/.test(id);
 
+async function cleanupExpired(limit: number): Promise<number> {
+  const store=storage.from(bucket);
+  const {data,error}=await store.list("story",{limit,sortBy:{column:"created_at",order:"asc"}});
+  if(error)throw error;
+  // Object creation follows draft creation: waiting 24h+5m never removes an active story.
+  const stale=(data??[]).filter(x=>Number.isFinite(Date.parse(x.created_at))&&Date.now()-Date.parse(x.created_at)>24*3600000+300000).map(x=>"story/"+x.name);
+  if(stale.length){const result=await store.remove(stale);if(result.error)throw result.error}
+  return stale.length;
+}
+function sameToken(a:string,b:string):boolean{
+  if(!a||!b||a.length!==b.length)return false;
+  let diff=0;for(let i=0;i<a.length;i++)diff|=a.charCodeAt(i)^b.charCodeAt(i);
+  return diff===0;
+}
 Deno.serve(async (req) => {
   try {
     if(req.method !== "POST") return response(405,{error:"method"});
     const token = req.headers.get("authorization")?.match(/^Bearer (.+)$/i)?.[1];
+    const requestedAction=new URL(req.url).searchParams.get("action");
+    if(requestedAction==="cleanup"){
+      const secret=Deno.env.get("STORY_CLEANUP_TOKEN")??"";
+      if(!sameToken(token??"",secret))return response(401,{error:"authentication"});
+      // Bounded batches prevent a large expired backlog from exceeding free-tier runtime limits.
+      let removed=0;for(let i=0;i<4;i++){const count=await cleanupExpired(100);removed+=count;if(count<100)break}
+      return response(200,{removed});
+    }
     if(!token) return response(401,{error:"authentication"});
     let uid: string;
     try { const {payload}=await jwtVerify(token,jwks,{issuer:"https://securetoken.google.com/"+project,audience:project}); uid=payload.sub??""; if(!idValid(uid)) throw Error(); }
@@ -73,9 +95,7 @@ Deno.serve(async (req) => {
       if(error) return response(503,{error:"media unavailable"});
       // Opportunistic bounded cleanup: no media can be active 26 hours after upload.
       try {
-        const {data}=await store.list("story",{limit:20,sortBy:{column:"created_at",order:"asc"}});
-        const expired=(data??[]).filter(x=>Date.now()-Date.parse(x.created_at)>26*3600000).map(x=>"story/"+x.name);
-        if(expired.length) await store.remove(expired);
+        await cleanupExpired(20);
       } catch { /* cleanup must not fail uploads */ }
       return response(200,{ok:true});
     }
