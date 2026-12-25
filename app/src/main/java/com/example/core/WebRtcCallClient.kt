@@ -2,6 +2,9 @@ package com.example.core
 
 import android.content.Context
 import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -21,6 +24,8 @@ import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
+import org.webrtc.StatsObserver
+import org.webrtc.StatsReport
 import org.webrtc.SessionDescription
 import org.webrtc.audio.JavaAudioDeviceModule
 
@@ -48,6 +53,41 @@ class WebRtcCallClient private constructor(
     private lateinit var audioTransceiver: RtpTransceiver
     private val seenCandidates = mutableSetOf<String>()
     private var closed = false
+    private val statsHandler = Handler(Looper.getMainLooper())
+    private val statsRunnable = object : Runnable {
+        override fun run() {
+            if (closed) return
+            runCatching {
+                peer.getStats(object : StatsObserver {
+                    override fun onComplete(reports: Array<StatsReport>) {
+                        if (closed) return
+                        val interesting = reports.filter { report ->
+                            report.type == "inbound-rtp" ||
+                                report.type == "outbound-rtp" ||
+                                report.type == "candidate-pair" ||
+                                report.type == "transport"
+                        }
+                        interesting.forEach { report ->
+                            val fields = report.values
+                                .filter { it.name in setOf(
+                                    "kind", "mediaType", "packetsSent", "bytesSent",
+                                    "packetsReceived", "bytesReceived", "audioLevel",
+                                    "totalAudioEnergy", "state", "nominated",
+                                    "selected", "currentRoundTripTime",
+                                    "availableOutgoingBitrate", "dtlsState"
+                                ) }
+                                .joinToString(" ") { "${it.name}=${it.value}" }
+                            Log.i("ForYouVoiceStats", "${report.type} $fields")
+                        }
+                        if (interesting.isEmpty()) {
+                            Log.i("ForYouVoiceStats", "No RTP/transport stats reported yet")
+                        }
+                    }
+                })
+            }.onFailure { Log.w("ForYouVoiceStats", "getStats failed", it) }
+            if (!closed) statsHandler.postDelayed(this, 5_000L)
+        }
+    }
 
     init {
         // Route both capture and playout through Android's in-call audio path.
@@ -152,6 +192,9 @@ class WebRtcCallClient private constructor(
         )) { "Could not create bidirectional audio transceiver." }
         audioTransceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
         audioTransceiver.sender.setTrack(track, false)
+        // Periodic RTP/ICE telemetry distinguishes microphone capture, network
+        // delivery, and remote playout failures without logging IPs or credentials.
+        statsHandler.post(statsRunnable)
     }
 
     fun createOffer() {
@@ -232,6 +275,7 @@ class WebRtcCallClient private constructor(
     fun close() {
         if (closed) return
         closed = true
+        statsHandler.removeCallbacks(statsRunnable)
         runCatching { audioTrack?.setEnabled(false); audioTrack?.dispose() }
         runCatching { audioSource?.dispose() }
         runCatching { peer.close(); peer.dispose() }
