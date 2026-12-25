@@ -526,7 +526,8 @@ private fun ForYouMainShell(
                         },
                         onOpenGameSession = { sessionId ->
                             push(AppOverlay.LiveGame(sessionId))
-                        }
+                        },
+                        acceptCallId = deepLink?.acceptCallId.orEmpty()
                     )
 
                     is AppOverlay.AiChat -> AiChatScreen(
