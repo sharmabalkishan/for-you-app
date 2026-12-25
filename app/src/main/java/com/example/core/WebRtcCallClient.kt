@@ -55,7 +55,11 @@ class WebRtcCallClient private constructor(
         // WebRTC may initialize its input/output routing during ADM construction;
         // creating it earlier can leave microphone capture on the wrong Android path.
         audioModule = JavaAudioDeviceModule.builder(appContext)
-            .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+            // Use the raw microphone input for capture. Some OEM VOICE_COMMUNICATION
+            // AudioRecord paths apply aggressive vendor processing and can produce
+            // near-silent uplink audio in third-party WebRTC sessions. WebRTC's own
+            // audio processing remains enabled; the Android hardware effects stay off.
+            .setAudioSource(MediaRecorder.AudioSource.MIC)
             .setUseHardwareAcousticEchoCanceler(false)
             .setUseHardwareNoiseSuppressor(false)
             .createAudioDeviceModule()
@@ -105,12 +109,18 @@ class WebRtcCallClient private constructor(
             override fun onDataChannel(channel: org.webrtc.DataChannel) = Unit
             override fun onRenegotiationNeeded() = Unit
             override fun onAddTrack(receiver: RtpReceiver, streams: Array<out org.webrtc.MediaStream>) {
-                (receiver.track() as? AudioTrack)?.setEnabled(true)
+                (receiver.track() as? AudioTrack)?.apply {
+                    setEnabled(true)
+                    setVolume(1.0)
+                }
             }
             override fun onTrack(transceiver: org.webrtc.RtpTransceiver) {
                 // Explicitly enable the incoming audio track so remote playout is
                 // not dependent on an implicit transceiver default.
-                (transceiver.receiver.track() as? AudioTrack)?.setEnabled(true)
+                (transceiver.receiver.track() as? AudioTrack)?.apply {
+                    setEnabled(true)
+                    setVolume(1.0)
+                }
             }
         }) ?: error("Could not create WebRTC peer connection."))
         val source = factory.createAudioSource(MediaConstraints())
@@ -118,6 +128,7 @@ class WebRtcCallClient private constructor(
         audioSource = source
         audioTrack = track
         track.setEnabled(true)
+        track.setVolume(1.0)
         // Explicitly negotiate a bidirectional audio m-line on BOTH peers.
         // This makes the answerer's microphone transmission an explicit part
         // of the negotiated session rather than relying on implicit defaults.
