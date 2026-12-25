@@ -65,22 +65,10 @@ class WebRtcCallClient private constructor(
     private var closed = false
 
     init {
-        // Route both capture and playout through Android's in-call audio path.
-        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-        // Use the loudspeaker as the default call output so received voice is not
-        // silently routed to an earpiece at a low in-call volume on either phone.
+        // Establish the Android VoIP route before creating WebRTC's audio device.
+        applyVoiceAudioRoute("peer-created")
         // Android's VOICE_COMMUNICATION capture source is the platform VoIP path;
         // unlike raw MIC it cooperates with the device's call-mode microphone DSP.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val speaker = audioManager.availableCommunicationDevices.firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-            }
-            val routed = speaker != null && audioManager.setCommunicationDevice(speaker)
-            Log.i(TAG, "VOICE_ROUTE speaker_requested=true speaker_available=${speaker != null} routed=$routed")
-        } else {
-            audioManager.isSpeakerphoneOn = true
-            Log.i(TAG, "VOICE_ROUTE legacy_speakerphone=${audioManager.isSpeakerphoneOn}")
-        }
         audioModule = JavaAudioDeviceModule.builder(appContext)
             .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
             .setUseHardwareAcousticEchoCanceler(true)
@@ -109,6 +97,10 @@ class WebRtcCallClient private constructor(
                 onState(when (state) {
                     PeerConnection.IceConnectionState.CONNECTED,
                     PeerConnection.IceConnectionState.COMPLETED -> {
+                        // Android/OEM audio routing can be reset while WebRTC starts
+                        // its native audio device. Re-apply the communication route
+                        // only after ICE is live, then record the actual route/volume.
+                        applyVoiceAudioRoute("ice-connected")
                         statsHandler.removeCallbacks(statsPoll)
                         statsHandler.post(statsPoll)
                         "connected"
@@ -179,6 +171,31 @@ class WebRtcCallClient private constructor(
         )) { "Could not create bidirectional audio transceiver." }
         audioTransceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
         audioTransceiver.sender.setTrack(track, false)
+    }
+
+    private fun applyVoiceAudioRoute(reason: String) {
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val speaker = audioManager.availableCommunicationDevices.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+            }
+            val routed = speaker != null && audioManager.setCommunicationDevice(speaker)
+            Log.i(
+                TAG,
+                "VOICE_ROUTE reason=$reason speaker_available=${speaker != null} routed=$routed " +
+                    "active_device=${audioManager.communicationDevice?.type} " +
+                    "voice_volume=${audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)}/${audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)} " +
+                    "microphone_muted=${audioManager.isMicrophoneMute}"
+            )
+        } else {
+            audioManager.isSpeakerphoneOn = true
+            Log.i(
+                TAG,
+                "VOICE_ROUTE reason=$reason speakerphone=${audioManager.isSpeakerphoneOn} " +
+                    "voice_volume=${audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)}/${audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)} " +
+                    "microphone_muted=${audioManager.isMicrophoneMute}"
+            )
+        }
     }
 
     fun createOffer() {
