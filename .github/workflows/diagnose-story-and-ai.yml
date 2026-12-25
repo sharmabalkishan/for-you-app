@@ -1,0 +1,113 @@
+name: Diagnose story visibility and configure free AI App Check
+on:
+  push:
+    branches: [fix/restore-social-features-dec-2026]
+    paths: ['.github/workflows/diagnose-story-and-ai.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: for-you-ai-appcheck
+  cancel-in-progress: false
+jobs:
+  story-diagnostics:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - run: npm install --no-save firebase-admin
+      - name: Inspect only aggregate story and friendship metadata
+        run: |
+          node <<'NODE'
+          const {initializeApp,applicationDefault}=require('firebase-admin/app');
+          const {getFirestore}=require('firebase-admin/firestore');
+          initializeApp({credential:applicationDefault(),projectId:'for-you-f6027'});
+          const db=getFirestore();
+          (async()=>{
+            const [stories,friends,requests]=await Promise.all([
+              db.collection('stories').select('authorId','audience','expiresAtMillis','createdAt').limit(500).get(),
+              db.collection('friendships').select('participantUids').limit(1000).get(),
+              db.collection('friendRequests').where('status','==','accepted').select('fromUid','toUid').limit(1000).get()
+            ]);
+            const pairs=new Set(), authors=new Set();
+            for(const x of friends.docs){const p=x.data().participantUids;if(Array.isArray(p)&&p.length===2){pairs.add([...p].sort().join('|'));p.forEach(id=>authors.add(id));}}
+            const counts={sampledStories:stories.size,activePublic:0,activeFriends:0,activeOther:0,expired:0,invalidExpiry:0,activeFriendsWithNoFriendship:0,friendshipPairs:pairs.size,acceptedRequestsMissingFriendship:0};
+            for(const doc of stories.docs){const s=doc.data();if(typeof s.expiresAtMillis!=='number'){counts.invalidExpiry++;continue;}if(s.expiresAtMillis<=Date.now()){counts.expired++;continue;}if(s.audience==='public')counts.activePublic++;else if(s.audience==='friends'){counts.activeFriends++;if(!authors.has(s.authorId))counts.activeFriendsWithNoFriendship++;}else counts.activeOther++;}
+            for(const doc of requests.docs){const r=doc.data();if(!pairs.has([r.fromUid,r.toUid].sort().join('|')))counts.acceptedRequestsMissingFriendship++;}
+            console.log(JSON.stringify(counts));
+            const date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()).replaceAll('-','_');
+            for(const bot of ['sanvi','jordan']){const snap=await db.collection('posts').doc('daily_'+bot+'_'+date).get();console.log('Daily '+bot+' post exists: '+snap.exists);}
+          })().catch(e=>{console.error('Metadata diagnostic failed: '+(e.code??'unknown'));process.exitCode=1;});
+          NODE
+  app-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: google-github-actions/auth@v2
+        id: auth
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          token_format: access_token
+      - name: Reuse or configure package-restricted free Android App Check key
+        env:
+          ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          python3 - <<'PY'
+          import urllib.request, urllib.error, json, os, sys, time
+          project='for-you-f6027'
+          app='1:869563328434:android:7b7f2c2d526a7bb39c66ab'
+          package='com.aistudio.foryou.app'
+          cfg=f'https://firebaseappcheck.googleapis.com/v1/projects/869563328434/apps/{app}/recaptchaEnterpriseConfig'
+          keys=f'https://recaptchaenterprise.googleapis.com/v1/projects/{project}/keys'
+          def request(url,method='GET',body=None):
+              req=urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None, headers={'Authorization':'Bearer '+os.environ['ACCESS_TOKEN'],'Content-Type':'application/json'},method=method)
+              try:
+                  with urllib.request.urlopen(req,timeout=30) as r:return r.status,json.load(r)
+              except urllib.error.HTTPError as e:
+                  try: data=json.load(e)
+                  except Exception: data={}
+                  print(method+' '+url.split('?')[0].split('/')[-1]+' HTTP '+str(e.code)+' '+str(data.get('error',{}).get('status','')))
+                  return e.code,data
+          status, existing=request(cfg)
+          if status==200 and existing.get('siteKey'):
+              key=existing['siteKey']
+              print('Existing App Check site key found.')
+          else:
+              if status not in (200,404):sys.exit('App Check IAM permission/API missing; cannot configure safely.')
+              status,billing=request(f'https://cloudbilling.googleapis.com/v1/projects/{project}/billingInfo')
+              if status!=200 or billing.get('billingEnabled') is not False:sys.exit('Cannot verify no-billing project; not creating a key.')
+              status,data=request(keys)
+              if status!=200:
+                  status,op=request('https://serviceusage.googleapis.com/v1/projects/869563328434/services/recaptchaenterprise.googleapis.com:enable','POST',{})
+                  if status not in (200,201):sys.exit('Could not enable free reCAPTCHA API.')
+                  for _ in range(12):
+                      time.sleep(5)
+                      status,data=request(keys)
+                      if status==200:break
+              if status!=200:sys.exit('reCAPTCHA key listing unavailable.')
+              matching=[k for k in data.get('keys',[]) if k.get('androidSettings',{}).get('allowedPackageNames')==[package] and not k.get('androidSettings',{}).get('allowAllPackageNames',False)]
+              if matching:
+                  key=matching[0]['name'].split('/')[-1]
+                  print('Reusing package-restricted Android key.')
+              else:
+                  status,result=request(keys,'POST',{'displayName':'For You Android App Check','androidSettings':{'allowedPackageNames':[package],'allowAllPackageNames':False}})
+                  if status not in (200,201):sys.exit('Cannot create package-restricted key.')
+                  key=result['name'].split('/')[-1]
+                  print('Created package-restricted Android key with billing disabled.')
+              status,result=request(cfg+'?updateMask=siteKey','PATCH',{'siteKey':key})
+              if status!=200:sys.exit('Cannot register reCAPTCHA key in Firebase App Check.')
+              print('Firebase App Check registration updated.')
+          if not key or key=='recaptcha-site-key-pending-publish':sys.exit('Missing public site key.')
+          with open('recaptcha-site-key.txt','w') as f:f.write(key+'\n')
+          print('Public Android site key is available in workflow artifact. No billing settings changed.')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: for-you-appcheck-public-site-key
+          path: recaptcha-site-key.txt
+          retention-days: 1
