@@ -319,7 +319,6 @@ fun IndividualChatScreen(
                     val session = FirebaseWebRtcCallSession.create(
                         context, incoming.id, me.userId, false, viewModel.callRepo, scope,
                         onState = ::handleCallState,
-                        role = "answerer",
                         onError = { error -> handleCallState("failed:$error") }
                     )
                     callSession = session
@@ -333,7 +332,6 @@ fun IndividualChatScreen(
                     val session = FirebaseWebRtcCallSession.create(
                         context, id, me.userId, true, viewModel.callRepo, scope,
                         onState = ::handleCallState,
-                        role = "caller",
                         onError = { error -> handleCallState("failed:$error") }
                     )
                     callSession = session
