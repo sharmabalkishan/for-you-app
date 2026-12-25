@@ -25,6 +25,7 @@ jobs:
       KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
       STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
       KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      METERED_TURN_API_KEY: ${{ secrets.METERED_TURN_API_KEY }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,6 +46,7 @@ jobs:
           test -n "$KEYSTORE_BASE64"
           test -n "$STORE_PASSWORD"
           test -n "$KEY_PASSWORD"
+          test -n "$METERED_TURN_API_KEY"
       - name: Restore existing permanent keystore
         shell: bash
         run: |
