@@ -224,12 +224,24 @@ fun IndividualChatScreen(
     var callSession by remember { mutableStateOf<FirebaseWebRtcCallSession?>(null) }
     var pendingIncomingCall by remember { mutableStateOf<CallSession?>(null) }
     var connectedSeconds by remember(chatId) { mutableLongStateOf(0L) }
+    var connectedAtMillis by remember(chatId) { mutableLongStateOf(0L) }
 
-    LaunchedEffect(callStatus) {
-        if (callStatus == "connected") {
+    // Start the duration clock once the first ICE connection succeeds. Keep it
+    // running through temporary reconnecting states; stop only when the call ends.
+    LaunchedEffect(callStatus, activeCallId) {
+        if (activeCallId != null && callStatus == "connected" && connectedAtMillis == 0L) {
+            connectedAtMillis = System.currentTimeMillis()
+        }
+    }
+    LaunchedEffect(activeCallId, connectedAtMillis) {
+        if (activeCallId != null && connectedAtMillis > 0L) {
+            while (true) {
+                connectedSeconds = ((System.currentTimeMillis() - connectedAtMillis) / 1_000L).coerceAtLeast(0L)
+                delay(1_000L)
+            }
+        } else {
             connectedSeconds = 0L
-            while (true) { delay(1_000); connectedSeconds++ }
-        } else connectedSeconds = 0L
+        }
     }
 
     DisposableEffect(callStatus) {
@@ -249,59 +261,75 @@ fun IndividualChatScreen(
                 callSession?.close()
                 callSession = null
                 activeCallId = null
+                connectedAtMillis = 0L
                 callStatus = "idle"
                 muted = false
             }
+            // PeerConnection can report CLOSED while its native resources are
+            // being torn down. It is not a remote hang-up signal and must not
+            // dismiss the call UI by itself.
+            state == "closed" -> Unit
             else -> callStatus = state
         }
     }
     val incomingCalls by viewModel.incomingCallsState.collectAsStateWithLifecycle()
     val incomingForChat = incomingCalls.firstOrNull { it.chatId == chatId && it.receiverId == me.userId && it.callerId == otherUid && it.status == "ringing" }
+    fun beginAudioCall(incoming: CallSession?) {
+        scope.launch {
+            try {
+                if (incoming != null) {
+                    // Accept first, then create the receiver peer and subscribe to
+                    // signaling. Keep the call screen alive for the whole handshake.
+                    viewModel.callRepo.updateStatus(incoming.id, "accepted")
+                    activeCallId = incoming.id
+                    callStatus = "connecting"
+                    callError = null
+                    val session = FirebaseWebRtcCallSession.create(
+                        context, incoming.id, me.userId, false, viewModel.callRepo, scope,
+                        onState = ::handleCallState,
+                        onError = { error -> callError = error; callStatus = "failed" }
+                    )
+                    callSession = session
+                    session.connect()
+                } else {
+                    val id = viewModel.callRepo.startCall(chatId, otherUid, "audio")
+                    activeCallId = id
+                    callStatus = "connecting"
+                    callError = null
+                    val session = FirebaseWebRtcCallSession.create(
+                        context, id, me.userId, true, viewModel.callRepo, scope,
+                        onState = ::handleCallState,
+                        onError = { error -> callError = error; callStatus = "failed" }
+                    )
+                    callSession = session
+                    session.connect()
+                }
+            } catch (error: Exception) {
+                callError = error.localizedMessage ?: if (incoming != null) "Could not accept call." else "Could not start call."
+                callStatus = "failed"
+                viewModel.showToast(callError!!)
+            } finally {
+                pendingIncomingCall = null
+                isStartingCall = false
+            }
+        }
+    }
+
     val microphonePermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         val incoming = pendingIncomingCall
-        pendingIncomingCall = null
-        if (!granted) {
+        if (granted) {
+            beginAudioCall(incoming)
+        } else {
+            pendingIncomingCall = null
             isStartingCall = false
-            viewModel.showToast("Microphone permission is required for audio calls.")
+            callError = "Microphone permission is required for audio calls."
+            viewModel.showToast(callError!!)
             if (incoming != null) {
                 scope.launch {
                     runCatching { viewModel.callRepo.updateStatus(incoming.id, "rejected") }
-                        .onFailure { callError = it.localizedMessage ?: "Could not decline call." }
                 }
-            }
-        } else if (incoming != null) {
-            scope.launch {
-                runCatching { viewModel.callRepo.updateStatus(incoming.id, "accepted") }
-                    .onSuccess {
-                        activeCallId = incoming.id
-                        callStatus = "connecting"
-                        callError = null
-                        callSession = FirebaseWebRtcCallSession.create(
-                            context, incoming.id, me.userId, false, viewModel.callRepo, scope,
-                            onState = ::handleCallState,
-                            onError = { error -> callError = error; callStatus = "failed" }
-                        ).also { it.connect() }
-                    }
-                    .onFailure { callError = it.localizedMessage ?: "Could not accept call."; viewModel.showToast(callError!!) }
-                isStartingCall = false
-            }
-        } else {
-            scope.launch {
-                runCatching { viewModel.callRepo.startCall(chatId, otherUid, "audio") }
-                    .onSuccess { id ->
-                        activeCallId = id
-                        callStatus = "connecting"
-                        callError = null
-                        callSession = FirebaseWebRtcCallSession.create(
-                            context, id, me.userId, true, viewModel.callRepo, scope,
-                            onState = ::handleCallState,
-                            onError = { error -> callError = error; callStatus = "failed" }
-                        ).also { it.connect() }
-                    }
-                    .onFailure { callError = it.localizedMessage ?: "Could not start call."; viewModel.showToast(callError!!) }
-                isStartingCall = false
             }
         }
     }
@@ -310,9 +338,13 @@ fun IndividualChatScreen(
         if (isStartingCall || activeCallId != null) return
         isStartingCall = true
         pendingIncomingCall = incoming
-        // RequestPermission immediately returns GRANTED when permission is already held,
-        // so one path safely handles both first-time and repeat calls.
-        microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            // Avoid routing an already-granted permission through an ActivityResult
+            // round-trip; start the accept/call transaction immediately.
+            beginAudioCall(incoming)
+        } else {
+            microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
     LaunchedEffect(acceptCallId, incomingForChat) {
@@ -326,6 +358,7 @@ fun IndividualChatScreen(
         callSession?.close()
         callSession = null
         activeCallId = null
+        connectedAtMillis = 0L
         callStatus = "idle"
         muted = false
         if (id != null) {
@@ -1094,7 +1127,8 @@ fun IndividualChatScreen(
                 isStartingCall -> if (pendingIncomingCall != null) "Answering call…" else "Calling…"
                 callStatus == "ringing" -> "Ringing…"
                 callStatus == "accepted" || callStatus == "connecting" -> "Connecting…"
-                callStatus == "connected" -> "%02d:%02d".format(connectedSeconds / 60, connectedSeconds % 60)
+                connectedAtMillis > 0L && callStatus == "reconnecting" -> "Reconnecting…  %02d:%02d".format(connectedSeconds / 60, connectedSeconds % 60)
+                connectedAtMillis > 0L -> "%02d:%02d".format(connectedSeconds / 60, connectedSeconds % 60)
                 callStatus == "reconnecting" -> "Reconnecting…"
                 callStatus == "failed" -> callError ?: "Connection failed"
                 else -> "Voice call"
