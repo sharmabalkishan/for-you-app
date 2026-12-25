@@ -1,6 +1,7 @@
 package com.example.core
 
 import android.content.Context
+import android.media.AudioManager
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -33,6 +34,9 @@ class WebRtcCallClient private constructor(
     iceServers: List<PeerConnection.IceServer>
 ) {
     private val appContext = context.applicationContext
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val previousAudioMode = audioManager.mode
+    private val previousSpeakerphoneState = audioManager.isSpeakerphoneOn
     private val audioModule = JavaAudioDeviceModule.builder(appContext).createAudioDeviceModule()
     private val factory: PeerConnectionFactory
     private val peer: PeerConnection
@@ -42,6 +46,9 @@ class WebRtcCallClient private constructor(
     private var closed = false
 
     init {
+        // Route both capture and playout through Android's in-call audio path.
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        audioManager.isSpeakerphoneOn = false
         synchronized(WebRtcCallClient::class.java) {
             if (!initialized) {
                 PeerConnectionFactory.initialize(
@@ -87,8 +94,14 @@ class WebRtcCallClient private constructor(
             override fun onRemoveStream(stream: org.webrtc.MediaStream) = Unit
             override fun onDataChannel(channel: org.webrtc.DataChannel) = Unit
             override fun onRenegotiationNeeded() = Unit
-            override fun onAddTrack(receiver: RtpReceiver, streams: Array<out org.webrtc.MediaStream>) = Unit
-            override fun onTrack(transceiver: org.webrtc.RtpTransceiver) = Unit
+            override fun onAddTrack(receiver: RtpReceiver, streams: Array<out org.webrtc.MediaStream>) {
+                (receiver.track() as? AudioTrack)?.setEnabled(true)
+            }
+            override fun onTrack(transceiver: org.webrtc.RtpTransceiver) {
+                // Explicitly enable the incoming audio track so remote playout is
+                // not dependent on an implicit transceiver default.
+                (transceiver.receiver.track() as? AudioTrack)?.setEnabled(true)
+            }
         }) ?: error("Could not create WebRTC peer connection."))
         val source = factory.createAudioSource(MediaConstraints())
         val track = factory.createAudioTrack("foryou-audio", source)
@@ -175,6 +188,10 @@ class WebRtcCallClient private constructor(
         runCatching { peer.close(); peer.dispose() }
         runCatching { factory.dispose() }
         runCatching { audioModule.release() }
+        runCatching {
+            audioManager.isSpeakerphoneOn = previousSpeakerphoneState
+            audioManager.mode = previousAudioMode
+        }
     }
 
     private fun checkOpen() = check(!closed) { "Call has already ended." }
