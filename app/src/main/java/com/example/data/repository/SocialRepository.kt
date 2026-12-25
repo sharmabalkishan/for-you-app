@@ -9,6 +9,7 @@ import com.example.data.model.DirectoryEntry
 import com.example.data.model.FavoriteMeme
 import com.example.data.model.FriendRequest
 import com.example.data.model.Friendship
+import com.example.core.FeedMediaPolicy
 import com.example.data.model.Post
 import com.example.data.model.PostComment
 import com.example.data.model.Story
@@ -474,8 +475,10 @@ class SocialRepository(
     ): Result<String> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val cleanCaption = caption.trim().take(2000)
-        if (cleanCaption.isBlank() && mediaDataUris.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Add a caption or photo first."))
+        // Do not turn a missing/failed media upload into a text-only post.
+        // Keep the existing on-disk photo/video schema until the carousel migration.
+        if (mediaType !in listOf("photo", "video") || !FeedMediaPolicy.hasSupportedMedia(mediaType, mediaDataUris)) {
+            return Result.failure(IllegalArgumentException("Attach valid photo or video media before publishing."))
         }
         val cleanPostType = if (postType == "shayari") "shayari" else "post"
         return try {
@@ -486,8 +489,8 @@ class SocialRepository(
                 "authorUsername" to me.username.take(40),
                 "authorPhotoUrl" to me.photoUrl.take(350_000),
                 "caption" to cleanCaption,
-                "mediaUrls" to mediaDataUris.take(3),
-                "mediaType" to if (mediaDataUris.isEmpty()) "text" else mediaType,
+                "mediaUrls" to mediaDataUris,
+                "mediaType" to mediaType,
                 "location" to location.trim().take(120),
                 "audience" to audience.lowercase().let { if (it in listOf("public", "friends", "private")) it else "friends" },
                 "postType" to cleanPostType,

@@ -86,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.FeedMediaPolicy
 import com.example.core.MediaUtils
 import com.example.data.model.DirectoryEntry
 import com.example.data.model.ShayariCategories
@@ -257,7 +258,8 @@ fun CreatePostScreen(
                     modifier = Modifier.weight(1f)
                 )
                 Button(
-                    enabled = !publishing && !loadingInitialMedia && (caption.isNotBlank() || mediaItems.isNotEmpty() || taggedUsers.isNotEmpty()),
+                    enabled = !publishing && !loadingInitialMedia && selectedVideoUri == null &&
+                        FeedMediaPolicy.hasSupportedMedia("photo", mediaItems.map { it.dataUri }),
                     onClick = {
                         publishing = true
                         errorMsg = null
@@ -266,8 +268,8 @@ fun CreatePostScreen(
                             val res = viewModel.socialRepo.createPost(
                                 me = me,
                                 caption = finalCaption,
-                                mediaDataUris = mediaItems.map { it.dataUri }.filter { it.isNotBlank() },
-                                mediaType = if (mediaItems.isEmpty()) "text" else "photo",
+                                mediaDataUris = mediaItems.map { it.dataUri },
+                                mediaType = "photo",
                                 location = location,
                                 audience = if (postType == "shayari" && audience == "friends") "public" else audience,
                                 postType = postType,
@@ -462,7 +464,7 @@ fun CreatePostScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Video selected", style = MaterialTheme.typography.titleSmall, color = SoftLoveDarkText, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Direct video hosting requires Firebase Storage. Pick a photo to attach an image, or share your caption now.",
+                                "Video upload is not available yet. Choose a photo to publish; a caption alone cannot be shared.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SoftLoveSecondaryText
                             )
@@ -472,6 +474,11 @@ fun CreatePostScreen(
                         }
                     }
                 }
+            }
+
+            if (mediaItems.isEmpty() && selectedVideoUri == null) {
+                Text("Choose at least one photo to share a post.",
+                    style = MaterialTheme.typography.bodySmall, color = SoftLoveSecondaryText)
             }
 
             // Title / Caption input

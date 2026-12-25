@@ -124,6 +124,25 @@ service cloud.firestore {
         data.participantUids[0].size() <= 128 && data.participantUids[1].size() <= 128;
     }
 
+    // Require media on new posts only; retain legacy documents and fields.
+    function isValidFeedMediaRef(value, kind) {
+      return value is string && value.size() > 0 && value.size() <= 350000 &&
+        (value.matches('^https://[^\\s/@]+(/[^\\s]*)?$') ||
+         (kind == 'image' && value.matches('^data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/]+={0,2}$')) ||
+         (kind == 'video' && value.matches('^data:video/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/]+={0,2}$')));
+    }
+
+    function isValidMediaOnlyPost(data) {
+      return 'mediaUrls' in data && data.mediaUrls is list &&
+        ((data.mediaType == 'photo' &&
+          data.mediaUrls.size() >= 1 && data.mediaUrls.size() <= 3 &&
+          isValidFeedMediaRef(data.mediaUrls[0], 'image') &&
+          (data.mediaUrls.size() < 2 || isValidFeedMediaRef(data.mediaUrls[1], 'image')) &&
+          (data.mediaUrls.size() < 3 || isValidFeedMediaRef(data.mediaUrls[2], 'image'))) ||
+         (data.mediaType == 'video' && data.mediaUrls.size() == 1 &&
+          isValidFeedMediaRef(data.mediaUrls[0], 'video')));
+    }
+
     function isValidPost(data) {
       return data.authorId is string && data.authorId.size() <= 128 &&
         data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
@@ -452,7 +471,7 @@ service cloud.firestore {
         incoming().authorId == request.auth.uid &&
         incoming().likesCount == 0 &&
         incoming().commentsCount == 0 &&
-        isValidPost(incoming()) &&
+        isValidPost(incoming()) && isValidMediaOnlyPost(incoming()) &&
         isValidTs(incoming().createdAt) && isValidTs(incoming().updatedAt) &&
         incoming().keys().hasAll(['authorId', 'authorName', 'authorUsername', 'caption', 'mediaType', 'audience', 'likesCount', 'commentsCount', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['authorId', 'authorName', 'authorUsername', 'authorPhotoUrl', 'caption', 'mediaUrls', 'mediaType', 'location', 'audience', 'postType', 'category', 'botPost', 'botId', 'dailyKey', 'likesCount', 'commentsCount', 'createdAt', 'updatedAt']);

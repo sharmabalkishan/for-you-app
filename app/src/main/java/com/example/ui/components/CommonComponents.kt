@@ -480,11 +480,15 @@ fun MediaImage(
     mediaUrl: String,
     contentDescription: String,
     modifier: Modifier = Modifier,
-    contentScale: ContentScale = ContentScale.Crop
+    contentScale: ContentScale = ContentScale.Crop,
+    onImageDimensions: ((Int, Int) -> Unit)? = null
 ) {
     if (mediaUrl.startsWith("data:image/")) {
         val bitmap = remember(mediaUrl) { MediaUtils.decodeDataUri(mediaUrl)?.asImageBitmap() }
         if (bitmap != null) {
+            androidx.compose.runtime.LaunchedEffect(bitmap) {
+                onImageDimensions?.invoke(bitmap.width, bitmap.height)
+            }
             Image(
                 bitmap = bitmap,
                 contentDescription = contentDescription,
@@ -499,7 +503,13 @@ fun MediaImage(
             model = mediaUrl,
             contentDescription = contentDescription,
             modifier = modifier,
-            contentScale = contentScale
+            contentScale = contentScale,
+            onSuccess = { state ->
+                val drawable = state.result.drawable
+                if (drawable.intrinsicWidth > 0 && drawable.intrinsicHeight > 0) {
+                    onImageDimensions?.invoke(drawable.intrinsicWidth, drawable.intrinsicHeight)
+                }
+            }
         )
     } else {
         Image(

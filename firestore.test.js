@@ -162,7 +162,8 @@ test("Posts enforce owner deletion, visibility, and safe counter updates", async
       authorName: "Alice",
       authorUsername: "alice",
       caption: "Moonlight evening",
-      mediaType: "text",
+      mediaType: "photo",
+      mediaUrls: ["https://example.com/photo.jpg"],
       audience: "friends",
       likesCount: 0,
       commentsCount: 0,
@@ -514,7 +515,8 @@ test("Shayari posts and bot comments/replies enforce allowed fields", async () =
       authorName: "Sanvi",
       authorUsername: "sanvi.ai",
       caption: "तेरी मुस्कान ही मेरी सुबह है।",
-      mediaType: "text",
+      mediaType: "photo",
+      mediaUrls: ["https://example.com/photo.jpg"],
       audience: "public",
       postType: "shayari",
       category: "Romantic",
@@ -610,7 +612,8 @@ test("User Shayari posts support publishing, likes, comments, and private bookma
       authorName: "Alice",
       authorUsername: "alice",
       caption: "Tere bina adhoora hai har pal mera.",
-      mediaType: "text",
+      mediaType: "photo",
+      mediaUrls: ["https://example.com/photo.jpg"],
       audience: "public",
       postType: "shayari",
       category: "Love",
@@ -676,7 +679,7 @@ test("Shared post messages are readable by chat members only and reject missing/
   await assertSucceeds(chat.get());
   await assertSucceeds(chat.set({participantUids:[ALICE,BOB], theme:"Soft Love",status:"active",createdAt:now,updatedAt:now}));
   await assertSucceeds(alice.collection("posts").doc("shared_1").set({
-    authorId:ALICE,authorName:"Alice",authorUsername:"alice",caption:"Hello",mediaType:"text",audience:"public",likesCount:0,commentsCount:0,createdAt:now,updatedAt:now
+    authorId:ALICE,authorName:"Alice",authorUsername:"alice",caption:"Hello",mediaType:"photo",mediaUrls:["https://example.com/photo.jpg"],audience:"public",likesCount:0,commentsCount:0,createdAt:now,updatedAt:now
   }));
   const payload = {messageId:"shared_msg",senderId:ALICE,receiverId:BOB,participantUids:[ALICE,BOB],type:"shared_post",text:"",
     sharedPost:{postId:"shared_1",authorId:ALICE,authorHandle:"@alice",authorAvatarUrl:"",thumbnailUrl:"",captionPreview:"Hello",mediaType:"image"},
@@ -704,7 +707,7 @@ test("Daily bot creation can check a missing deterministic post and cannot overw
   const now = pastTs();
   await assertSucceeds(ref.get());
   await assertFails(a.collection("posts").doc("random_missing_post").get());
-  const post = {authorId:ALICE,authorName:"Sanvi",authorUsername:"sanvi.ai",caption:"A daily poem",mediaType:"text",audience:"public",postType:"shayari",botPost:true,botId:"sanvi",dailyKey:id,likesCount:0,commentsCount:0,createdAt:now,updatedAt:now};
+  const post = {authorId:ALICE,authorName:"Sanvi",authorUsername:"sanvi.ai",caption:"A daily poem",mediaType:"photo",mediaUrls:["https://example.com/photo.jpg"],audience:"public",postType:"shayari",botPost:true,botId:"sanvi",dailyKey:id,likesCount:0,commentsCount:0,createdAt:now,updatedAt:now};
   await assertSucceeds(a.runTransaction(async t => { if (!(await t.get(ref)).exists) t.set(ref,post); }));
   const bobRef=b.collection("posts").doc(id);
   await assertSucceeds(bobRef.get());
@@ -738,4 +741,28 @@ test("Story listener sees newly shared story metadata; unfriend marks accepted r
   const snapshot=await assertSucceeds(request.get());
   if(snapshot.data().status!=="unfriended")throw new Error("Unfriend marker was not recorded");
   await assertSucceeds(a.collection("stories").doc("new_story").get());
+});
+
+test("Media-only posts reject text, empty or corrupt lists while preserving legacy records", async () => {
+  const alice = testEnv.authenticatedContext(ALICE).firestore();
+  const now = pastTs();
+  const posts = alice.collection("posts");
+  const base = {authorId:ALICE,authorName:"Alice",authorUsername:"alice",caption:"Optional caption",audience:"public",likesCount:0,commentsCount:0,createdAt:now,updatedAt:now};
+  await assertFails(posts.doc("media_text").set({...base,mediaType:"text"}));
+  await assertFails(posts.doc("media_missing").set({...base,mediaType:"photo"}));
+  await assertFails(posts.doc("media_empty").set({...base,mediaType:"photo",mediaUrls:[]}));
+  await assertFails(posts.doc("media_blank").set({...base,mediaType:"photo",mediaUrls:[""]}));
+  await assertFails(posts.doc("media_bad_second").set({...base,mediaType:"photo",mediaUrls:["https://example.com/first.jpg",123]}));
+  await assertFails(posts.doc("media_bad_third").set({...base,mediaType:"photo",mediaUrls:["https://example.com/first.jpg","https://example.com/second.jpg",""]}));
+  await assertFails(posts.doc("media_too_many").set({...base,mediaType:"photo",mediaUrls:["https://example.com/1.jpg","https://example.com/2.jpg","https://example.com/3.jpg","https://example.com/4.jpg"]}));
+  await assertSucceeds(posts.doc("media_photo").set({...base,mediaType:"photo",mediaUrls:["data:image/jpeg;base64,YWJj"]}));
+  await assertSucceeds(posts.doc("media_album").set({...base,mediaType:"photo",mediaUrls:["https://example.com/first.jpg","https://example.com/second.jpg"]}));
+  await assertSucceeds(posts.doc("media_video").set({...base,mediaType:"video",mediaUrls:["https://example.com/clip.mp4"]}));
+  await assertFails(posts.doc("media_fake_video").set({...base,mediaType:"video",mediaUrls:["data:image/jpeg;base64,YWJj"]}));
+  await assertFails(posts.doc("media_video_many").set({...base,mediaType:"video",mediaUrls:["https://example.com/1.mp4","https://example.com/2.mp4"]}));
+  await testEnv.withSecurityRulesDisabled(async context => {
+    await context.firestore().collection("posts").doc("media_legacy").set({...base,mediaType:"text"});
+  });
+  await assertSucceeds(posts.doc("media_legacy").get());
+  await assertSucceeds(posts.doc("media_legacy").update({caption:"Legacy edit",updatedAt:now}));
 });
