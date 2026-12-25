@@ -169,14 +169,19 @@ class WebRtcCallClient private constructor(
         // Explicitly negotiate a bidirectional audio m-line on BOTH peers.
         // This makes the answerer's microphone transmission an explicit part
         // of the negotiated session rather than relying on implicit defaults.
-        val localSender = requireNotNull(peer.addTrack(track, listOf("foryou-stream"))) {
-            "Could not add the local microphone track to the peer connection."
-        }
-        audioTransceiver = requireNotNull(peer.transceivers.firstOrNull { it.sender.track() === track }) {
-            "Could not find the local microphone transceiver after addTrack."
-        }
-        audioTransceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
-        localSender.setTrack(track, false)
+        // Create the SEND_RECV transceiver directly. Looking it up again in
+        // peer.transceivers immediately after addTrack() is not reliable across
+        // all bundled WebRTC builds and can return no match even though a sender
+        // was created. addTransceiver() returns the exact transceiver we need.
+        audioTransceiver = requireNotNull(
+            peer.addTransceiver(
+                track,
+                RtpTransceiver.RtpTransceiverInit(
+                    RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                )
+            )
+        ) { "Could not create the local microphone transceiver." }
+        val localSender = audioTransceiver.sender
         Log.i(TAG, "LOCAL_AUDIO role=$role addedBeforeAnswer=true enabled=${track.enabled()} senderTrackEnabled=${(localSender.track() as? AudioTrack)?.enabled()} transceiverDirection=${audioTransceiver.direction}")
     }
 
