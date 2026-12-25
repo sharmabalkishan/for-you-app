@@ -223,7 +223,7 @@ fun IndividualChatScreen(
     var isOutgoingCall by remember(chatId) { mutableStateOf(false) }
     var callError by remember { mutableStateOf<String?>(null) }
     var muted by remember { mutableStateOf(false) }
-    var callSession by remember { mutableStateOf<FirebaseWebRtcCallSession?>(null) }
+    var callSession by remember(chatId) { mutableStateOf<FirebaseWebRtcCallSession?>(null) }
     var pendingIncomingCall by remember { mutableStateOf<CallSession?>(null) }
     var connectedSeconds by remember(chatId) { mutableLongStateOf(0L) }
     var connectedAtMillis by remember(chatId) { mutableLongStateOf(0L) }
@@ -284,6 +284,7 @@ fun IndividualChatScreen(
             state == "rejected" || state == "ended" -> {
                 callSession?.close()
                 callSession = null
+                WebRtcCallClient.releaseCallAudioFocus(context)
                 activeCallId = null
                 connectedAtMillis = 0L
                 callStatus = "idle"
@@ -293,6 +294,10 @@ fun IndividualChatScreen(
             // being torn down. It is not a remote hang-up signal and must not
             // dismiss the call UI by itself.
             state == "closed" -> Unit
+            // Firestore acceptance/ringing can arrive after an ICE state event.
+            // Do not replace an established connection with a stale status.
+            state in listOf("ringing", "accepted", "connecting") &&
+                callStatus in listOf("connected", "reconnecting") -> Unit
             else -> callStatus = state
         }
     }
@@ -318,11 +323,16 @@ fun IndividualChatScreen(
                     callError = null
                     val session = FirebaseWebRtcCallSession.create(
                         context, incoming.id, me.userId, false, viewModel.callRepo, scope,
-                        onState = ::handleCallState,
-                        onError = { error -> handleCallState("failed:$error") }
+                        onState = { state -> if (activeCallId == incoming.id) handleCallState(state) },
+                        onError = { error -> if (activeCallId == incoming.id) handleCallState("failed:$error") }
                     )
+                    if (activeCallId != incoming.id) {
+                        session.close()
+                        return@launch
+                    }
                     callSession = session
-                    session.connect()
+                    session.setMuted(muted)
+                    if (callSession === session) session.connect()
                 } else {
                     isOutgoingCall = true
                     val id = viewModel.callRepo.startCall(chatId, otherUid, "audio")
@@ -331,11 +341,16 @@ fun IndividualChatScreen(
                     callError = null
                     val session = FirebaseWebRtcCallSession.create(
                         context, id, me.userId, true, viewModel.callRepo, scope,
-                        onState = ::handleCallState,
-                        onError = { error -> handleCallState("failed:$error") }
+                        onState = { state -> if (activeCallId == id) handleCallState(state) },
+                        onError = { error -> if (activeCallId == id) handleCallState("failed:$error") }
                     )
+                    if (activeCallId != id) {
+                        session.close()
+                        return@launch
+                    }
                     callSession = session
-                    session.connect()
+                    session.setMuted(muted)
+                    if (callSession === session) session.connect()
                 }
             } catch (error: Exception) {
                 callError = error.localizedMessage ?: if (incoming != null) "Could not accept call." else "Could not start call."
@@ -1271,10 +1286,14 @@ fun IndividualChatScreen(
         }
     }
 
-    DisposableEffect(activeCallId) {
-        onDispose {
-            callSession?.close()
-        }
+    // Capture the specific session. Changing the call ID must not dispose
+    // the *new* microphone/peer connection through a mutable state reference.
+    val sessionForCleanup = callSession
+    DisposableEffect(sessionForCleanup) {
+        onDispose { sessionForCleanup?.close() }
+    }
+    DisposableEffect(chatId) {
+        onDispose { WebRtcCallClient.releaseCallAudioFocus(context) }
     }
 
     if (showMemesSheet) {

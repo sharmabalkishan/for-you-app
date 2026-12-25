@@ -19,6 +19,7 @@ import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
+import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
@@ -53,7 +54,7 @@ class WebRtcCallClient private constructor(
     private var audioTrack: AudioTrack? = null
     private var audioTransceiver: RtpTransceiver? = null
     private val seenCandidates = mutableSetOf<String>()
-    private var closed = false
+    @Volatile private var closed = false
     private val statsHandler = Handler(Looper.getMainLooper())
     private val statsRunnable = object : Runnable {
         override fun run() {
@@ -65,6 +66,7 @@ class WebRtcCallClient private constructor(
                         val interesting = report.statsMap.values.filter { stat ->
                             stat.type == "inbound-rtp" ||
                                 stat.type == "outbound-rtp" ||
+                                stat.type == "media-source" ||
                                 stat.type == "candidate-pair" ||
                                 stat.type == "transport"
                         }
@@ -73,7 +75,7 @@ class WebRtcCallClient private constructor(
                                 .filterKeys { it in setOf(
                                     "kind", "mediaType", "packetsSent", "bytesSent",
                                     "packetsReceived", "bytesReceived", "audioLevel",
-                                    "totalAudioEnergy", "state", "nominated",
+                                    "totalAudioEnergy", "totalSamplesDuration", "state", "nominated",
                                     "selected", "currentRoundTripTime",
                                     "availableOutgoingBitrate", "dtlsState"
                                 ) }
@@ -134,6 +136,7 @@ class WebRtcCallClient private constructor(
         peer = requireNotNull(factory.createPeerConnection(config, object : PeerConnection.Observer {
             override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
+                if (closed) return
                 onState(when (state) {
                     PeerConnection.IceConnectionState.CONNECTED,
                     PeerConnection.IceConnectionState.COMPLETED -> "connected"
@@ -148,6 +151,7 @@ class WebRtcCallClient private constructor(
             override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
             override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) = Unit
             override fun onIceCandidate(candidate: IceCandidate) {
+                if (closed) return
                 val json = JSONObject()
                     .put("sdpMid", candidate.sdpMid)
                     .put("sdpMLineIndex", candidate.sdpMLineIndex)
@@ -180,7 +184,10 @@ class WebRtcCallClient private constructor(
         val track = factory.createAudioTrack("foryou-audio", source)
         audioSource = source
         audioTrack = track
-        track.setEnabled(true)
+        check(track.state() == MediaStreamTrack.State.LIVE &&
+            setAndVerifyMicrophoneEnabled(true, track::setEnabled, track::enabled)) {
+            "Could not initialize the local microphone track."
+        }
         track.setVolume(1.0)
         // The caller creates the offered audio m-line. The answerer deliberately
         // waits for setRemoteDescription(offer): libwebrtc then creates/associates
@@ -195,7 +202,8 @@ class WebRtcCallClient private constructor(
                     listOf("foryou-stream")
                 )
             )) { "Could not create caller audio transceiver." }
-            audioTransceiver?.sender?.setTrack(track, false)
+            // addTransceiver(track, ...) already installs the caller track.
+            // Do not replace it again or change the sender wrapper ownership.
         }
         // Periodic RTP/ICE telemetry distinguishes microphone capture, network
         // delivery, and remote playout failures without logging IPs or credentials.
@@ -206,8 +214,10 @@ class WebRtcCallClient private constructor(
         checkOpen()
         peer.createOffer(object : SdpObserver {
             override fun onCreateSuccess(description: SessionDescription) {
+                if (closed) return
+                logAudioDirection("offer", description.description)
                 peer.setLocalDescription(object : SdpObserver {
-                    override fun onSetSuccess() { onSignal("offer", description.description) }
+                    override fun onSetSuccess() { if (!closed) onSignal("offer", description.description) }
                     override fun onSetFailure(error: String) { onState("failed: $error") }
                     override fun onCreateSuccess(sdp: SessionDescription) = Unit
                     override fun onCreateFailure(error: String) = Unit
@@ -224,6 +234,7 @@ class WebRtcCallClient private constructor(
         val offer = SessionDescription(SessionDescription.Type.OFFER, sdp)
         peer.setRemoteDescription(object : SdpObserver {
             override fun onSetSuccess() {
+                if (closed) return
                 // Use the transceiver created/associated by libwebrtc for the
                 // incoming offer's audio m-line. Do not attach the microphone to
                 // a pre-created local transceiver that may not be the negotiated
@@ -238,24 +249,32 @@ class WebRtcCallClient private constructor(
                     onState("failed:Remote offer did not create an audio transceiver.")
                     return
                 }
+                if (closed) return
                 val localTrack = audioTrack
-                if (localTrack == null || !localTrack.setEnabled(true)) {
+                // setEnabled returns whether the state changed, not whether an
+                // already-enabled track is valid. A deliberately muted live track
+                // is also valid; never override the user's mute choice on answer.
+                if (localTrack == null || localTrack.state() != MediaStreamTrack.State.LIVE) {
                     onState("failed:Local microphone track is unavailable.")
                     return
                 }
                 negotiatedAudio.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
-                val attached = negotiatedAudio.sender.setTrack(localTrack, false)
-                if (!attached) {
+                val sender = negotiatedAudio.sender
+                val attached = sender.setTrack(localTrack, false)
+                if (!attached || sender.track()?.id() != localTrack.id()) {
                     onState("failed:Could not attach the microphone to the negotiated audio sender.")
                     return
                 }
                 audioTransceiver = negotiatedAudio
-                Log.i("ForYouVoice", "Answerer microphone attached to negotiated audio m-line; transceivers=" + negotiatedTransceivers.size)
+                Log.i("ForYouVoice", "Answerer microphone attached to negotiated audio m-line; enabled=" +
+                    localTrack.enabled() + "; transceivers=" + negotiatedTransceivers.size)
                 onRemoteDescriptionSet()
                 peer.createAnswer(object : SdpObserver {
                     override fun onCreateSuccess(description: SessionDescription) {
+                        if (closed) return
+                        logAudioDirection("answer", description.description)
                         peer.setLocalDescription(object : SdpObserver {
-                            override fun onSetSuccess() { onSignal("answer", description.description) }
+                            override fun onSetSuccess() { if (!closed) onSignal("answer", description.description) }
                             override fun onSetFailure(error: String) { onState("failed: $error") }
                             override fun onCreateSuccess(sdp: SessionDescription) = Unit
                             override fun onCreateFailure(error: String) = Unit
@@ -275,7 +294,7 @@ class WebRtcCallClient private constructor(
     fun acceptAnswer(sdp: String, onRemoteDescriptionSet: () -> Unit) {
         checkOpen()
         peer.setRemoteDescription(object : SdpObserver {
-            override fun onSetSuccess() = onRemoteDescriptionSet()
+            override fun onSetSuccess() { if (!closed) onRemoteDescriptionSet() }
             override fun onSetFailure(error: String) { onState("failed: $error") }
             override fun onCreateSuccess(sdp: SessionDescription) = Unit
             override fun onCreateFailure(error: String) = Unit
@@ -295,7 +314,11 @@ class WebRtcCallClient private constructor(
     }
 
     fun setMuted(muted: Boolean) {
-        if (!closed) audioTrack?.setEnabled(!muted)
+        if (closed) return
+        val track = audioTrack ?: return
+        if (!setAndVerifyMicrophoneEnabled(!muted, track::setEnabled, track::enabled)) {
+            onState("failed:Could not change microphone mute state.")
+        }
     }
 
     fun close() {
@@ -321,6 +344,16 @@ class WebRtcCallClient private constructor(
             }
             audioManager.mode = previousAudioMode
         }
+    }
+
+    // Log only the negotiated audio direction, never raw SDP or ICE data.
+    private fun logAudioDirection(type: String, sdp: String) {
+        val audioSection = sdp.lineSequence().dropWhile { !it.startsWith("m=audio ") }
+            .drop(1).takeWhile { !it.startsWith("m=") }
+        val direction = audioSection.map { it.trim() }.firstOrNull {
+            it in setOf("a=sendrecv", "a=sendonly", "a=recvonly", "a=inactive")
+        } ?: "default"
+        Log.i("ForYouVoice", "$type audio direction=$direction")
     }
 
     private fun checkOpen() = check(!closed) { "Call has already ended." }
