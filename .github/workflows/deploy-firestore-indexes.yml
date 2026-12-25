@@ -1,0 +1,34 @@
+name: Deploy Firestore message collection-group index
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/deploy-firestore-indexes.yml'
+permissions:
+  contents: read
+concurrency:
+  group: firestore-message-index-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out verified app configuration
+        uses: actions/checkout@v4
+        with:
+          ref: fix/restore-social-features-dec-2026
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Firebase CLI
+        run: npm install --no-save firebase-tools@16.0.1
+      - name: Authenticate to Firebase project
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - name: Deploy Firestore indexes only (no billing changes)
+        run: npx firebase-tools deploy --only firestore:indexes --project for-you-f6027 --non-interactive
