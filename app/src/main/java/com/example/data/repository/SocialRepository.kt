@@ -382,13 +382,12 @@ class SocialRepository(
             }
             batch.commit().await()
             if (accept) {
-                sendNotification(
-                    recipientId = request.fromUid,
-                    actor = me,
-                    type = "friend_accepted",
-                    message = "${me.fullName} accepted your friend request",
-                    targetId = uid
-                )
+                try {
+                    sendNotification(
+                        recipientId = request.fromUid, actor = me, type = "friend_accepted",
+                        message = "${me.fullName} accepted your friend request", targetId = uid
+                    )
+                } catch (e: CancellationException) { throw e } catch (_: Exception) { /* Friendship already committed. */ }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -532,6 +531,7 @@ class SocialRepository(
                 val likeSnap = txn.get(likeRef)
                 val postSnap = txn.get(postRef)
                 val currentCount = (postSnap.getLong("likesCount") ?: 0L).coerceAtLeast(0L)
+                if (likeSnap.exists() == !currentlyLiked) return@runTransaction !currentlyLiked
                 if (likeSnap.exists()) {
                     txn.delete(likeRef)
                     txn.update(

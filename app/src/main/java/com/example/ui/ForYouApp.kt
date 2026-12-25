@@ -740,7 +740,8 @@ private fun ForYouMainShell(
                                             me = me,
                                             onEditProfile = { push(AppOverlay.EditProfile) },
                                             onOpenSettings = { push(AppOverlay.Settings) },
-                                            onCreatePost = { push(AppOverlay.CreatePost) }
+                                            onCreatePost = { push(AppOverlay.CreatePost) },
+                                            onOpenPost = { id -> push(AppOverlay.PostDetail(id)) }
                                         )
                                     }
                                 }

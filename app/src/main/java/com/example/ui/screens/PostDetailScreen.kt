@@ -40,7 +40,7 @@ fun PostDetailScreen(postId: String, me: UserProfile, viewModel: MainViewModel, 
                     com.example.ui.components.UserAvatar(post.authorName, post.authorPhotoUrl)
                     TextButton(onClick = { onOpenProfile(post.authorId) }) { Text("@${post.authorUsername}") }
                 }
-                post.mediaUrls.firstOrNull()?.let { com.example.ui.components.MediaImage(it, post.caption, Modifier.fillMaxWidth().aspectRatio(1f)) }
+                post.mediaUrls.firstOrNull()?.let { if (post.mediaType == "video") PostVideoPlayer(it, Modifier.fillMaxWidth().aspectRatio(4f/5f)) else com.example.ui.components.MediaImage(it, post.caption, Modifier.fillMaxWidth().aspectRatio(1f)) }
                 Text(post.caption, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(vertical = 12.dp))
                 Text("${post.likesCount} likes")
                 TextButton(onClick = { comments = true }) { Text("View ${post.commentsCount} comments") }

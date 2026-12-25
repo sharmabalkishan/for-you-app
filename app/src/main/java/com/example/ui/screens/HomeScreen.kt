@@ -358,9 +358,12 @@ fun HomeScreen(
                                 onOpenComments = { commentTargetPost = post },
                                 onOpenProfile = { onOpenProfile(post.authorId) },
                                 onCopyLink = {
+                                    if (post.audience == "private") viewModel.showToast("Private posts cannot be shared.")
+                                    else {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     cm.setPrimaryClip(ClipData.newPlainText("For You Post", "https://for-you-f6027.web.app/post/${post.id}"))
                                     viewModel.showToast("Post link copied!")
+                                    }
                                 },
                                 onShare = { shareTargetPost = post },
                                 onReport = { reportTargetPost = post },
@@ -436,7 +439,8 @@ fun HomeScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (post.mediaUrls.isNotEmpty()) {
-                        MediaImage(
+                        if (post.mediaType == "video") PostVideoPlayer(post.mediaUrls.first(), Modifier.fillMaxWidth().height(240.dp))
+                        else MediaImage(
                             mediaUrl = post.mediaUrls.first(),
                             contentDescription = post.caption,
                             modifier = Modifier
@@ -609,7 +613,7 @@ fun PostFeedCard(
     var likeInFlight by remember(post.id) { mutableStateOf(false) }
 
     LaunchedEffect(serverLiked, post.likesCount, likeInFlight) {
-        if (!likeInFlight) {
+        if (!likeInFlight && (optimisticLiked == null || serverLiked == optimisticLiked)) {
             optimisticLiked = null
             optimisticCount = null
         }
@@ -622,6 +626,24 @@ fun PostFeedCard(
     var showHeart by remember(post.id) { mutableStateOf(false) }
     var expandedCaption by rememberSaveable(post.id) { mutableStateOf(false) }
     LaunchedEffect(showHeart) { if (showHeart) { delay(650); showHeart = false } }
+
+    var optimisticSaved by remember(post.id) { mutableStateOf<Boolean?>(null) }
+    var saveInFlight by remember(post.id) { mutableStateOf(false) }
+    val displaySaved = optimisticSaved ?: isSaved
+    LaunchedEffect(isSaved, saveInFlight) { if (!saveInFlight && isSaved == optimisticSaved) optimisticSaved = null }
+    val performSave: () -> Unit = {
+        if (!saveInFlight) {
+            val target = !displaySaved
+            optimisticSaved = target
+            saveInFlight = true
+            scope.launch {
+                viewModel.socialRepo.toggleSavePost(post.id, !target)
+                    .onSuccess { viewModel.showToast(if (target) "Saved!" else "Removed from saved") }
+                    .onFailure { optimisticSaved = null; viewModel.showToast(it.localizedMessage ?: "Could not update saved post.") }
+                saveInFlight = false
+            }
+        }
+    }
 
     val performLike: () -> Unit = {
         if (!likeInFlight) {
@@ -729,13 +751,10 @@ fun PostFeedCard(
                         containerColor = Color.White
                     ) {
                         DropdownMenuItem(
-                            text = { Text(if (isSaved) "Unsave Post" else "Save Post") },
+                            text = { Text(if (displaySaved) "Unsave Post" else "Save Post") },
                             onClick = {
                                 menuExpanded = false
-                                scope.launch {
-                                    viewModel.socialRepo.toggleSavePost(post.id, isSaved)
-                                    viewModel.showToast(if (isSaved) "Removed from saved" else "Post saved!")
-                                }
+                                performSave()
                             }
                         )
                         DropdownMenuItem(
@@ -785,7 +804,8 @@ fun PostFeedCard(
                         }
                 ) {
                     HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
-                        MediaImage(
+                        if (post.mediaType == "video") Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("▶ Play clip", color = SoftLoveDarkText, fontWeight = FontWeight.Bold) }
+                        else MediaImage(
                             mediaUrl = post.mediaUrls[page],
                             contentDescription = "Post photo ${page + 1}",
                             modifier = Modifier.fillMaxSize(),
@@ -874,16 +894,13 @@ fun PostFeedCard(
                 Spacer(modifier = Modifier.weight(1f))
                 IconButton(
                     onClick = {
-                        scope.launch {
-                            viewModel.socialRepo.toggleSavePost(post.id, isSaved)
-                            viewModel.showToast(if (isSaved) "Removed from saved" else "Saved!")
-                        }
+                        performSave()
                     }
                 ) {
                     Icon(
-                        imageVector = if (isSaved) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                        imageVector = if (displaySaved) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
                         contentDescription = "Save post",
-                        tint = if (isSaved) SoftLoveDeepPink else SoftLoveDarkText,
+                        tint = if (displaySaved) SoftLoveDeepPink else SoftLoveDarkText,
                         modifier = Modifier.size(23.dp)
                     )
                 }

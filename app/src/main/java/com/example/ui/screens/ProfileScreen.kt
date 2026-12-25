@@ -46,6 +46,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.example.data.model.UiState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,7 +79,8 @@ fun ProfileScreen(
     me: UserProfile,
     onEditProfile: () -> Unit,
     onOpenSettings: () -> Unit,
-    onCreatePost: () -> Unit
+    onCreatePost: () -> Unit,
+    onOpenPost: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val myPosts by viewModel.myPostsState.collectAsStateWithLifecycle()
@@ -86,13 +89,23 @@ fun ProfileScreen(
     val profilePosts = remember(myPosts, me.userId) { myPosts.filter { it.authorId == me.userId } }
     val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
     val friendsCount = remember(friendships) { viewModel.friendUidsFrom(friendships).size }
+    val savedIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
+    val feed by viewModel.feedPostsState.collectAsStateWithLifecycle()
+    val blocked by viewModel.blockedUsersState.collectAsStateWithLifecycle()
+    var savedTab by rememberSaveable(me.userId) { mutableStateOf(false) }
+    val savedPosts = remember(feed, savedIds, friendships, blocked) {
+        val friendIds = viewModel.friendUidsFrom(friendships)
+        (feed as? UiState.Success)?.data.orEmpty().filter { p -> p.id in savedIds && blocked.none { it.blockedUid == p.authorId } &&
+            (p.authorId == me.userId || p.audience == "public" || (p.audience == "friends" && p.authorId in friendIds)) }
+    }
+    val displayedPosts = if (savedTab) savedPosts else profilePosts
 
     var selectedPost by remember { mutableStateOf<Post?>(null) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SoftLoveBackground),
+            .background(Color(0xFFF4F1EA)),
         contentAlignment = Alignment.TopCenter
     ) {
         LazyVerticalGrid(
@@ -246,9 +259,18 @@ fun ProfileScreen(
                 }
             }
 
-            if (profilePosts.isEmpty()) {
+            item(span = { GridItemSpan(3) }) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (savedTab) OutlinedButton(onClick = { savedTab = false }, modifier = Modifier.weight(1f)) { Text("Posts") }
+                    else Button(onClick = { savedTab = false }, modifier = Modifier.weight(1f)) { Text("Posts") }
+                    if (savedTab) Button(onClick = { savedTab = true }, modifier = Modifier.weight(1f)) { Text("Saved") }
+                    else OutlinedButton(onClick = { savedTab = true }, modifier = Modifier.weight(1f)) { Text("Saved") }
+                }
+            }
+            if (displayedPosts.isEmpty()) {
                 item(span = { GridItemSpan(3) }) {
-                    EmptyStateCard(
+                    if (savedTab) Text("No saved posts yet", modifier = Modifier.padding(20.dp))
+                    else EmptyStateCard(
                         title = "No posts yet",
                         subtitle = "Capture your favorite moments to fill your grid.",
                         actionLabel = "Share a Post",
@@ -256,17 +278,18 @@ fun ProfileScreen(
                     )
                 }
             } else {
-                items(profilePosts, key = { it.id }) { post ->
+                items(displayedPosts, key = { it.id }) { post ->
                     Box(
                         modifier = Modifier
                             .aspectRatio(1f)
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color.White)
                             .clickable {
-                                selectedPost = post
+                                if (onOpenPost != null) onOpenPost(post.id) else selectedPost = post
                             }
                     ) {
-                        if (post.mediaUrls.isNotEmpty()) {
+                        if (post.mediaType == "video") Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("▶ Clip") }
+                        else if (post.mediaUrls.isNotEmpty()) {
                             MediaImage(
                                 mediaUrl = post.mediaUrls.first(),
                                 contentDescription = post.caption,
