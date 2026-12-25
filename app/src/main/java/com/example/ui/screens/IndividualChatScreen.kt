@@ -1064,7 +1064,7 @@ fun IndividualChatScreen(
                     Text("Connecting securely. Please wait…")
                 }
             },
-            confirmButton = { TextButton(onClick = { isStartingCall = false; pendingIncomingCall = null }) { Text("Hide") } }
+            confirmButton = { }
         )
     }
 
