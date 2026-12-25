@@ -69,6 +69,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -831,14 +832,15 @@ fun PostFeedCard(
                 }
             }
 
-            // CENTER: Media carousel or soft romantic text card
+            // CENTER: Media only; use actual photo dimensions rather than a decorative square.
             if (post.mediaUrls.isNotEmpty()) {
                 val pagerState = rememberPagerState(pageCount = { post.mediaUrls.size })
+                val aspectRatios = remember(post.id, post.mediaUrls) { mutableStateMapOf<Int, Float>() }
+                val mediaRatio = if (post.mediaType == "video") 4f / 5f else aspectRatios[pagerState.currentPage] ?: 1f
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .background(Color(0xFFEDE7DC))
+                        .aspectRatio(mediaRatio)
                         .pointerInput(post.id, isLiked, likeInFlight) {
                             detectTapGestures(
                                 onTap = { onPostTapped() },
@@ -852,7 +854,11 @@ fun PostFeedCard(
                             mediaUrl = post.mediaUrls[page],
                             contentDescription = "Post photo ${page + 1}",
                             modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop
+                            contentScale = ContentScale.Fit,
+                            onImageDimensions = { width, height ->
+                                if (width > 0 && height > 0) aspectRatios[page] =
+                                    (width.toFloat() / height.toFloat()).coerceIn(0.5f, 2.4f)
+                            }
                         )
                     }
                     if (showHeart) Icon(Icons.Filled.Favorite, contentDescription = "Liked", tint = Color.White,
@@ -877,18 +883,6 @@ fun PostFeedCard(
                             }
                         }
                     }
-                }
-            } else if (post.caption.isNotBlank()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = post.caption,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = SoftLoveDarkText
-                    )
                 }
             }
 
