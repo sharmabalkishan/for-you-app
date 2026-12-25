@@ -376,7 +376,9 @@ service cloud.firestore {
 
     // 3. Friend Requests
     match /friendRequests/{requestId} {
-      allow get: if isSignedIn() && isValidId(requestId) && request.auth.uid in existing().participantUids;
+      allow get: if isSignedIn() && isValidId(requestId) &&
+        (!exists(/databases/$(database)/documents/friendRequests/$(requestId)) ||
+          request.auth.uid in existing().participantUids);
       allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
       allow create: if isSignedIn() && isValidId(requestId) &&
         incoming().fromUid == request.auth.uid &&
