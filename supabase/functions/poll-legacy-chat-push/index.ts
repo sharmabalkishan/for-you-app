@@ -161,6 +161,29 @@ Deno.serve(async (req: Request) => {
         throw new Error("Firebase service-account configuration is invalid");
       }
       const accessToken = await firebaseAccessToken(sa);
+      const requestBody = await req.json().catch(() => ({}));
+      if (requestBody?.action === "fcm-smoke") {
+        const smoke = await fetch(`https://fcm.googleapis.com/v1/projects/${PROJECT_ID}/messages:send`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            message: {
+              token: "for-you-invalid-fcm-smoke-token",
+              data: { type: "diagnostic", title: "For You", body: "Connectivity check" },
+              android: { priority: "HIGH", ttl: "60s" },
+            },
+          }),
+        });
+        const smokePayload = await smoke.json().catch(() => ({}));
+        const fcmCode = smokePayload?.error?.status ?? "unknown";
+        if (smoke.status === 404 || fcmCode === "UNREGISTERED" || fcmCode === "INVALID_ARGUMENT") {
+          return json(200, { ok: true, firebaseOAuth: "accepted", fcmApi: "reachable", testTokenRejected: true });
+        }
+        if (smoke.status === 401 || smoke.status === 403) {
+          return json(503, { ok: false, firebaseOAuth: "accepted", fcmApi: "permission-or-api-error", status: smoke.status, code: fcmCode });
+        }
+        return json(smoke.status, { ok: false, fcmApi: "unexpected-response", status: smoke.status, code: fcmCode });
+      }
       const chats = await recentChats(accessToken);
       const cache = new Map<string, any | null>();
       const getCachedDoc = async (path: string) => {
