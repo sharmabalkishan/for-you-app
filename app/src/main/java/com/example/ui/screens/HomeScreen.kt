@@ -126,7 +126,9 @@ fun HomeScreen(
     openPostId: String? = null,
     onPostOpened: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
-    clipsOnly: Boolean = false
+    clipsOnly: Boolean = false,
+    onComposeStory: (() -> Unit)? = null,
+    onOpenStoryV2: (List<com.example.data.model.StoryV2>, Int) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -159,9 +161,14 @@ fun HomeScreen(
         }
     }
 
+    val storyV2Repo = viewModel.storyV2Repo
     val friendUids = remember(friendships) { viewModel.friendUidsFrom(friendships) }
     val blockedUids = remember(blockedUsers) { blockedUsers.map { it.blockedUid }.toSet() }
 
+    val v2Flow = remember(me.userId, friendUids, refreshing) { storyV2Repo.observeTray(me.userId, friendUids) }
+    val v2Stories by v2Flow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val mutedFlow = remember(me.userId){storyV2Repo.muted(me.userId)}
+    val mutedV2 by mutedFlow.collectAsStateWithLifecycle(initialValue = emptySet())
     var commentTargetPost by remember { mutableStateOf<Post?>(null) }
     var shareTargetPost by remember { mutableStateOf<Post?>(null) }
     var deleteTargetPost by remember { mutableStateOf<Post?>(null) }
@@ -196,6 +203,15 @@ fun HomeScreen(
             it.authorId !in blockedUids &&
                 (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in friendUids))
         }.sortedBy { it.createdAt?.toDate()?.time ?: 0L }.groupBy { it.authorId }.values.flatten()
+    }
+    val activeV2Stories = remember(v2Stories, blockedUids, storyClock) {
+        v2Stories.filter { it.authorId !in blockedUids && it.isActive(storyClock) }
+            .distinctBy { it.id }
+            .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+            .groupBy { it.authorId }.values.flatten()
+    }
+    val activeStoryAuthors = remember(visibleStories, activeV2Stories) {
+        (visibleStories.map { it.authorId } + activeV2Stories.map { it.authorId }).toSet()
     }
     val ownStories = visibleStories.filter { it.authorId == me.userId }
     val friendStories = visibleStories.filter { it.authorId != me.userId }.distinctBy { it.authorId }
@@ -241,8 +257,11 @@ fun HomeScreen(
                     }
                 }
             }
-            // 1. Stories Row
-            if (!clipsOnly) item(key = "stories_row") {
+            if (!clipsOnly && onComposeStory != null) item(key = "stories_v2") {
+                com.example.ui.screens.stories.StoriesTray(me,activeV2Stories.filter { it.authorId !in mutedV2 },storyV2Repo,onComposeStory,onOpenStoryV2)
+            }
+            // Legacy stories remain readable by older installed clients.
+            if (!clipsOnly && (onComposeStory == null || visibleStories.isNotEmpty())) item(key = "stories_row") {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = Color(0xFFFFFCF7),
@@ -253,7 +272,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         // First item: Your Story + plus icon
-                        item(key = "your_story") {
+                        if(onComposeStory == null || ownStories.isNotEmpty()) item(key = "your_story") {
                             Column(
                                 modifier = Modifier
                                     .width(72.dp)
@@ -290,7 +309,7 @@ fun HomeScreen(
                                 }
                                 Spacer(modifier = Modifier.height(5.dp))
                                 Text(
-                                    text = "Your Story",
+                                    text = if(onComposeStory == null) "Your Story" else "Earlier story",
                                     fontSize = 11.sp,
                                     color = SoftLoveDarkText,
                                     fontWeight = FontWeight.Medium,
@@ -379,11 +398,15 @@ fun HomeScreen(
                                 onPostTapped = { openedPost = post },
                                 onOpenComments = { commentTargetPost = post },
                                 onOpenProfile = { onOpenProfile(post.authorId) },
-                                hasActiveStory = visibleStories.any { it.authorId == post.authorId },
+                                hasActiveStory = post.authorId in activeStoryAuthors,
                                 onOpenAuthorAvatar = {
-                                    val active = visibleStories.filter { it.expiresAtMillis > System.currentTimeMillis() }
+                                    val now = System.currentTimeMillis()
+                                    val activeV2 = activeV2Stories.filter { it.isActive(now) }
+                                    val v2Index = activeV2.indexOfFirst { it.authorId == post.authorId }
+                                    val active = visibleStories.filter { it.expiresAtMillis > now }
                                     val index = active.indexOfFirst { it.authorId == post.authorId }
-                                    if (index >= 0) {
+                                    if (v2Index >= 0) onOpenStoryV2(activeV2, v2Index)
+                                    else if (index >= 0) {
                                         seenStoryIds = ArrayList((seenStoryIds + active[index].id).distinct())
                                         onOpenStory(active, index)
                                     } else onOpenProfile(post.authorId)
@@ -1244,3 +1267,4 @@ private fun CommentRow(
         }
     }
 }
+

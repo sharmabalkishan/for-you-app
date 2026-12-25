@@ -229,103 +229,17 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
     }
 
     /**
-     * Ensures Sanvi & Jordan each publish at most ONE daily Shayari per Asia/Kolkata date.
-     * Uses deterministic Firestore document IDs (`daily_sanvi_YYYY-MM-DD`, `daily_jordan_YYYY-MM-DD`)
-     * so concurrent launches or retries can NEVER create duplicate daily posts.
+     * Media-only feed policy: do not auto-publish standalone bot text posts.
+     * Historical posts and AI conversation behavior remain unchanged.
      */
-    suspend fun ensureDailyBotShayariPosts(me: UserProfile): Boolean {
-        val dateKey = todayIstDateKey()
-        val daySeed = dateKey.hashCode() and Int.MAX_VALUE
-        var allPublished = true
-        val bots = listOf(
-            AiCompanions.SANVI to ShayariCategories[daySeed % ShayariCategories.size],
-            AiCompanions.JORDAN to ShayariCategories[((daySeed.toLong() + 4) % ShayariCategories.size).toInt()]
-        )
-
-        bots.forEach { (bot, category) ->
-            val dailyKey = "daily_${bot.id}_${dateKey.replace("-", "_")}"
-            val docRef = db.collection("posts").document(dailyKey)
-            try {
-                val existing = docRef.get().await()
-                if (existing.exists()) return@forEach
-
-                val aiResult = try { generateOriginalShayari(bot.id, category).getOrNull() }
-                    catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { null }
-                val shayariText = aiResult?.takeIf { it.isNotBlank() } ?: fallbackShayariFor(bot.id, daySeed)
-
-                val payload = mapOf(
-                    "authorId" to me.userId,
-                    "authorName" to bot.name,
-                    "authorUsername" to bot.handle.removePrefix("@"),
-                    "authorPhotoUrl" to "",
-                    "caption" to shayariText,
-                    "mediaUrls" to emptyList<String>(),
-                    "mediaType" to "text",
-                    "location" to "",
-                    "audience" to "public",
-                    "postType" to "shayari",
-                    "category" to category,
-                    "botPost" to true,
-                    "botId" to bot.id,
-                    "dailyKey" to dailyKey,
-                    "likesCount" to 0L,
-                    "commentsCount" to 0L,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                db.runTransaction { transaction ->
-                    if (!transaction.get(docRef).exists()) transaction.set(docRef, payload)
-                }.await()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                allPublished = false
-                Log.w(TAG, "Daily Shayari publish skipped for ${bot.id}: ${e.message}")
-            }
-        }
-        return allPublished
-    }
+    suspend fun ensureDailyBotShayariPosts(me: UserProfile): Boolean = true
 
     /**
-     * Publishes an on-demand original AI Shayari post by Sanvi or Jordan into the Shayari feed.
+     * A generated Shayari must be attached to a photo in the ordinary composer.
+     * Do not bypass the media-required repository/rule boundary.
      */
-    suspend fun publishAiShayariPost(me: UserProfile, botId: String, category: String): Result<String> {
-        val bot = AiCompanions.byId(botId)
-        val generated = generateOriginalShayari(botId, category)
-            .getOrElse { return Result.failure(it) }
-        return try {
-            val docRef = db.collection("posts").document()
-            docRef.set(
-                mapOf(
-                    "authorId" to me.userId,
-                    "authorName" to bot.name,
-                    "authorUsername" to bot.handle.removePrefix("@"),
-                    "authorPhotoUrl" to "",
-                    "caption" to generated,
-                    "mediaUrls" to emptyList<String>(),
-                    "mediaType" to "text",
-                    "location" to "",
-                    "audience" to "public",
-                    "postType" to "shayari",
-                    "category" to category,
-                    "botPost" to true,
-                    "botId" to bot.id,
-                    "dailyKey" to "",
-                    "likesCount" to 0L,
-                    "commentsCount" to 0L,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(generated)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, "posts")
-            Result.failure(e)
-        }
-    }
+    suspend fun publishAiShayariPost(me: UserProfile, botId: String, category: String): Result<String> =
+        Result.failure(IllegalStateException("Choose a photo and add your Shayari in the post composer."))
 
     /**
      * Creates a unique, contextual public AI bot comment on a post (duplicate-safe doc ID `bot_{botId}`).

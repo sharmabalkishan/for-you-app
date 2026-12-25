@@ -718,10 +718,10 @@ test("Story listener sees newly shared story metadata; unfriend marks accepted r
   const a=testEnv.authenticatedContext(ALICE).firestore();
   const b=testEnv.authenticatedContext(BOB).firestore();
   const now=pastTs();
-  const request=a.collection("friendRequests").doc("req_ab");
+  const request=a.collection("friendRequests").doc("req_"+[ALICE,BOB].sort().join("_"));
   await assertSucceeds(request.set({fromUid:ALICE,toUid:BOB,status:"pending",participantUids:[ALICE,BOB],createdAt:now,updatedAt:now}));
   const batch=b.batch();
-  batch.update(b.collection("friendRequests").doc("req_ab"),{status:"accepted",updatedAt:now});
+  batch.update(b.collection("friendRequests").doc("req_"+[ALICE,BOB].sort().join("_")),{status:"accepted",updatedAt:now});
   batch.set(b.collection("friendships").doc(ALICE+"_"+BOB),{participantUids:[ALICE,BOB],createdAt:now});
   await assertSucceeds(batch.commit());
   const query=b.collection("stories").where("audience","in",["public","friends"]);
@@ -736,7 +736,7 @@ test("Story listener sees newly shared story metadata; unfriend marks accepted r
   } finally { unsubscribe(); }
   const remove=b.batch();
   remove.delete(b.collection("friendships").doc(ALICE+"_"+BOB));
-  remove.update(b.collection("friendRequests").doc("req_ab"),{status:"unfriended",updatedAt:now});
+  remove.update(b.collection("friendRequests").doc("req_"+[ALICE,BOB].sort().join("_")),{status:"unfriended",updatedAt:now});
   await assertSucceeds(remove.commit());
   const snapshot=await assertSucceeds(request.get());
   if(snapshot.data().status!=="unfriended")throw new Error("Unfriend marker was not recorded");
@@ -766,3 +766,125 @@ test("Media-only posts reject text, empty or corrupt lists while preserving lega
   await assertSucceeds(posts.doc("media_legacy").get());
   await assertSucceeds(posts.doc("media_legacy").update({caption:"Legacy edit",updatedAt:now}));
 });
+
+/* Stories V2: all tests run against the emulator, not the production project. */
+const v2Story = (authorId=ALICE,audience="followers",extra={}) => {
+  const createdAt = new Date(Date.now()-10000);
+  return { authorId,authorName:"Story author",authorUsername:"storyauthor",authorAvatar:"",
+    mediaType:"image",fitMode:"contain",width:720,height:1280,durationSec:5,audience,state:"active",
+    allowShare:true,allowReshare:false,mentionedUserIds:[],repostStoryId:"",viewCount:0,shareCount:0,
+    createdAt,expiresAt:new Date(createdAt.getTime()+86400000),...extra };
+};
+async function seedV2(audience="followers",extra={}) {
+  const data=v2Story(ALICE,audience,extra);
+  await testEnv.withSecurityRulesDisabled(async c=>{
+    const db=c.firestore();
+    await db.collection("storiesV2").doc("story_1").set(data);
+    const pair=[ALICE,BOB].sort().join("_");
+    await db.collection("friendships").doc(pair).set({participantUids:[ALICE,BOB],createdAt:pastTs()});
+    await db.collection("friendRequests").doc("req_"+pair).set({participantUids:[ALICE,BOB],fromUid:ALICE,toUid:BOB,status:"accepted",createdAt:pastTs(),updatedAt:pastTs()});
+  });
+  return data;
+}
+test("V2 friends-only and close-friends list/get enforce existing mutual friendship",async()=>{
+  await seedV2();
+  const bob=testEnv.authenticatedContext(BOB).firestore();
+  const charlie=testEnv.authenticatedContext(CHARLIE).firestore();
+  const alice=testEnv.authenticatedContext(ALICE).firestore();
+  await assertSucceeds(bob.doc("storiesV2/story_1").get());
+  await assertSucceeds(bob.collection("storiesV2").where("state","==","active").where("authorId","==",ALICE).where("audience","==","followers").orderBy("expiresAt","desc").limit(20).get());
+  await assertFails(charlie.doc("storiesV2/story_1").get());
+  await assertFails(charlie.collection("storiesV2").where("state","==","active").where("authorId","==",ALICE).where("audience","==","followers").get());
+  await testEnv.withSecurityRulesDisabled(async c=>c.firestore().doc("storiesV2/story_1").update({audience:"close_friends"}));
+  await assertFails(bob.doc("storiesV2/story_1").get());
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const compat=firebase.default||firebase;
+  await assertSucceeds(alice.doc("users/"+ALICE+"/closeFriends/"+BOB).set({createdAt:compat.firestore.FieldValue.serverTimestamp()}));
+  await assertSucceeds(bob.doc("storiesV2/story_1").get());
+  await assertFails(charlie.doc("storiesV2/story_1").get());
+});
+test("V2 discovery and expired/deleted story direct reads",async()=>{
+  await seedV2("public");
+  const bob=testEnv.authenticatedContext(BOB).firestore();
+  const anon=testEnv.unauthenticatedContext().firestore();
+  await assertSucceeds(bob.collection("storiesV2").where("state","==","active").where("audience","==","public").orderBy("expiresAt","desc").limit(60).get());
+  await assertFails(anon.doc("storiesV2/story_1").get());
+  await testEnv.withSecurityRulesDisabled(async c=>c.firestore().doc("storiesV2/story_1").update({expiresAt:pastTs()}));
+  await assertFails(bob.doc("storiesV2/story_1").get());
+});
+test("V2 view count requires a single atomic viewer marker and blocks forged increments",async()=>{
+  await seedV2();
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const ts=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
+  const bob=testEnv.authenticatedContext(BOB).firestore();
+  const ref=bob.doc("storiesV2/story_1");const view=ref.collection("views").doc(BOB);
+  await assertFails(ref.update({viewCount:1}));
+  await assertFails(view.set({viewerId:BOB,viewerName:"Bob",viewerAvatar:"",viewedAt:ts,reaction:""}));
+  const batch=bob.batch();batch.set(view,{viewerId:BOB,viewerName:"Bob",viewerAvatar:"",viewedAt:ts,reaction:""});batch.update(ref,{viewCount:1});
+  await assertSucceeds(batch.commit());
+  await assertFails(ref.update({viewCount:2}));
+  await assertFails(view.delete());
+  await assertSucceeds(view.update({reaction:"❤️"}));
+  await assertFails(view.update({viewerName:"Forged"}));
+  await assertFails(bob.collection("storiesV2/story_1/views").get());
+  const alice=testEnv.authenticatedContext(ALICE).firestore();
+  await assertSucceeds(alice.collection("storiesV2/story_1/views").get());
+});
+test("V2 exact draft expiry and media dimensions",async()=>{
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const alice=testEnv.authenticatedContext(ALICE).firestore();
+  const draft=v2Story();delete draft.expiresAt;draft.state="draft";draft.createdAt=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
+  const ref=alice.doc("storiesV2/draft1");
+  await assertFails(alice.doc("storiesV2/bad").set({...draft,width:721}));
+  await assertSucceeds(ref.set(draft));
+  const snap=await ref.get();const created=snap.data().createdAt;
+  await assertFails(ref.update({state:"active",expiresAt:new Date(created.toMillis()+172800000)}));
+  const expiry=new (firebase.default||firebase).firestore.Timestamp(created.seconds+86400,created.nanoseconds);
+  await assertSucceeds(ref.update({state:"active",expiresAt:expiry}));
+});
+test("V2 private DM share authorization is checked for recipient and sender",async()=>{
+  const data=await seedV2("followers");
+  const alice=testEnv.authenticatedContext(ALICE).firestore();
+  const bob=testEnv.authenticatedContext(BOB).firestore();
+  const chatAB=[ALICE,BOB].sort().join("_"),chatAC=[ALICE,CHARLIE].sort().join("_");
+  await testEnv.withSecurityRulesDisabled(async c=>{
+    const db=c.firestore();for(const [id,peer] of [[chatAB,BOB],[chatAC,CHARLIE]]) await db.doc("chats/"+id).set({participantUids:[ALICE,peer],theme:"Soft Love",status:"active",createdAt:pastTs(),updatedAt:pastTs()});
+  });
+  const make=(id,peer)=>({messageId:id,senderId:ALICE,receiverId:peer,participantUids:[ALICE,peer],type:"story_share",text:"",createdAt:pastTs(),
+    storyShare:{storyId:"story_1",storyAuthorId:ALICE,storyAuthorName:"",storyExpiresAt:data.expiresAt,audience:"followers"}});
+  await assertSucceeds(alice.doc("chats/"+chatAB+"/messages/msg1").set(make("msg1",BOB)));
+  await assertFails(alice.doc("chats/"+chatAC+"/messages/msg2").set(make("msg2",CHARLIE)));
+  await assertSucceeds(bob.doc("chats/"+chatAB+"/messages/msg1").get());
+  await assertFails(alice.doc("chats/"+chatAB+"/messages/msg3").set({...make("msg3",BOB),storyShare:{...make("msg3",BOB).storyShare,storyAuthorName:"leaked metadata"}}));
+});
+
+test("V2 cannot self-grant access by fabricating a friendship",async()=>{
+  await seedV2("followers");
+  const charlie=testEnv.authenticatedContext(CHARLIE).firestore();
+  const pair=[ALICE,CHARLIE].sort().join("_");
+  await assertFails(charlie.doc("friendships/"+pair).set({participantUids:[ALICE,CHARLIE],createdAt:pastTs()}));
+  await testEnv.withSecurityRulesDisabled(async c=>c.firestore().doc("friendships/"+pair).set({participantUids:[ALICE,CHARLIE],createdAt:pastTs()}));
+  await assertFails(charlie.doc("storiesV2/story_1").get());
+});
+
+test("V2 highlight is explicit author-only retention with original audience",async()=>{
+  const data=await seedV2("followers");
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const ts=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
+  const alice=testEnv.authenticatedContext(ALICE).firestore();
+  const bob=testEnv.authenticatedContext(BOB).firestore();
+  const charlie=testEnv.authenticatedContext(CHARLIE).firestore();
+  const draft={authorId:ALICE,authorName:data.authorName,audience:"followers",mediaType:"image",state:"draft",createdAt:ts};
+  const ref=alice.doc("storyHighlightsV2/story_1");
+  await assertFails(bob.doc("storyHighlightsV2/story_1").set(draft));
+  await assertFails(ref.set({...draft,audience:"public"}));
+  await assertSucceeds(ref.set(draft));
+  await assertFails(bob.doc("storyHighlightsV2/story_1").get());
+  await assertSucceeds(ref.update({state:"active"}));
+  await assertSucceeds(bob.doc("storyHighlightsV2/story_1").get());
+  await assertFails(charlie.doc("storyHighlightsV2/story_1").get());
+  await assertSucceeds(alice.doc("storiesV2/story_1").delete());
+  await assertSucceeds(bob.doc("storyHighlightsV2/story_1").get());
+  await assertSucceeds(ref.delete());
+});
+

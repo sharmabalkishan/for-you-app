@@ -51,6 +51,7 @@ class MainViewModel(
     val aiRepo: AiCompanionRepository,
     val voiceManager: VoiceGreetingManager
 ) : ViewModel() {
+    val storyV2Repo = com.example.data.repository.StoryV2Repository(socialRepo.firestoreDb)
 
     private fun <T> Flow<T>.toSafeUiState(tag: String): StateFlow<UiState<T>> =
         this.map<T, UiState<T>> { UiState.Success(it) }
