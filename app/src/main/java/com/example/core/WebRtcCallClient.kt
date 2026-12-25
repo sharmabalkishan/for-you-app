@@ -37,6 +37,7 @@ class WebRtcCallClient private constructor(
     context: Context,
     private val onSignal: (type: String, payload: String) -> Unit,
     private val onState: (String) -> Unit,
+    private val isCaller: Boolean,
     iceServers: List<PeerConnection.IceServer>
 ) {
     private val appContext = context.applicationContext
@@ -50,7 +51,7 @@ class WebRtcCallClient private constructor(
     private val peer: PeerConnection
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
-    private lateinit var audioTransceiver: RtpTransceiver
+    private var audioTransceiver: RtpTransceiver? = null
     private val seenCandidates = mutableSetOf<String>()
     private var closed = false
     private val statsHandler = Handler(Looper.getMainLooper())
@@ -181,18 +182,21 @@ class WebRtcCallClient private constructor(
         audioTrack = track
         track.setEnabled(true)
         track.setVolume(1.0)
-        // Explicitly negotiate a bidirectional audio m-line on BOTH peers.
-        // This makes the answerer's microphone transmission an explicit part
-        // of the negotiated session rather than relying on implicit defaults.
-        audioTransceiver = requireNotNull(peer.addTransceiver(
-            track,
-            RtpTransceiver.RtpTransceiverInit(
-                RtpTransceiver.RtpTransceiverDirection.SEND_RECV,
-                listOf("foryou-stream")
-            )
-        )) { "Could not create bidirectional audio transceiver." }
-        audioTransceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
-        audioTransceiver.sender.setTrack(track, false)
+        // The caller creates the offered audio m-line. The answerer deliberately
+        // waits for setRemoteDescription(offer): libwebrtc then creates/associates
+        // the receiver transceiver for that exact m-line. Attaching the answerer's
+        // microphone to that negotiated transceiver avoids a detached local
+        // transceiver (a common Unified Plan one-way-audio failure mode).
+        if (isCaller) {
+            audioTransceiver = requireNotNull(peer.addTransceiver(
+                track,
+                RtpTransceiver.RtpTransceiverInit(
+                    RtpTransceiver.RtpTransceiverDirection.SEND_RECV,
+                    listOf("foryou-stream")
+                )
+            )) { "Could not create caller audio transceiver." }
+            audioTransceiver?.sender?.setTrack(track, false)
+        }
         // Periodic RTP/ICE telemetry distinguishes microphone capture, network
         // delivery, and remote playout failures without logging IPs or credentials.
         statsHandler.post(statsRunnable)
@@ -220,12 +224,30 @@ class WebRtcCallClient private constructor(
         val offer = SessionDescription(SessionDescription.Type.OFFER, sdp)
         peer.setRemoteDescription(object : SdpObserver {
             override fun onSetSuccess() {
-                // Re-assert the local microphone sender after applying the remote
-                // offer. This avoids an answer being generated with a receive-only
-                // audio m-line on devices whose WebRTC stack changes transceiver
-                // direction while applying the offer.
-                audioTransceiver.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
-                audioTrack?.let { audioTransceiver.sender.setTrack(it, false) }
+                // Use the transceiver created/associated by libwebrtc for the
+                // incoming offer's audio m-line. Do not attach the microphone to
+                // a pre-created local transceiver that may not be the negotiated
+                // m-line on every Unified Plan implementation.
+                val negotiatedAudio = peer.transceivers.firstOrNull {
+                    it.receiver.track() is AudioTrack
+                }
+                if (negotiatedAudio == null) {
+                    onState("failed:Remote offer did not create an audio transceiver.")
+                    return
+                }
+                val localTrack = audioTrack
+                if (localTrack == null || !localTrack.setEnabled(true)) {
+                    onState("failed:Local microphone track is unavailable.")
+                    return
+                }
+                negotiatedAudio.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+                val attached = negotiatedAudio.sender.setTrack(localTrack, false)
+                if (!attached) {
+                    onState("failed:Could not attach the microphone to the negotiated audio sender.")
+                    return
+                }
+                audioTransceiver = negotiatedAudio
+                Log.i("ForYouVoice", "Answerer microphone attached to negotiated audio m-line; transceivers=" + peer.transceivers.size)
                 onRemoteDescriptionSet()
                 peer.createAnswer(object : SdpObserver {
                     override fun onCreateSuccess(description: SessionDescription) {
@@ -345,7 +367,8 @@ class WebRtcCallClient private constructor(
         suspend fun create(
             context: Context,
             onSignal: (type: String, payload: String) -> Unit,
-            onState: (String) -> Unit
+            onState: (String) -> Unit,
+            isCaller: Boolean
         ): WebRtcCallClient {
             val iceServers = withContext(Dispatchers.IO) {
                 val apiKey = String(Base64.getDecoder().decode(BuildConfig.METERED_TURN_API_KEY_BASE64), Charsets.UTF_8)
@@ -393,7 +416,7 @@ class WebRtcCallClient private constructor(
                     connection.disconnect()
                 }
             }
-            return WebRtcCallClient(context, onSignal, onState, iceServers)
+            return WebRtcCallClient(context, onSignal, onState, isCaller, iceServers)
         }
     }
 }
