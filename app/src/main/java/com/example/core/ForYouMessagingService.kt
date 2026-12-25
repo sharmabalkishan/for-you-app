@@ -110,10 +110,26 @@ class ForYouMessagingService : FirebaseMessagingService() {
             if (callerUid.isNotBlank()) putExtra(EXTRA_OPEN_OTHER_UID, callerUid)
         }
         val notifId = ("call_$callId").hashCode()
-        val pi = PendingIntent.getActivity(
-            this,
-            notifId,
-            intent,
+        val contentPi = PendingIntent.getActivity(
+            this, notifId, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val answerIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_CHAT_ID, chatId)
+            putExtra(EXTRA_OPEN_OTHER_UID, callerUid)
+            putExtra(EXTRA_ACCEPT_CALL_ID, callId)
+        }
+        val answerPi = PendingIntent.getActivity(
+            this, notifId + 1, answerIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val rejectIntent = Intent(this, IncomingCallActionReceiver::class.java).apply {
+            action = IncomingCallActionReceiver.ACTION_REJECT
+            putExtra(EXTRA_CALL_ID, callId)
+        }
+        val rejectPi = PendingIntent.getBroadcast(
+            this, notifId + 2, rejectIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(this, CHANNEL_CALLS)
@@ -123,8 +139,12 @@ class ForYouMessagingService : FirebaseMessagingService() {
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setDefaults(NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_VIBRATE)
-            .setAutoCancel(true)
-            .setContentIntent(pi)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setContentIntent(contentPi)
+            .setFullScreenIntent(contentPi, true)
+            .addAction(R.drawable.ic_launcher_foreground, "Accept", answerPi)
+            .addAction(R.drawable.ic_launcher_foreground, "Reject", rejectPi)
             .build()
 
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -137,6 +157,8 @@ class ForYouMessagingService : FirebaseMessagingService() {
         const val CHANNEL_CALLS = "foryou_calls_v1"
         const val EXTRA_OPEN_CHAT_ID = "open_chat_id"
         const val EXTRA_OPEN_OTHER_UID = "open_other_uid"
+        const val EXTRA_ACCEPT_CALL_ID = "accept_call_id"
+        const val EXTRA_CALL_ID = "call_id"
 
         fun ensureChannels(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
