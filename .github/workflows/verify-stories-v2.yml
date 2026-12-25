@@ -1,7 +1,7 @@
 name: Verify Stories V2
 on:
   push:
-    branches: [feat/instagram-stories-full]
+    branches: [feat/instagram-stories-full, feat/feed-stories-continuation]
   workflow_dispatch:
 permissions:
   contents: read
@@ -44,3 +44,4 @@ jobs:
         with:
           deno-version: v2.x
       - run: deno check supabase/functions/story-media-v2/index.ts
+

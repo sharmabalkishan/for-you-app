@@ -124,6 +124,25 @@ service cloud.firestore {
         data.participantUids[0].size() <= 128 && data.participantUids[1].size() <= 128;
     }
 
+    // New regular Feed posts require media; keep legacy records editable/deletable.
+    // Shayari is a separate existing text experience and never renders as a text Home card.
+    function validPostMediaUrl(url, kind) {
+      return url is string && url.size() <= 350000 &&
+        (url.matches('https://[^ /]+[^ ]*') ||
+          (kind == 'photo' && url.matches('data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+')));
+    }
+    function validNewFeedPost(data) {
+      return (('postType' in data) && data.postType == 'shayari' &&
+          data.mediaType == 'text' && data.caption.size() > 0 &&
+          (!('mediaUrls' in data) || (data.mediaUrls is list && data.mediaUrls.size() == 0))) ||
+        (data.mediaType in ['photo', 'video'] && ('mediaUrls' in data) &&
+          data.mediaUrls is list && data.mediaUrls.size() >= 1 && data.mediaUrls.size() <= 3 &&
+          (data.mediaType != 'video' || data.mediaUrls.size() == 1) &&
+          validPostMediaUrl(data.mediaUrls[0], data.mediaType) &&
+          (data.mediaUrls.size() < 2 || validPostMediaUrl(data.mediaUrls[1], data.mediaType)) &&
+          (data.mediaUrls.size() < 3 || validPostMediaUrl(data.mediaUrls[2], data.mediaType)));
+    }
+
     function isValidPost(data) {
       return data.authorId is string && data.authorId.size() <= 128 &&
         data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
@@ -465,7 +484,7 @@ service cloud.firestore {
         incoming().authorId == request.auth.uid &&
         incoming().likesCount == 0 &&
         incoming().commentsCount == 0 &&
-        isValidPost(incoming()) &&
+        isValidPost(incoming()) && validNewFeedPost(incoming()) &&
         isValidTs(incoming().createdAt) && isValidTs(incoming().updatedAt) &&
         incoming().keys().hasAll(['authorId', 'authorName', 'authorUsername', 'caption', 'mediaType', 'audience', 'likesCount', 'commentsCount', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['authorId', 'authorName', 'authorUsername', 'authorPhotoUrl', 'caption', 'mediaUrls', 'mediaType', 'location', 'audience', 'postType', 'category', 'botPost', 'botId', 'dailyKey', 'likesCount', 'commentsCount', 'createdAt', 'updatedAt']);
@@ -841,3 +860,4 @@ service cloud.firestore {
     }
   }
 }
+

@@ -93,6 +93,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.MediaUtils
 import com.example.data.model.AiCompanions
 import com.example.data.model.Post
+import com.example.data.model.PostMediaPolicy
 import com.example.data.model.PostComment
 import com.example.data.model.Story
 import com.example.data.model.UiState
@@ -162,7 +163,9 @@ fun HomeScreen(
     val friendUids = remember(friendships) { viewModel.friendUidsFrom(friendships) }
     val blockedUids = remember(blockedUsers) { blockedUsers.map { it.blockedUid }.toSet() }
 
-    val v2Flow = remember(me.userId, friendUids) { if(clipsOnly) kotlinx.coroutines.flow.flowOf(emptyList()) else storyV2Repo.observeTray(me.userId, friendUids) }
+    var storyRefreshGeneration by remember { mutableStateOf(0) }
+    LaunchedEffect(refreshing) { if (!refreshing) storyRefreshGeneration++ }
+    val v2Flow = remember(me.userId, friendUids, storyRefreshGeneration) { if(clipsOnly) kotlinx.coroutines.flow.flowOf(emptyList()) else storyV2Repo.observeTray(me.userId, friendUids) }
     val v2Stories by v2Flow.collectAsStateWithLifecycle(initialValue = emptyList())
     val mutedFlow = remember(me.userId){storyV2Repo.muted(me.userId)}
     val mutedV2 by mutedFlow.collectAsStateWithLifecycle(initialValue = emptySet())
@@ -201,6 +204,13 @@ fun HomeScreen(
                 (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in friendUids))
         }.sortedBy { it.createdAt?.toDate()?.time ?: 0L }.groupBy { it.authorId }.values.flatten()
     }
+    val activeV2 = remember(v2Stories, mutedV2, blockedUids, storyClock) {
+        v2Stories.filter { it.isActive(storyClock) && it.authorId !in blockedUids && it.authorId !in mutedV2 }
+            .groupBy { it.authorId }.values.flatMap { group -> group.sortedBy { it.createdAt?.toDate()?.time ?: 0L } }
+    }
+    val activeStoryAuthors = remember(activeV2, visibleStories) {
+        (activeV2.map { it.authorId } + visibleStories.map { it.authorId }).toSet()
+    }
     val ownStories = visibleStories.filter { it.authorId == me.userId }
     val friendStories = visibleStories.filter { it.authorId != me.userId }.distinctBy { it.authorId }
     fun openStories(author: String) {
@@ -209,6 +219,21 @@ fun HomeScreen(
             seenStoryIds = ArrayList((seenStoryIds + visibleStories[index].id).distinct())
             onOpenStory(visibleStories, index)
         }
+    }
+    fun openAuthorAvatar(author: String) {
+        val now = System.currentTimeMillis()
+        val currentV2 = activeV2.filter { it.isActive(now) }
+        val v2Index = currentV2.indexOfFirst { it.authorId == author }
+        if (v2Index >= 0) {
+            onOpenStoryV2(currentV2, v2Index)
+            return
+        }
+        val currentLegacy = visibleStories.filter { it.expiresAtMillis > now }
+        val legacyIndex = currentLegacy.indexOfFirst { it.authorId == author }
+        if (legacyIndex >= 0) {
+            seenStoryIds = ArrayList((seenStoryIds + currentLegacy[legacyIndex].id).distinct())
+            onOpenStory(currentLegacy, legacyIndex)
+        } else onOpenProfile(author)
     }
     fun addStory() = storyPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
 
@@ -233,7 +258,7 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             if (!clipsOnly && onComposeStory != null) item(key = "stories_v2") {
-                com.example.ui.screens.stories.StoriesTray(me,v2Stories.filter { it.authorId !in blockedUids && it.authorId !in mutedV2 },storyV2Repo,onComposeStory,onOpenStoryV2)
+                com.example.ui.screens.stories.StoriesTray(me,activeV2,storyV2Repo,onComposeStory,onOpenStoryV2)
             }
             // Legacy stories remain readable by older installed clients.
             if (!clipsOnly && (onComposeStory == null || visibleStories.isNotEmpty())) item(key = "stories_row") {
@@ -324,6 +349,16 @@ fun HomeScreen(
                 TextButton(onClick = viewModel::refreshHome) { Text(storyError.orEmpty()) }
             }
 
+            item(key = "feed_refresh") {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (clipsOnly) "Clips" else "Feed", style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f))
+                    TextButton(onClick = viewModel::refreshHome, enabled = !refreshing) {
+                        if (refreshing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        else Text("Refresh")
+                    }
+                }
+            }
             // 2. Social Feed (post creation lives exclusively in the top-left + Upload button)
             when (val state = postsState) {
                 is UiState.Loading -> {
@@ -342,13 +377,16 @@ fun HomeScreen(
                     item {
                         EmptyStateCard(
                             title = "Could not load feed",
-                            subtitle = state.message
+                            subtitle = state.message,
+                            actionLabel = "Retry",
+                            onAction = viewModel::refreshHome
                         )
                     }
                 }
                 is UiState.Success -> {
                     val filtered = state.data.filter { post ->
-                        post.id !in hiddenIds &&
+                        PostMediaPolicy.hasValidMedia(post.mediaType, post.mediaUrls) &&
+                            post.id !in hiddenIds &&
                             post.authorId !in blockedUids &&
                             (post.authorId == me.userId || post.audience == "public" || (post.audience == "friends" && post.authorId in friendUids)) &&
                             (!clipsOnly || post.mediaType == "video")
@@ -372,6 +410,8 @@ fun HomeScreen(
                                 onPostTapped = { openedPost = post },
                                 onOpenComments = { commentTargetPost = post },
                                 onOpenProfile = { onOpenProfile(post.authorId) },
+                                onAvatarTapped = { openAuthorAvatar(post.authorId) },
+                                hasActiveStory = post.authorId in activeStoryAuthors,
                                 onCopyLink = {
                                     if (post.audience == "private") viewModel.showToast("Private posts cannot be shared.")
                                     else {
@@ -618,7 +658,9 @@ fun PostFeedCard(
     onCopyLink: () -> Unit,
     onShare: () -> Unit,
     onReport: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onAvatarTapped: () -> Unit = onOpenProfile,
+    hasActiveStory: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
     val likesFlow = remember(post.id) { viewModel.socialRepo.observePostLikes(post.id) }
@@ -715,7 +757,8 @@ fun PostFeedCard(
                     name = post.authorName,
                     photoUrl = post.authorPhotoUrl,
                     size = 38.dp,
-                    modifier = Modifier.clickable { onOpenProfile() }
+                    showStoryRing = hasActiveStory,
+                    modifier = Modifier.clickable { onAvatarTapped() }
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(
@@ -1225,3 +1268,4 @@ private fun CommentRow(
         }
     }
 }
+
