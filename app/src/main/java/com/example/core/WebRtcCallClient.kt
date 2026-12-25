@@ -2,6 +2,7 @@ package com.example.core
 
 import android.content.Context
 import android.media.AudioManager
+import android.media.MediaRecorder
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -37,7 +38,7 @@ class WebRtcCallClient private constructor(
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val previousAudioMode = audioManager.mode
     private val previousSpeakerphoneState = audioManager.isSpeakerphoneOn
-    private val audioModule = JavaAudioDeviceModule.builder(appContext).createAudioDeviceModule()
+    private val audioModule: JavaAudioDeviceModule
     private val factory: PeerConnectionFactory
     private val peer: PeerConnection
     private var audioSource: AudioSource? = null
@@ -49,6 +50,14 @@ class WebRtcCallClient private constructor(
         // Route both capture and playout through Android's in-call audio path.
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         audioManager.isSpeakerphoneOn = false
+        // Create the native audio device only AFTER entering communication mode.
+        // WebRTC may initialize its input/output routing during ADM construction;
+        // creating it earlier can leave microphone capture on the wrong Android path.
+        audioModule = JavaAudioDeviceModule.builder(appContext)
+            .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+            .setUseHardwareAcousticEchoCanceler(false)
+            .setUseHardwareNoiseSuppressor(false)
+            .createAudioDeviceModule()
         synchronized(WebRtcCallClient::class.java) {
             if (!initialized) {
                 PeerConnectionFactory.initialize(
