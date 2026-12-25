@@ -24,9 +24,13 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
@@ -310,6 +314,10 @@ class SocialRepository(
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         if (uid == target.userId) return Result.failure(IllegalArgumentException("Cannot add yourself."))
         return try {
+            val friendship = db.collection("friendships").whereArrayContains("participantUids", uid).get(Source.SERVER).await()
+            if (friendship.documents.any { (it.get("participantUids") as? List<*>)?.contains(target.userId) == true }) {
+                return Result.failure(IllegalStateException("You are already friends."))
+            }
             val reqId = "req_${pairDocId(uid, target.userId)}"
             val existing = db.collection("friendRequests").document(reqId).get().await()
                 .toObject(FriendRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -330,6 +338,9 @@ class SocialRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            // Terminal requests may not be overwritten under the existing rules.
+            // Only remove an old terminal request when the user explicitly sends a new one.
+            if (existing != null) db.collection("friendRequests").document(reqId).delete().await()
             db.collection("friendRequests").document(reqId).set(payload).await()
             sendNotification(
                 recipientId = target.userId,
@@ -355,17 +366,22 @@ class SocialRepository(
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         return try {
             val newStatus = if (accept) "accepted" else "rejected"
-            db.collection("friendRequests").document(request.id).update(
-                mapOf("status" to newStatus, "updatedAt" to FieldValue.serverTimestamp())
-            ).await()
+            require(request.toUid == uid && request.status == "pending") { "Request is no longer pending." }
+            val batch = db.batch()
+            batch.update(db.collection("friendRequests").document(request.id),
+                mapOf("status" to newStatus, "updatedAt" to FieldValue.serverTimestamp()))
             if (accept) {
                 val fId = pairDocId(request.fromUid, request.toUid)
-                db.collection("friendships").document(fId).set(
-                    mapOf(
+                val existingFriends = db.collection("friendships").whereArrayContains("participantUids", uid).get(Source.SERVER).await()
+                if (existingFriends.documents.none { (it.get("participantUids") as? List<*>)?.contains(request.fromUid) == true }) {
+                    batch.set(db.collection("friendships").document(fId), mapOf(
                         "participantUids" to listOf(request.fromUid, request.toUid),
                         "createdAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                    ))
+                }
+            }
+            batch.commit().await()
+            if (accept) {
                 sendNotification(
                     recipientId = request.fromUid,
                     actor = me,
@@ -401,8 +417,17 @@ class SocialRepository(
     suspend fun removeFriend(friendUid: String): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         return try {
-            val fId = pairDocId(uid, friendUid)
-            db.collection("friendships").document(fId).delete().await()
+            // Delete only the explicit pair's friendship documents, including any legacy ID.
+            val matches = db.collection("friendships").whereArrayContains("participantUids", uid)
+                .get(Source.SERVER).await().documents.filter {
+                    val participants = it.get("participantUids") as? List<*>
+                    participants?.size == 2 && participants.contains(friendUid)
+                }
+            if (matches.isNotEmpty()) {
+                val batch = db.batch()
+                matches.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -609,7 +634,8 @@ class SocialRepository(
         if (clean.isBlank()) return Result.failure(IllegalArgumentException("Comment cannot be empty."))
         return try {
             val postRef = db.collection("posts").document(post.id)
-            postRef.collection("comments").document().set(
+            val batch = db.batch()
+            batch.set(postRef.collection("comments").document(),
                 mapOf(
                     "authorId" to uid,
                     "authorName" to me.fullName.take(80),
@@ -620,10 +646,9 @@ class SocialRepository(
                     "parentCommentId" to parentCommentId.trim().take(128),
                     "createdAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
-            postRef.update(
-                mapOf("commentsCount" to (post.commentsCount + 1L), "updatedAt" to FieldValue.serverTimestamp())
-            ).await()
+            )
+            batch.update(postRef, mapOf("commentsCount" to FieldValue.increment(1L), "updatedAt" to FieldValue.serverTimestamp()))
+            batch.commit().await()
             if (post.authorId != uid) {
                 sendNotification(
                     recipientId = post.authorId,
@@ -647,13 +672,28 @@ class SocialRepository(
             .snapshots()
             .map { snap -> snap.documents.map { it.id }.toSet() }
 
-    fun observeLikedPostIds(userId: String): Flow<Set<String>> =
-        db.collectionGroup("likes")
-            .whereEqualTo("userId", userId)
-            .snapshots()
-            .map { snap ->
-                snap.documents.mapNotNull { it.reference.parent.parent?.id }.toSet()
-            }
+    // Listen to the user's like document for each accessible post. This works with
+    // legacy nested likes, without a collection-group index or new database schema.
+    fun observeLikedPostIds(userId: String, postIds: Set<String>): Flow<Set<String>> {
+        if (postIds.isEmpty()) return flowOf(emptySet())
+        return combine(postIds.map { postId ->
+            db.collection("posts").document(postId).collection("likes").document(userId)
+                .snapshots().map { if (it.exists()) postId else null }
+        }) { values -> values.filterNotNull().toSet() }
+    }
+
+    suspend fun refreshHome(userId: String) {
+        kotlinx.coroutines.coroutineScope {
+            val queries = listOf(
+                db.collection("posts").whereIn("audience", listOf("public", "friends")),
+                db.collection("posts").whereEqualTo("authorId", userId),
+                db.collection("stories").whereIn("audience", listOf("public", "friends")),
+                db.collection("friendships").whereArrayContains("participantUids", userId),
+                db.collection("friendRequests").whereArrayContains("participantUids", userId)
+            )
+            queries.map { query -> async { query.get(Source.SERVER).await() } }.forEach { it.await() }
+        }
+    }
 
     fun observeHiddenPostIds(userId: String): Flow<Set<String>> =
         db.collection("users").document(userId).collection("hiddenPosts")
@@ -710,6 +750,7 @@ class SocialRepository(
     ): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         return try {
+            require(mediaDataUri.length <= 350_000) { "Story image is too large. Choose a smaller image." }
             val expiresAt = System.currentTimeMillis() + 24L * 60L * 60L * 1000L
             db.collection("stories").document().set(
                 mapOf(
@@ -717,7 +758,7 @@ class SocialRepository(
                     "authorName" to me.fullName.take(80),
                     "authorUsername" to me.username.take(40),
                     "authorPhotoUrl" to me.photoUrl.take(350_000),
-                    "mediaUrl" to mediaDataUri.take(350_000),
+                    "mediaUrl" to mediaDataUri,
                     "caption" to caption.trim().take(300),
                     "audience" to if (audience == "public") "public" else "friends",
                     "expiresAtMillis" to expiresAt,

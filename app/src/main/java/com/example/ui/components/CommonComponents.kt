@@ -26,6 +26,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -93,7 +96,10 @@ enum class MainTab(
     HOME("home", "HOME", Icons.Filled.Home, Icons.Outlined.Home),
     FRIENDS("friends", "FRIENDS", Icons.Filled.Group, Icons.Outlined.Group),
     REQUESTS("requests", "REQUESTS", Icons.Filled.PersonAdd, Icons.Outlined.PersonAdd),
-    PROFILE("profile", "PROFILE", Icons.Filled.AccountCircle, Icons.Outlined.AccountCircle)
+    PROFILE("profile", "PROFILE", Icons.Filled.AccountCircle, Icons.Outlined.AccountCircle),
+    SEARCH("search", "SEARCH", Icons.Filled.Search, Icons.Filled.Search),
+    CREATE("create", "CREATE", Icons.Filled.Add, Icons.Filled.Add),
+    CLIPS("clips", "CLIPS", Icons.Filled.PlayCircleOutline, Icons.Filled.PlayCircleOutline)
 }
 
 @Composable
@@ -148,7 +154,7 @@ fun MainHeader(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = Color.White.copy(alpha = 0.96f),
+        color = Color(0xFFF4F1EA),
         shadowElevation = 2.dp
     ) {
         Column(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
@@ -159,28 +165,8 @@ fun MainHeader(
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // EXTREME TOP LEFT: Plus (+) Upload Post icon
-                IconButton(
-                    onClick = onCreatePostClick,
-                    modifier = Modifier.testTag("header_create_post_button")
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(SoftLoveGradient),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Add,
-                            contentDescription = "Create post",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-
-                ForYouBrandLogo(compact = true)
+                Text("For You", fontFamily = PlayfairDisplayFontFamily, fontWeight = FontWeight.Bold,
+                    fontSize = 28.sp, color = Color(0xFF302D28), modifier = Modifier.padding(start = 14.dp))
 
                 Spacer(modifier = Modifier.weight(1f))
 
@@ -214,9 +200,9 @@ fun MainHeader(
                         modifier = Modifier.testTag("header_chat_button")
                     ) {
                         Icon(
-                            imageVector = if (unreadMessages > 0) Icons.Filled.ChatBubble else Icons.Outlined.ChatBubbleOutline,
+                            imageVector = Icons.AutoMirrored.Filled.Send,
                             contentDescription = "Messages",
-                            tint = SoftLoveDeepPink,
+                            tint = Color(0xFF302D28),
                             modifier = Modifier.size(23.dp)
                         )
                     }
@@ -229,8 +215,11 @@ fun MainHeader(
                         )
                     }
                 }
+                IconButton(onClick = onCreatePostClick, modifier = Modifier.testTag("header_create_post_button")) {
+                    Icon(Icons.Filled.Add, contentDescription = "Create post", tint = Color(0xFF302D28))
+                }
             }
-            HorizontalDivider(thickness = 1.dp, color = SoftLoveBorder)
+            HorizontalDivider(thickness = 1.dp, color = Color(0xFFE0DACF))
         }
     }
 }
@@ -280,10 +269,10 @@ fun MainBottomBar(
                     .height(64.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                MainTab.entries.forEach { tab ->
+                listOf(MainTab.HOME, MainTab.SEARCH, MainTab.CREATE, MainTab.CLIPS, MainTab.PROFILE).forEach { tab ->
                     val selected = tab == currentTab
                     val tint by animateColorAsState(
-                        targetValue = if (selected) SoftLoveDeepPink else SoftLoveSecondaryText,
+                        targetValue = if (selected) Color(0xFF302D28) else Color(0xFF8B8378),
                         label = "navTint"
                     )
                     Column(
@@ -301,7 +290,7 @@ fun MainBottomBar(
                                     .width(48.dp)
                                     .height(28.dp)
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(if (selected) SoftLoveLightPink else Color.Transparent),
+                                    .background(if (selected) Color(0xFFE7DED0) else Color.Transparent),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -349,7 +338,7 @@ fun MainNavRail(
         contentColor = SoftLoveDarkText
     ) {
         Spacer(modifier = Modifier.height(16.dp))
-        MainTab.entries.forEach { tab ->
+        listOf(MainTab.HOME, MainTab.SEARCH, MainTab.CREATE, MainTab.CLIPS, MainTab.PROFILE).forEach { tab ->
             val selected = tab == currentTab
             NavigationRailItem(
                 selected = selected,

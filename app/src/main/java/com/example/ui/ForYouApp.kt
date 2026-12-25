@@ -42,6 +42,8 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -342,7 +344,9 @@ private fun ForYouMainShell(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var currentTab by remember { mutableStateOf(MainTab.HOME) }
+    var currentTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
+    val homeListState = rememberLazyListState()
+    val clipsListState = rememberLazyListState()
     var pendingPostId by remember { mutableStateOf<String?>(null) }
     val backStack = remember { mutableStateListOf<AppOverlay>() }
 
@@ -613,13 +617,13 @@ private fun ForYouMainShell(
                         MainNavRail(
                             currentTab = currentTab,
                             pendingRequestsCount = pendingRequests,
-                            onSelectTab = { currentTab = it }
+                            onSelectTab = { if (it == MainTab.CREATE) push(AppOverlay.CreatePost) else currentTab = it }
                         )
                     }
 
                     Scaffold(
                         modifier = Modifier.weight(1f),
-                        containerColor = SoftLoveBackground,
+                        containerColor = Color(0xFFF4F1EA),
                         topBar = {
                             MainHeader(
                                 unreadMessages = unreadMessages,
@@ -634,7 +638,7 @@ private fun ForYouMainShell(
                                 MainBottomBar(
                                     currentTab = currentTab,
                                     pendingRequestsCount = pendingRequests,
-                                    onSelectTab = { currentTab = it }
+                                    onSelectTab = { if (it == MainTab.CREATE) push(AppOverlay.CreatePost) else currentTab = it }
                                 )
                             }
                         },
@@ -666,7 +670,7 @@ private fun ForYouMainShell(
                                     label = "tab_transition"
                                 ) { tab ->
                                     when (tab) {
-                                        MainTab.HOME -> HomeScreen(
+                                        MainTab.HOME, MainTab.CLIPS -> HomeScreen(
                                             viewModel = viewModel,
                                             me = me,
                                             onCreatePost = { push(AppOverlay.CreatePost) },
@@ -681,8 +685,19 @@ private fun ForYouMainShell(
                                                 }
                                             },
                                             openPostId = pendingPostId,
-                                            onPostOpened = { pendingPostId = null }
+                                            onPostOpened = { pendingPostId = null },
+                                            listState = if (tab == MainTab.CLIPS) clipsListState else homeListState,
+                                            clipsOnly = tab == MainTab.CLIPS
                                         )
+
+                                        MainTab.SEARCH -> SearchScreen(
+                                            viewModel = viewModel, me = me, onBack = { currentTab = MainTab.HOME },
+                                            onOpenProfile = { uid -> push(AppOverlay.FriendProfile(uid)) },
+                                            embedded = true,
+                                            onOpenFriends = { currentTab = MainTab.FRIENDS },
+                                            onOpenRequests = { currentTab = MainTab.REQUESTS }
+                                        )
+                                        MainTab.CREATE -> Unit
 
                                         MainTab.FRIENDS -> FriendsScreen(
                                             viewModel = viewModel,

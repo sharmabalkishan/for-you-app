@@ -14,6 +14,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -57,6 +60,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -68,6 +72,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,6 +111,7 @@ import com.example.ui.theme.SoftLoveLightPink
 import com.example.ui.theme.SoftLovePrimaryPink
 import com.example.ui.theme.SoftLoveSecondaryText
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -116,12 +122,15 @@ fun HomeScreen(
     onOpenStory: (List<Story>, Int) -> Unit,
     onOpenProfile: (String) -> Unit,
     openPostId: String? = null,
-    onPostOpened: () -> Unit = {}
+    onPostOpened: () -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
+    clipsOnly: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     val postsState by viewModel.feedPostsState.collectAsStateWithLifecycle()
+    val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val stories by viewModel.storiesState.collectAsStateWithLifecycle()
     val savedIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
     val hiddenIds by viewModel.hiddenPostIdsState.collectAsStateWithLifecycle()
@@ -131,10 +140,12 @@ fun HomeScreen(
 
     var openedPost by remember { mutableStateOf<Post?>(null) }
 
-    LaunchedEffect(openPostId, postsState) {
+    LaunchedEffect(openPostId, postsState, friendships) {
         val requestedId = openPostId ?: return@LaunchedEffect
         val loadedPosts = (postsState as? UiState.Success)?.data ?: return@LaunchedEffect
-        val match = loadedPosts.firstOrNull { it.id == requestedId }
+        val friendIds = viewModel.friendUidsFrom(friendships)
+        val match = loadedPosts.firstOrNull { it.id == requestedId &&
+            (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in friendIds)) }
         if (match != null) {
             openedPost = match
             onPostOpened()
@@ -170,32 +181,54 @@ fun HomeScreen(
         }
     }
 
-    val visibleStories = remember(stories, friendUids, blockedUids, me.userId) {
-        stories.filter {
+    var storyClock by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) { delay(30_000); storyClock = System.currentTimeMillis() }
+    }
+    var seenStoryIds by rememberSaveable(me.userId) { mutableStateOf(arrayListOf<String>()) }
+    val visibleStories = remember(stories, friendUids, blockedUids, me.userId, storyClock) {
+        stories.filter { it.expiresAtMillis > storyClock &&
             it.authorId !in blockedUids &&
-                (it.authorId == me.userId || it.audience == "public" || it.authorId in friendUids)
+                (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in friendUids))
+        }.sortedBy { it.createdAt?.toDate()?.time ?: 0L }.groupBy { it.authorId }.values.flatten()
+    }
+    val ownStories = visibleStories.filter { it.authorId == me.userId }
+    val friendStories = visibleStories.filter { it.authorId != me.userId }.distinctBy { it.authorId }
+    fun openStories(author: String) {
+        val index = visibleStories.indexOfFirst { it.authorId == author }
+        if (index >= 0) {
+            seenStoryIds = ArrayList((seenStoryIds + visibleStories[index].id).distinct())
+            onOpenStory(visibleStories, index)
         }
     }
+    fun addStory() = storyPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
 
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = viewModel::refreshHome,
+        modifier = Modifier.fillMaxSize().background(Color(0xFFF4F1EA)),
+        contentAlignment = Alignment.TopCenter
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(Color(0xFFFFF4F8), Color(0xFFF7F1FF), Color(0xFFFFF8F0)))),
+            .background(Color(0xFFF4F1EA)),
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 600.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp, start = 12.dp, end = 12.dp),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp, start = 9.dp, end = 9.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             // 1. Stories Row
-            item(key = "stories_row") {
+            if (!clipsOnly) item(key = "stories_row") {
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = Color.White,
-                    border = BorderStroke(1.dp, SoftLoveBorder)
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFFFFFCF7),
+                    border = BorderStroke(1.dp, Color(0xFFE0DACF))
                 ) {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
@@ -207,11 +240,10 @@ fun HomeScreen(
                                 modifier = Modifier
                                     .width(72.dp)
                                     .testTag("your_story_button")
-                                    .clickable {
-                                        storyPicker.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
+                                    .combinedClickable(
+                                        onClick = { if (ownStories.isNotEmpty()) openStories(me.userId) else addStory() },
+                                        onLongClick = { addStory() }
+                                    ),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Box(contentAlignment = Alignment.BottomEnd) {
@@ -219,13 +251,14 @@ fun HomeScreen(
                                         name = me.fullName,
                                         photoUrl = me.photoUrl,
                                         size = 56.dp,
-                                        showStoryRing = false
+                                        showStoryRing = ownStories.any { it.id !in seenStoryIds }
                                     )
                                     Box(
                                         modifier = Modifier
                                             .size(22.dp)
                                             .clip(CircleShape)
-                                            .background(SoftLoveGradient)
+                                            .background(Color(0xFF846B5A))
+                                            .clickable { addStory() }
                                             .border(2.dp, Color.White, CircleShape),
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -249,19 +282,18 @@ fun HomeScreen(
                             }
                         }
 
-                        items(visibleStories.size, key = { visibleStories[it].id }) { idx ->
-                            val story = visibleStories[idx]
+                        items(friendStories, key = { it.authorId }) { story ->
                             Column(
                                 modifier = Modifier
                                     .width(72.dp)
-                                    .clickable { onOpenStory(visibleStories, idx) },
+                                    .clickable { openStories(story.authorId) },
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 UserAvatar(
                                     name = story.authorName,
                                     photoUrl = story.authorPhotoUrl,
                                     size = 52.dp,
-                                    showStoryRing = true
+                                    showStoryRing = visibleStories.any { it.authorId == story.authorId && it.id !in seenStoryIds }
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
@@ -303,13 +335,14 @@ fun HomeScreen(
                     val filtered = state.data.filter { post ->
                         post.id !in hiddenIds &&
                             post.authorId !in blockedUids &&
-                            (post.authorId == me.userId || post.audience == "public" || post.authorId in friendUids)
+                            (post.authorId == me.userId || post.audience == "public" || (post.audience == "friends" && post.authorId in friendUids)) &&
+                            (!clipsOnly || post.mediaType == "video")
                     }
                     if (filtered.isEmpty()) {
                         item {
                             EmptyStateCard(
-                                title = "Your feed is softly waiting",
-                                subtitle = "Share your first photo or thought, or add friends using your Friend Code to see their moments here.",
+                                title = if (clipsOnly) "No clips yet" else "No posts yet",
+                                subtitle = if (clipsOnly) "Shared videos will appear here." else "Create a post or add friends to see their latest moments.",
                                 actionLabel = "Create First Post",
                                 onAction = onCreatePost
                             )
@@ -321,7 +354,7 @@ fun HomeScreen(
                                 viewer = me,
                                 isSaved = post.id in savedIds,
                                 viewModel = viewModel,
-                                onPostTapped = {},
+                                onPostTapped = { openedPost = post },
                                 onOpenComments = { commentTargetPost = post },
                                 onOpenProfile = { onOpenProfile(post.authorId) },
                                 onCopyLink = {
@@ -339,6 +372,8 @@ fun HomeScreen(
             }
         }
     }
+
+    } // pull-to-refresh container
 
     // Story caption confirm dialog
     if (storyCaptionDialogUri != null) {
@@ -572,7 +607,7 @@ fun PostFeedCard(
     var optimisticCount by remember(post.id) { mutableStateOf<Long?>(null) }
     var likeInFlight by remember(post.id) { mutableStateOf(false) }
 
-    LaunchedEffect(serverLiked, post.likesCount) {
+    LaunchedEffect(serverLiked, post.likesCount, likeInFlight) {
         if (!likeInFlight) {
             optimisticLiked = null
             optimisticCount = null
@@ -583,6 +618,9 @@ fun PostFeedCard(
     val displayLikeCount = (optimisticCount ?: post.likesCount).coerceAtLeast(0L)
     var menuExpanded by remember { mutableStateOf(false) }
     var showPostReactionPicker by remember { mutableStateOf(false) }
+    var showHeart by remember(post.id) { mutableStateOf(false) }
+    var expandedCaption by rememberSaveable(post.id) { mutableStateOf(false) }
+    LaunchedEffect(showHeart) { if (showHeart) { delay(650); showHeart = false } }
 
     val performLike: () -> Unit = {
         if (!likeInFlight) {
@@ -617,10 +655,10 @@ fun PostFeedCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onPostTapped() },
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, Color(0xFFF2DCE5)),
-        shadowElevation = 2.dp
+        shape = RoundedCornerShape(15.dp),
+        color = Color(0xFFFFFCF7),
+        border = BorderStroke(1.dp, Color(0xFFE0DACF)),
+        shadowElevation = 1.dp
     ) {
         Column {
             // TOP: Avatar, name, username, time, three-dot menu
@@ -643,7 +681,7 @@ fun PostFeedCard(
                         .clickable { onOpenProfile() }
                 ) {
                     Text(
-                        text = post.authorName,
+                        text = "@${post.authorUsername.ifBlank { post.authorName }}",
                         style = MaterialTheme.typography.titleMedium,
                         color = SoftLoveDarkText,
                         maxLines = 1,
@@ -651,7 +689,7 @@ fun PostFeedCard(
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = "@${post.authorUsername} • ${MediaUtils.formatRelativeTime(post.createdAt?.toDate()?.time ?: 0L)}",
+                            text = post.authorName,
                             style = MaterialTheme.typography.bodySmall,
                             color = SoftLoveSecondaryText,
                             maxLines = 1,
@@ -737,10 +775,11 @@ fun PostFeedCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(1f)
-                        .background(SoftLoveLightPink.copy(alpha = 0.3f))
+                        .background(Color(0xFFEDE7DC))
                         .pointerInput(post.id, isLiked, likeInFlight) {
                             detectTapGestures(
-                                onDoubleTap = { if (!isLiked) performLike() }
+                                onTap = { onPostTapped() },
+                                onDoubleTap = { if (!isLiked) performLike(); showHeart = true }
                             )
                         }
                 ) {
@@ -752,6 +791,8 @@ fun PostFeedCard(
                             contentScale = ContentScale.Crop
                         )
                     }
+                    if (showHeart) Icon(Icons.Filled.Favorite, contentDescription = "Liked", tint = Color.White,
+                        modifier = Modifier.align(Alignment.Center).size(72.dp))
                     if (post.mediaUrls.size > 1) {
                         Row(
                             modifier = Modifier
@@ -777,12 +818,7 @@ fun PostFeedCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.linearGradient(
-                                listOf(SoftLoveLightPink.copy(alpha = 0.55f), Color(0xFFFFEBF1))
-                            )
-                        )
-                        .padding(horizontal = 20.dp, vertical = 26.dp)
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
                 ) {
                     Text(
                         text = post.caption,
@@ -828,7 +864,7 @@ fun PostFeedCard(
                 }
                 IconButton(onClick = onShare) {
                     Icon(
-                        imageVector = Icons.Filled.Share,
+                        imageVector = Icons.AutoMirrored.Filled.Send,
                         contentDescription = "Share",
                         tint = SoftLoveDarkText,
                         modifier = Modifier.size(22.dp)
@@ -899,8 +935,14 @@ fun PostFeedCard(
                     Text(
                         text = "${post.authorUsername}  ${post.caption}",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = SoftLoveDarkText
+                        color = SoftLoveDarkText,
+                        maxLines = if (expandedCaption) Int.MAX_VALUE else 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable { expandedCaption = !expandedCaption }
                     )
+                    if (post.caption.length > 90) Text(if (expandedCaption) "less" else "more",
+                        color = SoftLoveSecondaryText, fontSize = 12.sp,
+                        modifier = Modifier.clickable { expandedCaption = !expandedCaption })
                 }
                 if (post.commentsCount > 0) {
                     Text(
@@ -912,6 +954,7 @@ fun PostFeedCard(
                             .clickable { onOpenComments() }
                     )
                 }
+                Text(MediaUtils.formatRelativeTime(post.createdAt?.toDate()?.time ?: 0L), style = MaterialTheme.typography.labelSmall, color = SoftLoveSecondaryText)
             }
         }
     }

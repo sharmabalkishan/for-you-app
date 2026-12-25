@@ -30,10 +30,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(
     val currentUserId: String,
     val socialRepo: SocialRepository,
@@ -76,33 +82,63 @@ class MainViewModel(
     val directoryState: StateFlow<List<DirectoryEntry>> =
         socialRepo.observeDirectory().toSafeStateFlow("Directory", emptyList())
 
+    private val refreshGeneration = MutableStateFlow(0)
+    private val _refreshing = MutableStateFlow(false)
+    val refreshing = _refreshing.asStateFlow()
+
+    fun refreshHome() {
+        if (_refreshing.value) return
+        _refreshing.value = true
+        viewModelScope.launch {
+            try {
+                socialRepo.refreshHome(currentUserId)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { showToast("Could not refresh: check your connection.") }
+            finally {
+                refreshGeneration.value += 1
+                _refreshing.value = false
+            }
+        }
+    }
+
     val friendRequestsState: StateFlow<List<FriendRequest>> =
-        socialRepo.observeFriendRequests(currentUserId).toSafeStateFlow("Requests", emptyList())
+        refreshGeneration.flatMapLatest {
+            socialRepo.observeFriendRequests(currentUserId).catch { Log.w("MainVM", "Requests listener", it) }
+        }.toSafeStateFlow("Requests", emptyList())
 
     val friendshipsState: StateFlow<List<Friendship>> =
-        socialRepo.observeFriendships(currentUserId).toSafeStateFlow("Friendships", emptyList())
+        refreshGeneration.flatMapLatest {
+            socialRepo.observeFriendships(currentUserId).catch { Log.w("MainVM", "Friendships listener", it) }
+        }.toSafeStateFlow("Friendships", emptyList())
 
     val feedPostsState: StateFlow<UiState<List<Post>>> =
-        combine(
-            socialRepo.observePublicAndFriendsPosts(),
-            socialRepo.observeMyPosts(currentUserId)
-        ) { shared, mine ->
-            (shared + mine)
-                .distinctBy { it.id }
-                .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
-        }.toSafeUiState("posts")
+        refreshGeneration.flatMapLatest {
+            combine(socialRepo.observePublicAndFriendsPosts(), socialRepo.observeMyPosts(currentUserId)) { shared, mine ->
+                (shared + mine).distinctBy { it.id }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            }.map<List<Post>, UiState<List<Post>>> { UiState.Success(it) }
+                .catch { emit(UiState.Error(it.localizedMessage ?: "Could not load posts")) }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val myPostsState: StateFlow<List<Post>> =
         socialRepo.observeMyPosts(currentUserId).toSafeStateFlow("MyPosts", emptyList())
 
     val storiesState: StateFlow<List<Story>> =
-        socialRepo.observeActiveStories().toSafeStateFlow("Stories", emptyList())
+        refreshGeneration.flatMapLatest {
+            socialRepo.observeActiveStories().catch { Log.w("MainVM", "Stories listener", it) }
+        }.toSafeStateFlow("Stories", emptyList())
 
     val savedPostIdsState: StateFlow<Set<String>> =
         socialRepo.observeSavedPostIds(currentUserId).toSafeStateFlow("SavedPosts", emptySet())
 
     val likedPostIdsState: StateFlow<Set<String>> =
-        socialRepo.observeLikedPostIds(currentUserId).toSafeStateFlow("LikedPosts", emptySet())
+        combine(feedPostsState, friendshipsState) { state, friends ->
+            val uids = friendUidsFrom(friends)
+            (state as? UiState.Success)?.data.orEmpty().filter {
+                it.authorId == currentUserId || it.audience == "public" || (it.audience == "friends" && it.authorId in uids)
+            }.map { it.id }.toSet()
+        }.distinctUntilChanged().flatMapLatest { ids ->
+            socialRepo.observeLikedPostIds(currentUserId, ids)
+        }.toSafeStateFlow("LikedPosts", emptySet())
 
     val hiddenPostIdsState: StateFlow<Set<String>> =
         socialRepo.observeHiddenPostIds(currentUserId).toSafeStateFlow("HiddenPosts", emptySet())

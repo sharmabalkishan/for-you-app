@@ -66,9 +66,12 @@ fun SearchScreen(
     viewModel: MainViewModel,
     me: UserProfile,
     onBack: () -> Unit,
-    onOpenProfile: (String) -> Unit
+    onOpenProfile: (String) -> Unit,
+    embedded: Boolean = false,
+    onOpenFriends: (() -> Unit)? = null,
+    onOpenRequests: (() -> Unit)? = null
 ) {
-    BackHandler { onBack() }
+    BackHandler(enabled = !embedded) { onBack() }
     val scope = rememberCoroutineScope()
     val directory by viewModel.directoryState.collectAsStateWithLifecycle()
     val requests by viewModel.friendRequestsState.collectAsStateWithLifecycle()
@@ -99,7 +102,7 @@ fun SearchScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(SoftLoveBackground)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .then(if (embedded) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
     ) {
         Surface(color = Color.White, shadowElevation = 2.dp) {
             Column {
@@ -109,7 +112,7 @@ fun SearchScreen(
                         .padding(horizontal = 6.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onBack) {
+                    if (!embedded) IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = SoftLoveDarkText)
                     }
                     OutlinedTextField(
@@ -130,6 +133,13 @@ fun SearchScreen(
                             .padding(end = 8.dp)
                             .testTag("search_input")
                     )
+                }
+                if (onOpenFriends != null || onOpenRequests != null) Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    onOpenFriends?.let { action -> OutlinedButton(onClick = action, modifier = Modifier.weight(1f)) { Text("Friends") } }
+                    onOpenRequests?.let { action -> OutlinedButton(onClick = action, modifier = Modifier.weight(1f)) { Text("Requests") } }
                 }
                 PrimaryTabRow(
                     selectedTabIndex = selectedTab,
