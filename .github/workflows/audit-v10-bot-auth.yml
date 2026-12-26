@@ -55,8 +55,9 @@ jobs:
               print('AppCheck registered key present:',bool(ac.get('siteKey')))
               print('Build key matches AppCheck registration:',ac.get('siteKey')==key)
               print('AppCheck risk configuration present:',bool(ac.get('riskAnalysis')))
-          enf=get('AI Logic AppCheck enforcement',base+'/services/firebasevertexai.googleapis.com')
-          if enf is not None: print('AI Logic enforcement mode:',enf.get('enforcementMode','unknown'))
+              print('reCAPTCHA risk score threshold:',ac.get('riskAnalysis',{}).get('scoreThreshold','not returned'))
+          enf=get('AI Logic AppCheck enforcement',base+'/services/firebaseml.googleapis.com')
+          if enf is not None: print('AI Logic enforcement mode:',enf.get('enforcementMode','unknown'), 'replay protection:',enf.get('replayProtection','not returned'))
           rk=get('reCAPTCHA key metadata','https://recaptchaenterprise.googleapis.com/v1/projects/'+project+'/keys/'+key)
           if rk is not None:
               android=rk.get('androidSettings',{})
