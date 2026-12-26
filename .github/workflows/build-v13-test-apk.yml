@@ -1,0 +1,100 @@
+name: Build For You V13 signed test APK (artifact only)
+on:
+  push:
+    branches: [test/for-you-v13-signed]
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - '.github/workflows/build-v13-test-apk.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: signed-v13-test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  signed-test-apk:
+    if: github.ref == 'refs/heads/test/for-you-v13-signed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      METERED_TURN_API_KEY: ${{ secrets.METERED_TURN_API_KEY }}
+      EXPECTED_CERT: 84c1f15953e00a3bb785bfdd0b9454664820f309ff4ef89024b83de16be66e84
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+      - name: Verify existing permanent keystore (no new key)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for var in KEYSTORE_BASE64 STORE_PASSWORD KEY_PASSWORD METERED_TURN_API_KEY; do
+            if [ -z "${!var}" ]; then echo "::error::Missing required repository secret: $var"; exit 1; fi
+          done
+          umask 077
+          key="$RUNNER_TEMP/foryou-permanent.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$key"
+          keytool -exportcert -keystore "$key" -storepass "$STORE_PASSWORD" -alias upload -file "$RUNNER_TEMP/foryou-cert.der" >/dev/null
+          actual=$(sha256sum "$RUNNER_TEMP/foryou-cert.der" | awk '{print $1}')
+          test "$actual" = "$EXPECTED_CERT" || { echo "::error::Permanent signing certificate does not match the locked update identity"; exit 1; }
+          echo "Existing permanent certificate matched."
+          echo "KEYSTORE_PATH=$key" >> "$GITHUB_ENV"
+      - name: Verify free-tier voice relay credential without logging secret
+        shell: bash
+        run: |
+          set -euo pipefail
+          response=$(mktemp)
+          trap 'rm -f "$response"' EXIT
+          status=$(curl --silent --show-error --max-time 25 --output "$response" --write-out '%{http_code}' --get --data-urlencode "apiKey=$METERED_TURN_API_KEY" 'https://foryouvoice.metered.live/api/v1/turn/credentials')
+          echo "Metered TURN HTTP status: $status"
+          test "$status" = 200 || { echo "::error::Existing Metered TURN credential rejected; do not distribute a broken voice build"; exit 1; }
+          jq -e 'type == "array" and length > 0 and all(.[]; has("urls"))' "$response" >/dev/null
+          echo "Existing voice relay configuration validated."
+      - name: Assemble native release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if gradle --no-daemon --no-configuration-cache :app:assembleRelease --stacktrace; then exit 0; fi
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 20)); fi
+          done
+          exit 1
+      - name: Verify exact package, V13, signature and file
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/foryou-apk-certs.txt"
+          grep -iFx "Signer #1 certificate SHA-256 digest: $EXPECTED_CERT" "$RUNNER_TEMP/foryou-apk-certs.txt"
+          test "$(grep -c 'certificate SHA-256 digest:' "$RUNNER_TEMP/foryou-apk-certs.txt")" -eq 1
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/foryou-badging.txt"
+          grep "^package: name='com.aistudio.foryou.app' versionCode='13' versionName='1.4.5'" "$RUNNER_TEMP/foryou-badging.txt"
+          mkdir -p test-apk
+          cp "$apk" test-apk/ForYou-v13-test.apk
+          sha256sum test-apk/ForYou-v13-test.apk
+          stat -c 'APK size: %s bytes' test-apk/ForYou-v13-test.apk
+      - name: Upload test APK only — no release or deployment
+        uses: actions/upload-artifact@v4
+        with:
+          name: ForYou-v13-signed-test
+          path: test-apk/ForYou-v13-test.apk
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Remove temporary signing materials
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/foryou-permanent.jks" "$RUNNER_TEMP/foryou-cert.der"

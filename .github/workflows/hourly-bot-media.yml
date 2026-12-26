@@ -1,0 +1,70 @@
+name: Sanvi and Jordan scheduled media shayari
+on:
+  schedule:
+    # Every IST hour at :00 (UTC :30), and the 22:30 IST greeting.
+    - cron: '30 * * * *'
+    - cron: '0 17 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [hourly, night]
+        default: hourly
+  push:
+    # On the isolated operations branch this is a read-only preflight.
+    branches: [ops/activate-real-user-greetings]
+    paths: ['.github/workflows/hourly-bot-media.yml']
+permissions:
+  contents: read
+concurrency:
+  group: for-you-companion-hourly-operations
+  cancel-in-progress: false
+jobs:
+  hourly:
+    if: ${{ github.event_name == 'push' || (vars.BOT_POSTING_ENABLED != 'false' && github.event.schedule != '0 17 * * *') || vars.BOT_GREETING_ENABLED != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      BOT_RUN_MODE: ${{ github.event.schedule == '0 17 * * *' && 'night' || inputs.mode || 'hourly' }}
+      BOT_CHECK_POSTS: ${{ github.event_name == 'push' || vars.BOT_POSTING_ENABLED != 'false' }}
+      BOT_APPLY_POSTS: ${{ github.event_name != 'push' && vars.BOT_POSTING_ENABLED != 'false' }}
+      BOT_CHECK_GREETINGS: ${{ vars.BOT_GREETING_ENABLED != 'false' }}
+      BOT_APPLY_GREETINGS: ${{ github.event_name != 'push' && vars.BOT_GREETING_ENABLED != 'false' }}
+      BOT_GREETING_AUDIENCE: all-real
+      BOT_AUDIT_GREETING_RECIPIENTS: ${{ github.event_name == 'push' }}
+      BOT_ALLOWED_MEDIA_HOSTS: ${{ vars.BOT_ALLOWED_MEDIA_HOSTS }}
+    steps:
+      - name: Check out the tested companion scheduler (no app deployment)
+        uses: actions/checkout@v4
+        with:
+          ref: 71718cddc53bf1e67a6c47592428c85df0d78a66
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test functions/bot/policy.test.mjs
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - run: npm install --prefix functions --no-audit --no-fund --ignore-scripts
+      - name: Reserve Firestore free-tier capacity
+        if: env.BOT_CHECK_POSTS == 'true' && env.BOT_RUN_MODE == 'hourly'
+        working-directory: functions
+        run: |
+          node --input-type=module <<'JS'
+          import {initializeApp,applicationDefault} from 'firebase-admin/app';
+          import {getFirestore} from 'firebase-admin/firestore';
+          import {appendFileSync} from 'node:fs';
+          const db=getFirestore(initializeApp({projectId:'for-you-f6027',credential:applicationDefault()}));
+          const {count}= (await db.collection('botRuns').where('botId','in',['sanvi','jordan']).count().get()).data();
+          console.log('Companion media locks:',count);
+          // Inline photos are reused, but each post stores its own reference. Stop
+          // before accumulating thousands of copies; never delete posts or enable billing.
+          if(count>2998){
+            appendFileSync(process.env.GITHUB_ENV,'BOT_CHECK_POSTS=false\nBOT_APPLY_POSTS=false\n');
+            console.log('::warning::Companion media safety cap reached; review storage before resuming.');
+          }
+          JS
+      - name: Process the current IST hour and eligible greeting slot
+        run: node functions/bot/run-hourly.mjs
