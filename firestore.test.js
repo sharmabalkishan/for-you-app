@@ -172,13 +172,14 @@ test("Posts enforce owner deletion, visibility, and safe counter updates", async
     })
   );
 
-  // Bob can like & increment count
-  await assertSucceeds(
-    bobDb.collection("posts").doc("post_1").update({
-      likesCount: 1,
-      updatedAt: pastTs(),
-    })
-  );
+  // Non-friends cannot read or mutate this post; even friends must write the marker atomically.
+  const ref=bobDb.doc("posts/post_1"), ts=serverStamp();
+  await assertFails(ref.get());
+  await assertFails(ref.update({likesCount:1,updatedAt:ts}));
+  await seedInboxFriendship();
+  await assertSucceeds(ref.get());
+  await assertFails(ref.update({likesCount:1,updatedAt:ts}));
+  await assertSucceeds(writeLike(bobDb,"post_1",BOB,1));
   // Bob cannot delete Alice's post
   await assertFails(bobDb.collection("posts").doc("post_1").delete());
   // Owner can delete
@@ -541,7 +542,7 @@ test("Shayari posts and bot comments/replies enforce allowed fields", async () =
   );
 
   await assertSucceeds(
-    bobDb.collection("posts").doc("daily_sanvi_2026_12_22").collection("comments").doc("bot_jordan").set({
+    writeComment(bobDb,"daily_sanvi_2026_12_22","bot_jordan",1,{
       authorId: BOB,
       authorName: "Jordan",
       text: "Wah! Bahut khoobsurat!",
@@ -553,7 +554,7 @@ test("Shayari posts and bot comments/replies enforce allowed fields", async () =
   );
 
   await assertSucceeds(
-    aliceDb.collection("posts").doc("daily_sanvi_2026_12_22").collection("comments").doc("reply_1").set({
+    writeComment(aliceDb,"daily_sanvi_2026_12_22","reply_1",2,{
       authorId: ALICE,
       authorName: "Alice",
       text: "Thank you Jordan!",
@@ -636,35 +637,11 @@ test("User Shayari posts support publishing, likes, comments, and private bookma
     })
   );
 
-  // Bob likes Alice's Shayari
-  await assertSucceeds(
-    bobDb.collection("posts").doc("user_shayari_1").collection("likes").doc(BOB).set({
-      userId: BOB,
-      createdAt: now,
-    })
-  );
-  await assertSucceeds(
-    bobDb.collection("posts").doc("user_shayari_1").update({
-      likesCount: 1,
-      updatedAt: pastTs(),
-    })
-  );
-
-  // Bob comments on Alice's Shayari
-  await assertSucceeds(
-    bobDb.collection("posts").doc("user_shayari_1").collection("comments").doc("c_bob").set({
-      authorId: BOB,
-      authorName: "Bob",
-      text: "Bahut khoob!",
-      createdAt: now,
-    })
-  );
-  await assertSucceeds(
-    bobDb.collection("posts").doc("user_shayari_1").update({
-      commentsCount: 1,
-      updatedAt: pastTs(),
-    })
-  );
+  // Bob likes and comments atomically, with exactly one counter change.
+  await assertSucceeds(writeLike(bobDb,"user_shayari_1",BOB,1));
+  await assertSucceeds(writeComment(bobDb,"user_shayari_1","c_bob",1,{
+      authorId:BOB,authorName:"Bob",text:"Bahut khoob!",createdAt:now
+  }));
 
   // Bob bookmarks privately; Alice cannot read Bob's savedPosts
   await assertSucceeds(
@@ -997,7 +974,8 @@ test("Post shares and comment likes require matched per-user markers", async () 
   await assertFails(c.update({likesCount:2}));
   batch=b.batch();batch.delete(marker);batch.update(c,{likesCount:0});await assertSucceeds(batch.commit());
   await assertFails(c.delete());
-  await assertSucceeds(a.doc("posts/p1/comments/c1").delete());
+  await assertFails(a.doc("posts/p1/comments/c1").delete());
+  await assertSucceeds(deleteComment(a,"p1","c1",0));
 });
 
 
@@ -1110,4 +1088,105 @@ test("Legacy signup cannot take a claimed handle, including case variants",async
  await assertFails(b.doc("directory/"+BOB).set({...p,usernameLower:"claimed"}));
  await assertSucceeds(b.doc("users/"+BOB).set({...p,username:"bob"}));
  await assertSucceeds(b.doc("directory/"+BOB).set({...p,username:"bob",usernameLower:"bob"}));
+});
+
+
+// Test builders intentionally use the same atomic parent/child protocol as Android.
+function serverStamp() {
+  const fb=require("firebase/compat/app");require("firebase/compat/firestore");
+  return (fb.default||fb).firestore.FieldValue.serverTimestamp();
+}
+function writeLike(db,postId,uid,count,adding=true) {
+  const batch=db.batch(),post=db.doc("posts/"+postId),ref=post.collection("likes").doc(uid);
+  if(adding)batch.set(ref,{userId:uid,createdAt:serverStamp()});else batch.delete(ref);
+  batch.update(post,{likesCount:count,updatedAt:serverStamp()});return batch.commit();
+}
+function writeComment(db,postId,commentId,count,data) {
+  const batch=db.batch(),post=db.doc("posts/"+postId);
+  batch.set(post.collection("comments").doc(commentId),data);
+  batch.update(post,{commentsCount:count,commentMutationId:commentId,updatedAt:serverStamp()});return batch.commit();
+}
+function deleteComment(db,postId,commentId,count) {
+  const batch=db.batch(),post=db.doc("posts/"+postId);
+  batch.delete(post.collection("comments").doc(commentId));
+  batch.update(post,{commentsCount:count,commentMutationId:commentId,updatedAt:serverStamp()});return batch.commit();
+}
+
+test("Feed queries are audience scoped; friends-only posts and interactions reject outsiders, forged friends and blocks",async()=>{
+ const a=testEnv.authenticatedContext(ALICE).firestore(),b=testEnv.authenticatedContext(BOB).firestore(),c=testEnv.authenticatedContext(CHARLIE).firestore();
+ const base={authorId:ALICE,authorName:"Alice",authorUsername:"alice",caption:"Media",mediaType:"photo",mediaUrls:["https://example.com/a.jpg"],audience:"friends",likesCount:1,commentsCount:1,createdAt:pastTs(),updatedAt:pastTs()};
+ const pair=[ALICE,CHARLIE].sort().join("_");
+ await testEnv.withSecurityRulesDisabled(async ctx=>{
+  const db=ctx.firestore();
+  await db.doc("posts/friends").set(base);await db.doc("posts/public").set({...base,audience:"public"});
+  await db.doc("posts/private").set({...base,audience:"private"});
+  await db.doc("posts/friends/comments/c1").set({authorId:ALICE,authorName:"Alice",text:"private comment",createdAt:pastTs()});
+  await db.doc("posts/friends/likes/"+ALICE).set({userId:ALICE,createdAt:pastTs()});
+  await db.doc("posts/friends/reactions/"+ALICE).set({userId:ALICE,emoji:"❤️",actorName:"Alice",createdAt:pastTs()});
+  await db.doc("posts/friends/comments/c1/likes/"+CHARLIE).set({userId:CHARLIE,createdAt:pastTs()});
+  await db.doc("friendships/"+pair).set({participantUids:[ALICE,CHARLIE],createdAt:pastTs()});
+ });
+ const publicQuery=db=>db.collection("posts").where("audience","==","public");
+ const friendQuery=db=>db.collection("posts").where("audience","==","friends").where("authorId","==",ALICE);
+ await assertSucceeds(publicQuery(c).get());
+ await assertFails(c.collection("posts").where("audience","in",["public","friends"]).get());
+ await assertFails(friendQuery(c).get());
+ await assertFails(c.doc("posts/friends").get());
+ await assertFails(c.doc("posts/friends/comments/c1").get());
+ await assertFails(c.collection("posts/friends/comments").get());
+ await assertFails(c.collection("posts/friends/likes").get());
+ await assertFails(c.collection("posts/friends/reactions").get());
+ await assertFails(c.doc("posts/friends/comments/c1/likes/"+CHARLIE).get());
+ await assertFails(c.doc("posts/friends/reactions/"+CHARLIE).set({userId:CHARLIE,emoji:"❤️",actorName:"Charlie",createdAt:pastTs()}));
+ await assertFails(writeLike(c,"friends",CHARLIE,2));
+ await assertFails(writeComment(c,"friends","bad",2,{authorId:CHARLIE,authorName:"Charlie",text:"no",createdAt:pastTs()}));
+ await assertSucceeds(a.collection("posts").where("authorId","==",ALICE).get());
+ await seedInboxFriendship();
+ await assertSucceeds(friendQuery(b).get());
+ await assertSucceeds(b.doc("posts/friends").get());
+ await assertSucceeds(b.collection("posts/friends/comments").get());
+ await assertSucceeds(b.collection("posts/friends/likes").get());
+ await assertSucceeds(b.collection("posts/friends/reactions").get());
+ await assertFails(b.collection("posts").where("audience","==","friends").get());
+ await assertFails(b.doc("posts/private").get());
+ await assertSucceeds(writeLike(b,"friends",BOB,2));
+ await testEnv.withSecurityRulesDisabled(async ctx=>ctx.firestore().doc("users/"+ALICE+"/blockedUsers/"+BOB).set({blockedUid:BOB,createdAt:pastTs()}));
+ await assertFails(friendQuery(b).get());
+ await assertFails(b.collection("posts/friends/comments").get());
+ await assertSucceeds(publicQuery(b).get());
+ await testEnv.withSecurityRulesDisabled(async ctx=>{const db=ctx.firestore();await db.doc("users/"+ALICE+"/blockedUsers/"+BOB).delete();await db.doc("friendRequests/req_"+[ALICE,BOB].sort().join("_")).update({status:"unfriended"});});
+ await assertFails(friendQuery(b).get());
+});
+
+test("Post counters cannot be forged by owners or outsiders; exactly one marker/comment per atomic mutation",async()=>{
+ const a=testEnv.authenticatedContext(ALICE).firestore(),b=testEnv.authenticatedContext(BOB).firestore();
+ await testEnv.withSecurityRulesDisabled(async ctx=>ctx.firestore().doc("posts/p").set({authorId:ALICE,authorName:"Alice",authorUsername:"alice",caption:"Media",mediaType:"photo",mediaUrls:["https://example.com/a.jpg"],audience:"public",likesCount:0,commentsCount:0,createdAt:pastTs(),updatedAt:pastTs()}));
+ const post=b.doc("posts/p"),marker=post.collection("likes").doc(BOB),comment=post.collection("comments").doc("c1");
+ const data={authorId:BOB,authorName:"Bob",text:"Hello",createdAt:pastTs()};
+ await assertFails(a.doc("posts/p").update({likesCount:999,updatedAt:serverStamp()}));
+ await assertFails(b.doc("posts/p").update({commentsCount:999,updatedAt:serverStamp()}));
+ await assertFails(marker.set({userId:BOB,createdAt:serverStamp()}));
+ await assertFails(writeLike(b,"p",BOB,100));
+ await assertSucceeds(writeLike(b,"p",BOB,1));
+ await assertFails(writeLike(b,"p",BOB,2));
+ await assertFails(marker.delete());
+ await assertSucceeds(writeLike(b,"p",BOB,0,false));
+ await assertFails(comment.set(data));
+ await assertFails(writeComment(b,"p","c1",5,data));
+ let batch=b.batch();
+ batch.set(comment,data);batch.set(post.collection("comments").doc("c2"),data);
+ batch.update(post,{commentsCount:1,commentMutationId:"c1",updatedAt:serverStamp()});
+ await assertFails(batch.commit());
+ await assertSucceeds(writeComment(b,"p","c1",1,data));
+ await assertFails(writeComment(b,"p","c1",2,data));
+ await assertFails(comment.delete());
+ await assertSucceeds(writeComment(b,"p","c2",2,{...data,parentCommentId:"c1"}));
+ await assertSucceeds(deleteComment(b,"p","c2",1));
+ await assertSucceeds(deleteComment(a,"p","c1",0));
+ const final=await assertSucceeds(post.get());
+ require("node:assert/strict").equal(final.data().commentsCount,0);
+ require("node:assert/strict").equal(final.data().likesCount,0);
+ // Existing drifted zero counts can be cleaned up without underflow.
+ await testEnv.withSecurityRulesDisabled(async ctx=>ctx.firestore().doc("posts/p/likes/"+BOB).set({userId:BOB,createdAt:pastTs()}));
+ await assertSucceeds(writeLike(b,"p",BOB,0,false));
 });

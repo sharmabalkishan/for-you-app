@@ -186,7 +186,8 @@ service cloud.firestore {
         data.likesCount is int && data.likesCount >= 0 &&
         data.commentsCount is int && data.commentsCount >= 0 &&
         (!('shareCount' in data) || (data.shareCount is int && data.shareCount >= 0)) &&
-        (!('viewCount' in data) || (data.viewCount is int && data.viewCount >= 0)) && validTagIds(data) &&
+        (!('viewCount' in data) || (data.viewCount is int && data.viewCount >= 0)) &&
+        (!('commentMutationId' in data) || isValidId(data.commentMutationId)) && validTagIds(data) &&
         isOptString(data, 'authorPhotoUrl', 350000) &&
         isOptString(data, 'location', 120) &&
         isOptString(data, 'postType', 24) &&
@@ -264,6 +265,7 @@ service cloud.firestore {
         data.participantUids.toSet() == chat.participantUids.toSet() &&
         data.receiverId != data.senderId && data.receiverId in chat.participantUids &&
         post.authorId == data.sharedPost.authorId && post.audience in ['public', 'friends'] &&
+        postAudience(post,request.auth.uid) &&
         (post.audience == 'public' ||
           (data.sharedPost.authorHandle == '' && data.sharedPost.authorAvatarUrl == '' &&
            data.sharedPost.thumbnailUrl == '' && data.sharedPost.captionPreview == ''));
@@ -648,12 +650,54 @@ service cloud.firestore {
     }
 
     // 5. Posts + Likes + Comments
+    // Public posts are signed-in readable. Friends-only requires a canonical,
+    // mutually accepted relationship, and neither participant may be blocked.
+    function postAudience(p,uid) {
+      return p.authorId == uid || p.audience == 'public' ||
+        (p.audience == 'friends' && v2Friend(p.authorId,uid) &&
+          !exists(/databases/$(database)/documents/users/$(p.authorId)/blockedUsers/$(uid)) &&
+          !exists(/databases/$(database)/documents/users/$(uid)/blockedUsers/$(p.authorId)));
+    }
+    function canReadPost(postId) {
+      return isSignedIn() && postAudience(get(/databases/$(database)/documents/posts/$(postId)).data,request.auth.uid);
+    }
+    function decrementCount(n) {
+      return n > 0 ? n - 1 : 0;
+    }
+    function pairedPostLike(postId) {
+      let path = /databases/$(database)/documents/posts/$(postId)/likes/$(request.auth.uid);
+      return incoming().updatedAt == request.time &&
+        ((!exists(path) && existsAfter(path) && incoming().likesCount == existing().likesCount + 1) ||
+         (exists(path) && !existsAfter(path) && incoming().likesCount == decrementCount(existing().likesCount)));
+    }
+    function pairedPostComment(postId) {
+      let path = /databases/$(database)/documents/posts/$(postId)/comments/$(incoming().commentMutationId);
+      return incoming().updatedAt == request.time &&
+        ((!exists(path) && existsAfter(path) &&
+          getAfter(path).data.authorId == request.auth.uid && incoming().commentsCount == existing().commentsCount + 1) ||
+         (exists(path) && !existsAfter(path) &&
+          (get(path).data.authorId == request.auth.uid || existing().authorId == request.auth.uid) &&
+          incoming().commentsCount == decrementCount(existing().commentsCount)));
+    }
+    function likeCounterMoved(postId,adding) {
+      let path = /databases/$(database)/documents/posts/$(postId);
+      let before = get(path).data;
+      let after = getAfter(path).data;
+      return after.updatedAt == request.time &&
+        after.likesCount == (adding ? before.likesCount + 1 : decrementCount(before.likesCount));
+    }
+    function commentCounterMoved(postId,commentId,adding) {
+      let path = /databases/$(database)/documents/posts/$(postId);
+      let before = get(path).data;
+      let after = getAfter(path).data;
+      return after.updatedAt == request.time && after.commentMutationId == commentId &&
+        after.commentsCount == (adding ? before.commentsCount + 1 : decrementCount(before.commentsCount));
+    }
     match /posts/{postId} {
       allow get: if isSignedIn() && isValidId(postId) &&
         ((!exists(/databases/$(database)/documents/posts/$(postId)) && postId.matches('^daily_(sanvi|jordan)_[0-9]{4}_[0-9]{2}_[0-9]{2}$')) ||
-         existing().authorId == request.auth.uid || existing().audience in ['public', 'friends']);
-      allow list: if isSignedIn() &&
-        (resource.data.authorId == request.auth.uid || resource.data.audience in ['public', 'friends']);
+         postAudience(existing(),request.auth.uid));
+      allow list: if isSignedIn() && postAudience(resource.data,request.auth.uid);
       allow create: if isSignedIn() && isValidId(postId) &&
         incoming().authorId == request.auth.uid &&
         incoming().likesCount == 0 &&
@@ -668,12 +712,14 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         isValidTs(incoming().updatedAt) &&
         (
-          (existing().authorId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'location', 'audience', 'postType', 'category','taggedUserIds', 'likesCount', 'commentsCount', 'updatedAt'])) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'updatedAt'])) ||
+          (existing().authorId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'location', 'audience', 'postType', 'category','taggedUserIds', 'updatedAt'])) ||
+          (postAudience(existing(),request.auth.uid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) && pairedPostLike(postId)) ||
+          (postAudience(existing(),request.auth.uid) && isValidId(incoming().get('commentMutationId','')) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount','commentMutationId','updatedAt']) && pairedPostComment(postId)) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['viewCount','updatedAt']) && existing().audience=='public' && existing().authorId!=request.auth.uid && incoming().viewCount==existing().get('viewCount',0)+1 && !exists(/databases/$(database)/documents/posts/$(postId)/uniqueOpens/$(request.auth.uid)) && existsAfter(/databases/$(database)/documents/posts/$(postId)/uniqueOpens/$(request.auth.uid))) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['shareCount', 'updatedAt']) &&
-            existing().audience != 'private' && incoming().shareCount == existing().get('shareCount',0) + 1 &&
+            existing().audience != 'private' && postAudience(existing(),request.auth.uid) && incoming().shareCount == existing().get('shareCount',0) + 1 &&
             !exists(/databases/$(database)/documents/posts/$(postId)/shares/$(request.auth.uid)) &&
             existsAfter(/databases/$(database)/documents/posts/$(postId)/shares/$(request.auth.uid)))
         );
@@ -694,7 +740,7 @@ service cloud.firestore {
       }
       match /shares/{userId} {
         allow get: if isOwner(userId);
-        allow create: if isOwner(userId) && incoming().userId == userId &&
+        allow create: if isOwner(userId) && canReadPost(postId) && incoming().userId == userId &&
           incoming().keys().hasOnly(['userId','createdAt']) && incoming().createdAt == request.time &&
           get(/databases/$(database)/documents/posts/$(postId)).data.audience != 'private' &&
           getAfter(/databases/$(database)/documents/posts/$(postId)).data.shareCount ==
@@ -702,34 +748,35 @@ service cloud.firestore {
       }
 
       match /likes/{userId} {
-        allow get, list: if isSignedIn();
-        allow create: if isOwner(userId) && isValidId(userId) &&
+        allow get, list: if canReadPost(postId);
+        allow create: if isOwner(userId) && isValidId(userId) && canReadPost(postId) &&
           incoming().userId == userId && isValidTs(incoming().createdAt) &&
-          incoming().keys().hasOnly(['userId', 'createdAt']);
-        allow delete: if isOwner(userId) && isValidId(userId);
+          incoming().keys().hasOnly(['userId', 'createdAt']) && likeCounterMoved(postId,true);
+        allow delete: if isOwner(userId) && isValidId(userId) && canReadPost(postId) && likeCounterMoved(postId,false);
       }
 
       match /reactions/{userId} {
-        allow get, list: if isSignedIn();
-        allow create, update: if isOwner(userId) && isValidId(userId) &&
+        allow get, list: if canReadPost(postId);
+        allow create, update: if isOwner(userId) && isValidId(userId) && canReadPost(postId) &&
           incoming().userId == userId &&
           incoming().emoji in ['❤️', '😍', '😂', '🥹', '🔥', '👏', '💯', '✨'] &&
           isValidTs(incoming().createdAt) &&
           incoming().keys().hasOnly(['userId', 'emoji', 'actorName', 'createdAt']);
-        allow delete: if isOwner(userId) && isValidId(userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && canReadPost(postId);
       }
 
       match /comments/{commentId} {
-        allow get, list: if isSignedIn();
-        allow create: if isSignedIn() && isValidId(commentId) &&
+        allow get, list: if canReadPost(postId);
+        allow create: if canReadPost(postId) && isValidId(commentId) &&
           incoming().authorId == request.auth.uid &&
           isValidComment(incoming()) && isValidTs(incoming().createdAt) &&
           incoming().keys().hasAll(['authorId', 'authorName', 'text', 'createdAt']) &&
           incoming().keys().hasOnly(['authorId', 'authorName', 'authorPhotoUrl', 'text', 'botComment', 'botId', 'parentCommentId', 'likesCount', 'createdAt']) &&
-          incoming().get('likesCount',0) == 0;
-        allow delete: if isSignedIn() && isValidId(commentId) &&
-          (existing().authorId == request.auth.uid || get(/databases/$(database)/documents/posts/$(postId)).data.authorId == request.auth.uid);
-        allow update: if isSignedIn() && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) &&
+          incoming().get('likesCount',0) == 0 && commentCounterMoved(postId,commentId,true);
+        allow delete: if canReadPost(postId) && isValidId(commentId) &&
+          (existing().authorId == request.auth.uid || get(/databases/$(database)/documents/posts/$(postId)).data.authorId == request.auth.uid) &&
+          commentCounterMoved(postId,commentId,false);
+        allow update: if canReadPost(postId) && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) &&
           incoming().likesCount is int && incoming().likesCount >= 0 &&
           ((!exists(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)/likes/$(request.auth.uid)) &&
             existsAfter(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)/likes/$(request.auth.uid)) &&
@@ -738,12 +785,12 @@ service cloud.firestore {
             !existsAfter(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)/likes/$(request.auth.uid)) &&
             incoming().likesCount == existing().get('likesCount',0)-1));
         match /likes/{userId} {
-          allow get: if isOwner(userId);
-          allow create: if isOwner(userId) && incoming().userId == userId &&
+          allow get: if isOwner(userId) && canReadPost(postId);
+          allow create: if isOwner(userId) && canReadPost(postId) && incoming().userId == userId &&
             incoming().keys().hasOnly(['userId','createdAt']) && incoming().createdAt == request.time &&
             getAfter(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.likesCount ==
               get(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.get('likesCount',0)+1;
-          allow delete: if isOwner(userId) &&
+          allow delete: if isOwner(userId) && canReadPost(postId) &&
             getAfter(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.likesCount ==
               get(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.get('likesCount',0)-1;
         }
