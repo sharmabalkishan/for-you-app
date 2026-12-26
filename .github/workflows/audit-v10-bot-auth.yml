@@ -1,0 +1,89 @@
+name: Diagnose V10 bot AI authentication (read only)
+on:
+  push:
+    branches: [fix/v10-bot-service-auth]
+    paths: ['.github/workflows/audit-v10-bot-auth.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - name: Read only configuration metadata
+        run: |
+          python3 -m venv /tmp/bot-auth-audit
+          /tmp/bot-auth-audit/bin/pip -q install google-auth requests
+          /tmp/bot-auth-audit/bin/python - <<'PY'
+          import google.auth, requests, json, xml.etree.ElementTree as ET
+          from google.auth.transport.requests import AuthorizedSession
+          creds,_=google.auth.default(scopes=['https://www.googleapis.com/auth/cloud-platform'])
+          session=AuthorizedSession(creds)
+          project='for-you-f6027'
+          config=json.load(open('app/google-services.json'))
+          number=config['project_info']['project_number']
+          package='com.aistudio.foryou.app'
+          client=next(x for x in config['client'] if x['client_info']['android_client_info']['package_name']==package)
+          app=client['client_info']['mobilesdk_app_id']
+          api_key=client['api_key'][0]['current_key']
+          key=ET.parse('app/src/main/res/values/firebase_applet_config.xml').find("./string[@name='recaptcha_site_key']").text
+          def get(label,url,params=None):
+              try:
+                  r=session.get(url,params=params,timeout=20)
+                  j=r.json()
+                  error=j.get('error',{})
+                  if r.status_code!=200:
+                      reasons=[d.get('reason') for d in error.get('details',[]) if isinstance(d,dict) and d.get('reason')]
+                      print(label+' HTTP '+str(r.status_code)+' '+str(error.get('status',''))+' reasons='+','.join(reasons))
+                      return None
+                  print(label+' HTTP 200')
+                  return j
+              except Exception as exc:
+                  print(label+' request unavailable: '+type(exc).__name__)
+                  return None
+          print('Build site key present:',bool(key and key!='recaptcha-site-key-pending-publish'))
+          base='https://firebaseappcheck.googleapis.com/v1/projects/'+number
+          ac=get('AppCheck registration',base+'/apps/'+app+'/recaptchaEnterpriseConfig')
+          if ac is not None:
+              print('AppCheck registered key present:',bool(ac.get('siteKey')))
+              print('Build key matches AppCheck registration:',ac.get('siteKey')==key)
+              print('AppCheck risk configuration present:',bool(ac.get('riskAnalysis')))
+              print('reCAPTCHA risk score threshold:',ac.get('riskAnalysis',{}).get('scoreThreshold','not returned'))
+          enf=get('AI Logic AppCheck enforcement',base+'/services/firebaseml.googleapis.com')
+          if enf is not None: print('AI Logic enforcement mode:',enf.get('enforcementMode','unknown'), 'replay protection:',enf.get('replayProtection','not returned'))
+          rk=get('reCAPTCHA key metadata','https://recaptchaenterprise.googleapis.com/v1/projects/'+project+'/keys/'+key)
+          if rk is not None:
+              android=rk.get('androidSettings',{})
+              print('reCAPTCHA Android key:',bool(android))
+              print('reCAPTCHA package permitted:',package in android.get('allowedPackageNames',[]))
+              print('reCAPTCHA allows all packages:',android.get('allowAllPackageNames',False))
+          for service in ['firebasevertexai.googleapis.com','generativelanguage.googleapis.com','firebaseappcheck.googleapis.com','recaptchaenterprise.googleapis.com']:
+              status=get('Service '+service,'https://serviceusage.googleapis.com/v1/projects/'+number+'/services/'+service)
+              if status is not None: print('Service '+service+' state:', status.get('state','unknown'))
+          billing=get('Billing state','https://cloudbilling.googleapis.com/v1/projects/'+project+'/billingInfo')
+          if billing is not None: print('Billing enabled:',billing.get('billingEnabled','unknown'))
+          ap=get('API key lookup','https://apikeys.googleapis.com/v2/keys:lookupKey', {'keyString':api_key})
+          if ap and ap.get('name'):
+              metadata=get('API key restrictions','https://apikeys.googleapis.com/v2/'+ap['name'])
+              if metadata:
+                  rr=metadata.get('restrictions',{})
+                  allowed=[x.get('service','') for x in rr.get('apiTargets',[])]
+                  print('AI Logic API permitted:',not allowed or 'firebasevertexai.googleapis.com' in allowed)
+                  print('AppCheck API permitted:',not allowed or 'firebaseappcheck.googleapis.com' in allowed)
+                  android=rr.get('androidKeyRestrictions',{}).get('allowedApplications',[])
+                  print('Android key restriction present:',bool(android))
+                  print('Android key package allowed:',not android or any(x.get('packageName')==package for x in android))
+                  print('Other client restriction:',any(k in rr for k in ['browserKeyRestrictions','serverKeyRestrictions','iosKeyRestrictions']))
+          sha=get('Firebase Android cert registration','https://firebase.googleapis.com/v1beta1/projects/'+project+'/androidApps/'+app+'/sha')
+          if sha:
+              expected='84c1f15953e00a3bb785bfdd0b9454664820f309ff4ef89024b83de16be66e84'
+              print('Permanent SHA256 registered:',any(x.get('shaHash','').replace(':','').lower()==expected for x in sha.get('certificates',[])))
+          print('READ_ONLY_AI_AUTH_AUDIT_FINISHED')
+          PY

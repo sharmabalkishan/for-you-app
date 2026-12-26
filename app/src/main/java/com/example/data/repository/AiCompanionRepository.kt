@@ -10,6 +10,7 @@ import com.example.data.model.PostComment
 import com.example.data.model.ShayariCategories
 import com.example.data.model.UserProfile
 import com.google.firebase.Firebase
+import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -105,6 +106,34 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    // Explicit attestation preflight prevents Firebase AI from silently falling back to an
+    // invalid placeholder token. Refresh at most once after a rejected cached token.
+    private suspend fun requireChatAttestation(forceRefresh: Boolean) {
+        try {
+            withTimeout(APP_CHECK_TIMEOUT_MS) {
+                val token = FirebaseAppCheck.getInstance().getAppCheckToken(forceRefresh).await()
+                check(token.token.isNotBlank()) { "Empty App Check token" }
+            }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            throw AiChatAttestationException(e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw AiChatAttestationException(e)
+        }
+    }
+
+    private suspend fun prepareChatAttestation() {
+        try {
+            requireChatAttestation(false)
+        } catch (e: AiChatAttestationException) {
+            if (AiChatAuthPolicy.isRateLimited(e)) throw e
+            Log.w(TAG, "AI chat cached attestation unavailable; requesting one refresh")
+            requireChatAttestation(true)
+        }
+    }
+
     fun observeAiMessages(userId: String, botId: String): Flow<List<AiMessage>> =
         db.collection("users").document(userId)
             .collection("aiChats").document(botId)
@@ -156,19 +185,35 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
         val requestText = "Previous conversation (context only):\n$transcript\n\nLatest user message:\n$clean"
 
         return try {
+            prepareChatAttestation()
             val primary = createModel("gemini-3.5-flash-lite", prompt)
             val fallback = createModel("gemini-3.8-flash", prompt)
-            val fullReply = runWithFallback(primary, fallback) { model ->
+            var receivedStreamText = false
+            suspend fun streamOnce(): String = runWithFallback(primary, fallback) { model ->
                 val acc = StringBuilder()
                 onPartialReply("")
                 model.generateContentStream(requestText).collect { chunk ->
                     val delta = chunk.text
                     if (!delta.isNullOrEmpty()) {
+                        receivedStreamText = true
                         acc.append(delta)
                         onPartialReply(acc.toString())
                     }
                 }
                 acc.toString().trim().ifBlank { throw IllegalStateException("AI returned an empty response.") }
+            }
+
+            // A user message was already saved once above. Only retry generation, not the write.
+            // Do not retry if streaming started or the service is rate-limiting.
+            val fullReply = try {
+                streamOnce()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (receivedStreamText || !AiChatAuthPolicy.isAuthenticationFailure(e) || AiChatAuthPolicy.isRateLimited(e)) throw e
+                Log.w(TAG, "AI chat rejected authentication; refreshing App Check once")
+                requireChatAttestation(true)
+                streamOnce()
             }
 
             if (fullReply.isBlank()) {
@@ -189,11 +234,12 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "AI companion error for $botId", e)
-            val reason = e.message.orEmpty().lowercase()
-            Result.failure(IllegalStateException(when {
-                "app check" in reason || "appcheck" in reason || "403" in reason -> "AI service authentication failed. Update For You and try again."
-                "quota" in reason || "429" in reason -> "Free AI limit reached. Try again later."
+            // Do not log tokens, raw chat content, or provider response bodies.
+            Log.e(TAG, "AI chat failed for $botId; category=${AiChatAuthPolicy.category(e)}")
+            Result.failure(IllegalStateException(when (AiChatAuthPolicy.category(e)) {
+                "AC-TOKEN" -> "App verification failed (AC-TOKEN). Reopen For You and try again."
+                "AI-403" -> "AI service rejected authentication (AI-403). Please report this code."
+                "AI-429" -> "Free AI limit reached. Try again later."
                 else -> "AI reply unavailable. Please try again shortly."
             }, e))
         }
@@ -384,6 +430,7 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
 
     companion object {
         private const val TAG = "AiCompanionRepo"
+        private const val APP_CHECK_TIMEOUT_MS = 20_000L
         private const val PRIMARY_TIMEOUT_MS = 25_000L
         private const val FALLBACK_TIMEOUT_MS = 35_000L
         private val TRANSIENT_REGEX = Regex("\\b(?:429|503|504)\\b")
