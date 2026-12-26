@@ -54,7 +54,7 @@ private fun storyLink(id:String)="https://for-you-f6027.web.app/story/"+id
 @OptIn(UnstableApi::class)
 @Composable
 fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:MainViewModel, repo:StoryV2Repository,
-    onClose:()->Unit,onOpen:(String)->Unit,onRepost:(String)->Unit,authors:List<String> = emptyList(),onOpenProfile:(String)->Unit = {}) {
+    onClose:()->Unit,onOpen:(String)->Unit,onRepost:(String)->Unit,authors:List<String> = emptyList(),onOpenProfile:(String)->Unit = {},initialShare:Boolean=false) {
     if(ids.isEmpty()){LaunchedEffect(Unit){onClose()};return}
     var index by rememberSaveable(ids){mutableIntStateOf(initialIndex.coerceIn(0,ids.lastIndex))}
     val id=ids[index]
@@ -64,7 +64,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
     var url by remember(id){mutableStateOf("")};var error by remember(id){mutableStateOf("")};var retry by remember(id){mutableIntStateOf(0)}
     var clock by remember{mutableLongStateOf(System.currentTimeMillis())};var progress by rememberSaveable(id){mutableFloatStateOf(0f)}
     var pressed by remember{mutableStateOf(false)};var muted by rememberSaveable{mutableStateOf(true)}
-    var shareSheet by remember{mutableStateOf(false)};var insights by remember{mutableStateOf(false)};var menu by remember{mutableStateOf(false)};var confirmDelete by remember{mutableStateOf(false)}
+    var shareSheet by remember{mutableStateOf(initialShare)};var insights by remember{mutableStateOf(false)};var menu by remember{mutableStateOf(false)};var confirmDelete by remember{mutableStateOf(false)}
     var burst by remember(id){mutableStateOf("")}
     LaunchedEffect(burst){if(burst.isNotBlank()){delay(850);burst=""}}
     var reply by rememberSaveable(id){mutableStateOf("")};var notice by remember{mutableStateOf("")};var sending by remember{mutableStateOf(false)}
@@ -121,7 +121,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
     val friendships by vm.friendshipsState.collectAsStateWithLifecycle()
     val friendIds=vm.friendUidsFrom(friendships)
     fun sendReply(note:String) {
-        val item=s?:return;if(note.isBlank()||sending)return
+        val item=s?:return;if(note.isBlank()||sending||!item.allowReplies)return
         sending=true;scope.launch{try{vm.chatRepo.sendStory(item.authorId,item,note,true,item.authorId in friendIds).getOrThrow();reply="";notice="Reply sent"}catch(e:CancellationException){throw e}catch(_:Exception){notice="Reply could not be sent"}finally{sending=false}}
     }
     fun external(copy:Boolean) {
@@ -186,8 +186,8 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
                 if(s.repostStoryId.isNotBlank())TextButton(onClick={onOpen(s.repostStoryId)}){Text("Open original story",color=Color.White)}
                 if(s.authorId==me.userId)Button(onClick={insights=true},modifier=Modifier.fillMaxWidth()){Text("${s.viewCount} viewers · ${s.shareCount} unique sharers")}
                 else {
-                    Row(verticalAlignment=Alignment.CenterVertically){OutlinedTextField(reply,{reply=it.take(1000)},placeholder={Text("Reply privately…",color=Color.LightGray)},modifier=Modifier.weight(1f),singleLine=true,colors=OutlinedTextFieldDefaults.colors(focusedTextColor=Color.White,unfocusedTextColor=Color.White));TextButton(onClick={sendReply(reply)},enabled=!sending&&reply.isNotBlank()){Text("Send",color=Color.White)}}
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){listOf("❤️","🔥","😍","😂","👏").forEach{emoji->TextButton(onClick={scope.launch{try{repo.react(s,me,emoji);burst=emoji;notice="Reaction sent";try{vm.chatRepo.sendStory(s.authorId,s,emoji,true,s.authorId in friendIds)}catch(e:CancellationException){throw e}catch(_:Exception){}}catch(e:CancellationException){throw e}catch(_:Exception){notice="Reaction failed"}}}){Text(emoji)}}}
+                    if(s.allowReplies) Row(verticalAlignment=Alignment.CenterVertically){OutlinedTextField(reply,{reply=it.take(1000)},placeholder={Text("Reply privately…",color=Color.LightGray)},modifier=Modifier.weight(1f),singleLine=true,colors=OutlinedTextFieldDefaults.colors(focusedTextColor=Color.White,unfocusedTextColor=Color.White));TextButton(onClick={sendReply(reply)},enabled=!sending&&reply.isNotBlank()){Text("Send",color=Color.White)}}
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){listOf("❤️","🔥","😍","😂","👏").forEach{emoji->TextButton(onClick={scope.launch{try{repo.react(s,me,emoji);burst=emoji;notice="Reaction sent";try{if(s.allowReplies)vm.chatRepo.sendStory(s.authorId,s,emoji,true,s.authorId in friendIds)}catch(e:CancellationException){throw e}catch(_:Exception){}}catch(e:CancellationException){throw e}catch(_:Exception){notice="Reaction failed"}}}){Text(emoji)}}}
                 }
                 if(s.allowShare)OutlinedButton(onClick={shareSheet=true},modifier=Modifier.fillMaxWidth()){Text("Share story",color=Color.White)}
                 if(notice.isNotBlank())Text(notice,color=Color.White)

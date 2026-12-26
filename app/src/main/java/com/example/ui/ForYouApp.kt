@@ -51,6 +51,7 @@ import org.json.JSONArray
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import com.example.ui.screens.stories.openStoryCameraGesture
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -125,8 +126,9 @@ sealed interface AppOverlay {
         val mediaType: String = "photo"
     ) : AppOverlay
     data class StoryViewer(val stories: List<Story>, val initialIndex: Int) : AppOverlay
-    data class StoryViewerV2(val ids: List<String>, val initialIndex: Int, val authors: List<String> = emptyList()) : AppOverlay
-    data class StoryComposerV2(val repostId: String = "") : AppOverlay
+    data class StoryViewerV2(val ids: List<String>, val initialIndex: Int, val authors: List<String> = emptyList(), val openShare:Boolean=false) : AppOverlay
+    data object StoryCamera : AppOverlay
+    data class StoryComposerV2(val repostId: String = "", val initialUri:String="", val initialVideo:Boolean=false, val textMode:Boolean=false, val autoSave:Boolean=false, val tone:Int=0,val allowReplies:Boolean=true) : AppOverlay
     data object Search : AppOverlay
     data object EditProfile : AppOverlay
     data object Settings : AppOverlay
@@ -149,8 +151,9 @@ private val overlayStackSaver = listSaver<SnapshotStateList<AppOverlay>, String>
             AppOverlay.CreatePost -> j.put("kind","create")
             is AppOverlay.NewPostDetails -> j.put("kind","postMedia").put("uris",JSONArray(route.mediaUris.map{it.toString()})).put("mediaType",route.mediaType)
             is AppOverlay.StoryViewer -> null // legacy viewer contains large in-memory data-URI stories; don't serialize those.
-            is AppOverlay.StoryViewerV2 -> j.put("kind","story").put("ids",JSONArray(route.ids)).put("index",route.initialIndex).put("authors",JSONArray(route.authors))
-            is AppOverlay.StoryComposerV2 -> j.put("kind","composer").put("id",route.repostId)
+            is AppOverlay.StoryViewerV2 -> j.put("kind","story").put("ids",JSONArray(route.ids)).put("index",route.initialIndex).put("authors",JSONArray(route.authors)).put("openShare",route.openShare)
+            AppOverlay.StoryCamera -> j.put("kind","storyCamera")
+            is AppOverlay.StoryComposerV2 -> j.put("kind","composer").put("id",route.repostId).put("uri",route.initialUri).put("video",route.initialVideo).put("textMode",route.textMode).put("autoSave",route.autoSave).put("tone",route.tone).put("allowReplies",route.allowReplies)
             AppOverlay.Search -> j.put("kind","search")
             AppOverlay.EditProfile -> j.put("kind","edit")
             AppOverlay.Settings -> j.put("kind","settings")
@@ -172,8 +175,9 @@ private val overlayStackSaver = listSaver<SnapshotStateList<AppOverlay>, String>
             when(j.getString("kind")){
                 "create" -> AppOverlay.CreatePost
                 "postMedia" -> AppOverlay.NewPostDetails(strings("uris").map(Uri::parse),j.optString("mediaType","photo"))
-                "story" -> AppOverlay.StoryViewerV2(strings("ids"),j.optInt("index"),strings("authors"))
-                "composer" -> AppOverlay.StoryComposerV2(j.optString("id"))
+                "story" -> AppOverlay.StoryViewerV2(strings("ids"),j.optInt("index"),strings("authors"),j.optBoolean("openShare"))
+                "storyCamera" -> AppOverlay.StoryCamera
+                "composer" -> AppOverlay.StoryComposerV2(j.optString("id"),j.optString("uri"),j.optBoolean("video"),j.optBoolean("textMode"),j.optBoolean("autoSave"),j.optInt("tone"),j.optBoolean("allowReplies",true))
                 "search" -> AppOverlay.Search
                 "edit" -> AppOverlay.EditProfile
                 "settings" -> AppOverlay.Settings
@@ -558,15 +562,19 @@ private fun ForYouMainShell(
                     is AppOverlay.StoryViewerV2 -> com.example.ui.screens.stories.StoryViewerV2Screen(
                         overlay.ids, overlay.initialIndex, me, viewModel, viewModel.storyV2Repo,
                         onClose = pop, onOpen = { id -> push(AppOverlay.StoryViewerV2(listOf(id),0)) },
-                        onRepost = { id -> push(AppOverlay.StoryComposerV2(id)) }, authors = overlay.authors,
+                        onRepost = { id -> push(AppOverlay.StoryComposerV2(id)) }, authors = overlay.authors, initialShare = overlay.openShare,
                         onOpenProfile = { uid ->
                             if (uid == me.userId) { backStack.clear(); currentTab = MainTab.PROFILE }
                             else push(AppOverlay.FriendProfile(uid))
                         }
                     )
+                    AppOverlay.StoryCamera -> com.example.ui.screens.stories.StoryCameraContainer(me,viewModel,onClose=pop,
+                        onStory={r->push(AppOverlay.StoryComposerV2(initialUri=r.uri,initialVideo=r.video,textMode=r.textMode,autoSave=r.autoSave,tone=r.tone,allowReplies=r.allowReplies))},
+                        onPost={uri,type->pop();push(AppOverlay.NewPostDetails(listOf(uri),type))})
                     is AppOverlay.StoryComposerV2 -> com.example.ui.screens.stories.StoryComposerScreen(
                         me,viewModel,viewModel.storyV2Repo,overlay.repostId,onBack=pop,
-                        onPublished={backStack.clear();currentTab=MainTab.HOME}
+                        onPublished={backStack.clear();currentTab=MainTab.HOME}, initialUri=overlay.initialUri, initialVideo=overlay.initialVideo, initialText=overlay.textMode, autoSave=overlay.autoSave, initialTone=overlay.tone, allowReplies=overlay.allowReplies,
+                        onPublishedForShare={id->backStack.clear();currentTab=MainTab.HOME;push(AppOverlay.StoryViewerV2(listOf(id),0,openShare=true))}
                     )
                     is AppOverlay.StoryViewer -> StoryViewerScreen(
                         stories = overlay.stories,
@@ -777,7 +785,7 @@ private fun ForYouMainShell(
                                     label = "tab_transition"
                                 ) { tab ->
                                     when (tab) {
-                                        MainTab.HOME, MainTab.CLIPS -> HomeScreen(
+                                        MainTab.HOME, MainTab.CLIPS -> Box(Modifier.fillMaxSize().openStoryCameraGesture(tab==MainTab.HOME){push(AppOverlay.StoryCamera)}) { HomeScreen(
                                             viewModel = viewModel,
                                             me = me,
                                             onCreatePost = { push(AppOverlay.CreatePost) },
@@ -794,10 +802,10 @@ private fun ForYouMainShell(
                                             openPostId = pendingPostId,
                                             onPostOpened = { pendingPostId = null },
                                             listState = if (tab == MainTab.CLIPS) clipsListState else homeListState,
-                                            onComposeStory = { push(AppOverlay.StoryComposerV2()) },
+                                            onComposeStory = { push(AppOverlay.StoryCamera) },
                                             onOpenStoryV2 = { stories,index -> push(AppOverlay.StoryViewerV2(stories.map { it.id },index,stories.map { it.authorId })) },
                                             clipsOnly = tab == MainTab.CLIPS
-                                        )
+                                        ) }
 
                                         MainTab.SEARCH -> SearchScreen(
                                             viewModel = viewModel, me = me, onBack = { currentTab = MainTab.HOME },
@@ -853,7 +861,7 @@ private fun ForYouMainShell(
                 text = {
                     androidx.compose.foundation.layout.Column {
                         androidx.compose.material3.TextButton(onClick = { showFeedCreatePicker = false; push(AppOverlay.CreatePost) }) { Text("Photo / media post") }
-                        androidx.compose.material3.TextButton(onClick = { showFeedCreatePicker = false; push(AppOverlay.StoryComposerV2()) }) { Text("Story") }
+                        androidx.compose.material3.TextButton(onClick = { showFeedCreatePicker = false; push(AppOverlay.StoryCamera) }) { Text("Story") }
                     }
                 },
                 confirmButton = {},

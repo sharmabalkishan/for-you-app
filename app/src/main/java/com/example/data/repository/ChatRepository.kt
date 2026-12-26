@@ -227,7 +227,7 @@ class ChatRepository(
     suspend fun sendStory(otherUid: String, story: StoryV2, note: String, reply: Boolean, isFriend: Boolean): Result<Unit> {
         val uid=try{requireUserId()}catch(e:Exception){return Result.failure(e)}
         return try {
-            check(story.isActive() && (reply || story.allowShare))
+            check(story.isActive() && (if(reply) story.allowReplies else story.allowShare))
             val chatId=ensureChat(otherUid,isFriend).getOrThrow()
             val chatRef=db.collection("chats").document(chatId);val message=chatRef.collection("messages").document()
             val batch=db.batch()

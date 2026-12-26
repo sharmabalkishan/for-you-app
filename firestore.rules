@@ -663,13 +663,13 @@ service cloud.firestore {
     }
     function validV2Draft(s) {
       return s.keys().hasAll(['authorId','authorName','authorUsername','authorAvatar','mediaType','fitMode','width','height','durationSec','audience','state','allowShare','allowReshare','mentionedUserIds','repostStoryId','viewCount','shareCount','createdAt']) &&
-        s.keys().hasOnly(['authorId','authorName','authorUsername','authorAvatar','mediaType','fitMode','width','height','durationSec','audience','state','allowShare','allowReshare','mentionedUserIds','repostStoryId','viewCount','shareCount','createdAt']) &&
+        s.keys().hasOnly(['authorId','authorName','authorUsername','authorAvatar','mediaType','fitMode','width','height','durationSec','audience','state','allowShare','allowReplies','allowReshare','mentionedUserIds','repostStoryId','viewCount','shareCount','createdAt']) &&
         s.authorId == request.auth.uid && s.state == 'draft' && s.createdAt == request.time &&
         isOptString(s,'authorName',80) && isOptString(s,'authorUsername',40) && isOptString(s,'authorAvatar',150000) &&
         s.mediaType in ['image','video','text'] && s.fitMode in ['contain','cover'] &&
         ((s.width == 720 && s.height == 1280) || (s.width == 1080 && s.height == 1920)) &&
         s.durationSec is int && ((s.mediaType == 'video' && s.durationSec >= 1 && s.durationSec <= 15) || (s.mediaType != 'video' && s.durationSec == 5)) &&
-        s.audience in ['public','followers','close_friends'] && s.allowShare is bool && s.allowReshare is bool &&
+        s.audience in ['public','followers','close_friends'] && s.allowShare is bool && s.allowReshare is bool && isOptBool(s,'allowReplies') &&
         s.mentionedUserIds is list && s.mentionedUserIds.size() <= 15 && isOptString(s,'repostStoryId',128) &&
         s.viewCount == 0 && s.shareCount == 0;
     }
@@ -781,7 +781,7 @@ service cloud.firestore {
         v2Live(s) && v2Audience(s,m.senderId) &&
         !exists(/databases/$(database)/documents/users/$(s.authorId)/blockedUsers/$(m.senderId)) &&
         s.authorId == m.storyShare.storyAuthorId && s.expiresAt == m.storyShare.storyExpiresAt && s.audience == m.storyShare.audience &&
-        ((m.type == 'story_reply' && m.receiverId == s.authorId) ||
+        ((m.type == 'story_reply' && m.receiverId == s.authorId && (!('allowReplies' in s) || s.allowReplies == true)) ||
          (m.type == 'story_share' && s.allowShare == true && v2CanRead(s,m.receiverId)));
     }
 
