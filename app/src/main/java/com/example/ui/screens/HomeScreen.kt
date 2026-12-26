@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.gestures.ScrollableDefaults
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -336,7 +339,8 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 600.dp),
-            contentPadding = PaddingValues(bottom = 16.dp),
+            contentPadding = PaddingValues(bottom = if(clipsOnly) 0.dp else 16.dp),
+            flingBehavior = if(clipsOnly) rememberSnapFlingBehavior(lazyListState=listState) else ScrollableDefaults.flingBehavior(),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             if (!clipsOnly) item(key = "feed_story_tray") {
@@ -437,7 +441,9 @@ fun HomeScreen(
                                 viewer = me,
                                 isSaved = post.id in savedIds,
                                 viewModel = viewModel,
-                                autoPlayVideo = !mediaObscured && primaryVideoId == post.id,
+                                autoPlayVideo = !mediaObscured && lifecycleState == Lifecycle.State.RESUMED && primaryVideoId == post.id,
+                                cardModifier = if(clipsOnly) Modifier.fillParentMaxHeight() else Modifier,
+                                clipPage = clipsOnly,
                                 onPostTapped = { openedPost = post },
                                 onOpenComments = { commentTargetPost = post },
                                 onOpenProfile = { onOpenProfile(post.authorId) },
@@ -663,7 +669,9 @@ fun PostFeedCard(
     isFollowing: Boolean = false,
     authorEntry: com.example.data.model.DirectoryEntry? = null,
     onMention: (String) -> Unit = {},
-    onHashtag: (String) -> Unit = {}
+    onHashtag: (String) -> Unit = {},
+    cardModifier:Modifier=Modifier,
+    clipPage:Boolean=false
 ) {
     if (!FeedMediaPolicy.hasSupportedMedia(post.mediaType, post.mediaUrls)) return
     val scope = rememberCoroutineScope()
@@ -773,8 +781,9 @@ fun PostFeedCard(
         label = "heartScale"
     )
 
+    val videoActive=autoPlayVideo&&!menuExpanded&&!showLikes&&!showPostReactionPicker
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = cardModifier.fillMaxWidth(),
         color = Color.White
     ) {
         Column {
@@ -903,11 +912,11 @@ fun PostFeedCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(mediaRatio)
-                        .pointerInput(post.id, isLiked, likeInFlight, autoPlayVideo) {
+                        .then(if(clipPage) Modifier.weight(1f) else Modifier.aspectRatio(mediaRatio))
+                        .pointerInput(post.id, isLiked, likeInFlight, videoActive) {
                             detectTapGestures(
                                 onTap = {
-                                    if (post.mediaType == "video" && autoPlayVideo) videoMuted = !videoMuted
+                                    if (post.mediaType == "video" && videoActive) videoMuted = !videoMuted
                                     else onPostTapped()
                                 },
                                 onDoubleTap = { if (!isLiked) performLike(); showHeart = true }
@@ -916,7 +925,7 @@ fun PostFeedCard(
                 ) {
                     HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
                         if (post.mediaType == "video") {
-                            if (autoPlayVideo && page == pagerState.currentPage) {
+                            if (videoActive && page == pagerState.currentPage) {
                                 InlineFeedVideo(post.mediaUrls[page], muted = videoMuted, paused = videoPaused,
                                     modifier = Modifier.fillMaxSize(), onVideoRatio = { aspectRatios[page] = it })
                             } else Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
@@ -934,7 +943,7 @@ fun PostFeedCard(
                             }
                         )
                     }
-                    if (post.mediaType == "video" && autoPlayVideo) {
+                    if (post.mediaType == "video" && videoActive) {
                         Row(Modifier.align(Alignment.BottomEnd).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             IconButton(onClick = { videoPaused = !videoPaused }, modifier = Modifier.size(44.dp).clip(CircleShape).background(Color.Black.copy(alpha = .55f))) {
                                 Icon(if (videoPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, if (videoPaused) "Play" else "Pause", tint = Color.White, modifier = Modifier.size(20.dp))
@@ -1064,6 +1073,8 @@ fun PostFeedCard(
                     androidx.compose.foundation.text.ClickableText(
                         text = richCaption,
                         style = MaterialTheme.typography.bodyMedium.copy(color = SoftLoveDarkText),
+                        maxLines = if(clipPage) (if(expandedCaption) 5 else 2) else Int.MAX_VALUE,
+                        overflow = TextOverflow.Ellipsis,
                         onClick = { offset ->
                             val annotation = richCaption.getStringAnnotations(offset, offset).firstOrNull()
                             when (annotation?.tag) {

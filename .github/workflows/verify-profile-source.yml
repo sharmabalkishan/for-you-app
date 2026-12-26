@@ -1,7 +1,7 @@
 name: For You profile source checks (no APK upload)
 on:
   push:
-    branches: [feat/for-you-instagram-profile-parity, feat/for-you-feed-engagement-v14, feat/for-you-story-viewer-v15, feat/for-you-social-interactions-v16]
+    branches: [feat/for-you-instagram-profile-parity, feat/for-you-feed-engagement-v14, feat/for-you-story-viewer-v15, feat/for-you-social-interactions-v16, feat/for-you-story-archive-v17]
   workflow_dispatch:
 permissions:
   contents: read
@@ -39,3 +39,11 @@ jobs:
           node-version: '22'
       - run: npm install --no-save firebase-tools @firebase/rules-unit-testing firebase
       - run: npx firebase emulators:exec --only firestore --project demo-no-project "node --test firestore.test.js"
+  media-relay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - run: deno check supabase/functions/story-media-v2/index.ts
