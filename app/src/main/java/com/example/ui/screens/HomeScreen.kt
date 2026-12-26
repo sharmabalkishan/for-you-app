@@ -50,6 +50,14 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.example.core.FeedEngagement
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -146,9 +154,7 @@ fun HomeScreen(
     val postsState by viewModel.feedPostsState.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val refreshGeneration by viewModel.feedRefreshGeneration.collectAsStateWithLifecycle()
-    val followRepo = remember(viewModel) { com.example.data.repository.FollowRepository(viewModel.socialRepo.firestoreDb) }
-    val followingFlow = remember(me.userId, refreshGeneration) { followRepo.ids(me.userId, "following") }
-    val followingIds by followingFlow.collectAsStateWithLifecycle(initialValue = null)
+    val followingIds by viewModel.followingIdsState.collectAsStateWithLifecycle()
     val stories by viewModel.storiesState.collectAsStateWithLifecycle()
     val storyError by viewModel.storyError.collectAsStateWithLifecycle()
     val savedIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
@@ -436,6 +442,7 @@ fun HomeScreen(
                                 onHashtag = { selectedHashtag = it },
                                 hasActiveStory = post.authorId in activeStoryAuthors,
                                 isFollowing = post.authorId in followingIds.orEmpty(),
+                                authorEntry = directory.firstOrNull { it.userId == post.authorId },
                                 storySeen = post.authorId in activeStoryAuthors && !hasUnseen(post.authorId),
                                 onOpenAuthorAvatar = { if (!openAuthorStory(post.authorId)) onOpenProfile(post.authorId) },
                                 onCopyLink = {
@@ -623,6 +630,17 @@ fun HomeScreen(
 }
 
 @Composable
+private fun FeedCountAction(icon: ImageVector, label: String, count: Long, modifier: Modifier,
+                            tint: Color = SoftLoveDarkText, enabled: Boolean = true, onClick: () -> Unit) {
+    Row(modifier.height(48.dp).clickable(enabled = enabled, onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Icon(icon, label, tint = if (enabled) tint else SoftLoveSecondaryText, modifier = Modifier.size(23.dp))
+        Text(FeedEngagement.compact(count), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+            color = if (enabled) tint else SoftLoveSecondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
 fun PostFeedCard(
     post: Post,
     viewer: UserProfile,
@@ -640,6 +658,7 @@ fun PostFeedCard(
     autoPlayVideo: Boolean = false,
     storySeen: Boolean = false,
     isFollowing: Boolean = false,
+    authorEntry: com.example.data.model.DirectoryEntry? = null,
     onMention: (String) -> Unit = {},
     onHashtag: (String) -> Unit = {}
 ) {
@@ -665,6 +684,36 @@ fun PostFeedCard(
 
     val isLiked = optimisticLiked ?: serverLiked
     val displayLikeCount = (optimisticCount ?: post.likesCount).coerceAtLeast(0L)
+
+    val repostIds by viewModel.repostIdsState.collectAsStateWithLifecycle()
+    val serverReposted = post.id in repostIds.orEmpty()
+    var pendingRepost by remember(post.id, viewer.userId) { mutableStateOf<Boolean?>(null) }
+    var repostBusy by remember(post.id, viewer.userId) { mutableStateOf(false) }
+    val displayReposted = pendingRepost ?: serverReposted
+    val displayRepostCount = (post.repostCount + when {
+        displayReposted && !serverReposted -> 1L
+        !displayReposted && serverReposted -> -1L
+        else -> 0L
+    }).coerceAtLeast(0L)
+    LaunchedEffect(serverReposted, pendingRepost, repostBusy) {
+        if (!repostBusy && serverReposted == pendingRepost) pendingRepost = null
+    }
+    val performRepost: () -> Unit = {
+        if (!repostBusy && pendingRepost == null && repostIds != null && post.audience == "public") {
+            val desired = !displayReposted
+            pendingRepost = desired
+            repostBusy = true
+            scope.launch {
+                viewModel.profileRepo.setRepost(viewer.userId, post, desired)
+                    .onSuccess { viewModel.showToast(if (desired) "Reposted to profile" else "Repost removed") }
+                    .onFailure { pendingRepost = null; viewModel.showToast(it.localizedMessage ?: "Could not update repost.") }
+                repostBusy = false
+                // Recover if a listener is disconnected after the transaction completes.
+                delay(3500)
+                if (pendingRepost == desired) pendingRepost = null
+            }
+        }
+    }
     var menuExpanded by remember { mutableStateOf(false) }
     var showLikes by remember(post.id) { mutableStateOf(false) }
     var showPostReactionPicker by remember { mutableStateOf(false) }
@@ -753,26 +802,26 @@ fun PostFeedCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (post.location.isNotBlank()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                    val audio = listOf(post.audioArtist, post.audioTitle).filter { it.isNotBlank() }.joinToString(" · ")
+                    val audioInfo = audio.ifBlank { if (post.mediaType == "video") "Video audio" else "" }
+                    val subtitle = audioInfo.ifBlank { post.location }
+                    if (subtitle.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                             Icon(
-                                imageVector = Icons.Filled.LocationOn,
-                                contentDescription = null,
+                                imageVector = if (audioInfo.isNotBlank()) Icons.Filled.MusicNote else Icons.Filled.LocationOn,
+                                contentDescription = if (audioInfo.isNotBlank()) "Audio" else "Location",
                                 tint = SoftLovePrimaryPink,
-                                modifier = Modifier.size(12.dp)
+                                modifier = Modifier.size(13.dp)
                             )
-                            Text(
-                                text = post.location,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SoftLoveSecondaryText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = SoftLoveSecondaryText,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
-                if (isFollowing) Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFF5F1EF)) {
-                    Text("Following", color = SoftLoveDarkText, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
+                if (post.authorId != viewer.userId && authorEntry != null) {
+                    ProfileFollowButton(viewModel, viewer.userId, authorEntry, compact = true)
+                } else if (isFollowing && post.authorId != viewer.userId) {
+                    Text("Following", color = SoftLoveSecondaryText, fontSize = 11.sp)
                 }
                 Box {
                     IconButton(onClick = { menuExpanded = true }) {
@@ -830,7 +879,7 @@ fun PostFeedCard(
             if (post.mediaUrls.isNotEmpty()) {
                 val pagerState = rememberPagerState(pageCount = { post.mediaUrls.size })
                 val aspectRatios = remember(post.id, post.mediaUrls) { mutableStateMapOf<Int, Float>() }
-                val mediaRatio = if (post.mediaType == "video") 4f / 5f else aspectRatios[pagerState.currentPage] ?: 1f
+                val mediaRatio = aspectRatios[pagerState.currentPage] ?: if (post.mediaType == "video") 4f / 5f else 1f
                 var videoMuted by remember(post.id, autoPlayVideo) { mutableStateOf(true) }
                 var videoPaused by remember(post.id, autoPlayVideo) { mutableStateOf(false) }
                 Box(
@@ -850,9 +899,11 @@ fun PostFeedCard(
                     HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
                         if (post.mediaType == "video") {
                             if (autoPlayVideo && page == pagerState.currentPage) {
-                                InlineFeedVideo(post.mediaUrls[page], muted = videoMuted, paused = videoPaused, modifier = Modifier.fillMaxSize())
+                                InlineFeedVideo(post.mediaUrls[page], muted = videoMuted, paused = videoPaused,
+                                    modifier = Modifier.fillMaxSize(), onVideoRatio = { aspectRatios[page] = it })
                             } else Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-                                Text("▶ Play clip", color = Color.White, fontWeight = FontWeight.Bold)
+                                if (post.thumbnailUrl.isNotBlank()) MediaImage(mediaUrl = post.thumbnailUrl, contentDescription = "Video preview", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                                Icon(Icons.Filled.PlayArrow, "Play clip", tint = Color.White, modifier = Modifier.size(44.dp))
                             }
                         } else MediaImage(
                             mediaUrl = post.mediaUrls[page],
@@ -866,9 +917,13 @@ fun PostFeedCard(
                         )
                     }
                     if (post.mediaType == "video" && autoPlayVideo) {
-                        Row(Modifier.align(Alignment.BottomEnd).padding(6.dp).clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = .65f))) {
-                            TextButton(onClick = { videoPaused = !videoPaused }) { Text(if (videoPaused) "Play" else "Pause", color = Color.White) }
-                            TextButton(onClick = { videoMuted = !videoMuted }) { Text(if (videoMuted) "Unmute" else "Mute", color = Color.White) }
+                        Row(Modifier.align(Alignment.BottomEnd).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            IconButton(onClick = { videoPaused = !videoPaused }, modifier = Modifier.size(44.dp).clip(CircleShape).background(Color.Black.copy(alpha = .55f))) {
+                                Icon(if (videoPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, if (videoPaused) "Play" else "Pause", tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(onClick = { videoMuted = !videoMuted }, modifier = Modifier.size(44.dp).clip(CircleShape).background(Color.Black.copy(alpha = .55f))) {
+                                Icon(if (videoMuted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, if (videoMuted) "Unmute" else "Mute", tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
                         }
                     }
                     if (showHeart) Icon(Icons.Filled.Favorite, contentDescription = "Liked", tint = Color.White,
@@ -896,75 +951,48 @@ fun PostFeedCard(
                 }
             }
 
-            // BOTTOM: Action row + counts + caption + comment preview
+            // Compact, readable engagement row. Counts are live; no synthetic metrics.
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("like_post_button_${post.id}")
-                        .pointerInput(post.id, isLiked, likeInFlight) {
-                            detectTapGestures(
-                                onTap = { performLike() },
-                                onLongPress = { showPostReactionPicker = true }
-                            )
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        contentDescription = if (isLiked) "Unlike" else "Like",
-                        tint = if (isLiked) SoftLoveDeepPink else SoftLoveDarkText,
-                        modifier = Modifier.size(24.dp).scale(heartScale)
-                    )
-                }
-                IconButton(onClick = onOpenComments) {
-                    Icon(
-                        imageVector = Icons.Filled.ChatBubbleOutline,
-                        contentDescription = "Comments",
-                        tint = SoftLoveDarkText,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                IconButton(onClick = onShare) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "Share",
-                        tint = SoftLoveDarkText,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                IconButton(
-                    onClick = {
-                        performSave()
+                Row(Modifier.weight(1f).height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier.size(width = 32.dp, height = 48.dp)
+                            .testTag("like_post_button_${post.id}")
+                            .combinedClickable(enabled = !likeInFlight, onClick = performLike, onLongClick = { showPostReactionPicker = true }),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Icon(if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                            if (isLiked) "Unlike" else "Like",
+                            tint = if (isLiked) SoftLoveDeepPink else SoftLoveDarkText,
+                            modifier = Modifier.size(24.dp).scale(heartScale))
                     }
-                ) {
-                    Icon(
-                        imageVector = if (displaySaved) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                        contentDescription = "Save post",
-                        tint = if (displaySaved) SoftLoveDeepPink else SoftLoveDarkText,
-                        modifier = Modifier.size(23.dp)
-                    )
+                    Text(FeedEngagement.compact(displayLikeCount), fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp, color = SoftLoveDarkText, maxLines = 1,
+                        modifier = Modifier.clickable { showLikes = true })
+                }
+                FeedCountAction(Icons.Filled.ChatBubbleOutline, "Comments", post.commentsCount,
+                    Modifier.weight(1f), onClick = onOpenComments)
+                FeedCountAction(Icons.Filled.Repeat, if (displayReposted) "Remove repost" else "Repost",
+                    displayRepostCount, Modifier.weight(1f),
+                    tint = if (displayReposted) SoftLoveDeepPink else SoftLoveDarkText,
+                    enabled = post.audience == "public" && repostIds != null && !repostBusy && pendingRepost == null,
+                    onClick = performRepost)
+                FeedCountAction(Icons.AutoMirrored.Filled.Send, "Send post", post.shareCount,
+                    Modifier.weight(1f), enabled = post.audience != "private", onClick = onShare)
+                IconButton(onClick = performSave, enabled = !saveInFlight, modifier = Modifier.size(44.dp)) {
+                    Icon(if (displaySaved) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                        if (displaySaved) "Remove bookmark" else "Save post",
+                        tint = if (displaySaved) SoftLoveDeepPink else SoftLoveDarkText, modifier = Modifier.size(24.dp))
                 }
             }
 
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 11.dp, end = 11.dp, bottom = 9.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 11.dp, end = 11.dp, bottom = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = "$displayLikeCount ${if (displayLikeCount == 1L) "like" else "likes"}",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = SoftLoveDarkText,
-                    modifier = Modifier.clickable { showLikes = true }
-                )
                 if (showPostReactionPicker) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1345,12 +1373,9 @@ internal fun PostShareSheet(post: Post, me: UserProfile, viewModel: MainViewMode
     val blockedUsers by viewModel.blockedUsersState.collectAsStateWithLifecycle()
     val friendUids = remember(friendships) { viewModel.friendUidsFrom(friendships) }
     val blockedUids = remember(blockedUsers) { blockedUsers.map { it.blockedUid }.toSet() }
-    val followRepo = remember(viewModel) { com.example.data.repository.FollowRepository(viewModel.socialRepo.firestoreDb) }
-    val followingFlow = remember(me.userId) { followRepo.ids(me.userId, "following") }
-    val follows by followingFlow.collectAsStateWithLifecycle(initialValue = null)
-    val profileRepo=remember(viewModel){com.example.data.repository.ProfileRepository(viewModel.socialRepo.firestoreDb)}
-    val repostFlow=remember(me.userId){profileRepo.repostIds(me.userId)}
-    val reposted by repostFlow.collectAsStateWithLifecycle(initialValue=null)
+    val follows by viewModel.followingIdsState.collectAsStateWithLifecycle()
+    val profileRepo=viewModel.profileRepo
+    val reposted by viewModel.repostIdsState.collectAsStateWithLifecycle()
         var query by remember(post.id) { mutableStateOf("") }
         var sending by remember(post.id) { mutableStateOf(false) }
         val chats by viewModel.chatsState.collectAsStateWithLifecycle()
@@ -1386,7 +1411,7 @@ internal fun PostShareSheet(post: Post, me: UserProfile, viewModel: MainViewMode
                         }
                     }
                 }
-                if(post.audience=="public")TextButton(enabled=!sending&&reposted!=null,onClick={sending=true;scope.launch{profileRepo.toggleRepost(me.userId,post).onSuccess{viewModel.showToast(if(post.id in reposted.orEmpty())"Repost removed" else "Reposted to profile");onDismiss()}.onFailure{viewModel.showToast(it.message?:"Could not repost")};sending=false}}){Text(if(post.id in reposted.orEmpty())"Remove repost" else "Repost to profile")}
+                if(post.audience=="public")TextButton(enabled=!sending&&reposted!=null,onClick={val desired=post.id !in reposted.orEmpty();sending=true;scope.launch{profileRepo.setRepost(me.userId,post,desired).onSuccess{viewModel.showToast(if(desired)"Reposted to profile" else "Repost removed");onDismiss()}.onFailure{viewModel.showToast(it.message?:"Could not repost")};sending=false}}){Text(if(post.id in reposted.orEmpty())"Remove repost" else "Repost to profile")}
                 TextButton(onClick = {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("For You Post", url)); viewModel.showToast("Link copied")

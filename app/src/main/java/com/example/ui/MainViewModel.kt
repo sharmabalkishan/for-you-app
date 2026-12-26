@@ -152,6 +152,21 @@ class MainViewModel(
     val savedPostIdsState: StateFlow<Set<String>> =
         refreshGeneration.flatMapLatest { socialRepo.observeSavedPostIds(currentUserId) }.toSafeStateFlow("SavedPosts", emptySet())
 
+    val profileRepo = com.example.data.repository.ProfileRepository(socialRepo.firestoreDb)
+    val followRepo = com.example.data.repository.FollowRepository(socialRepo.firestoreDb)
+    val repostIdsState: StateFlow<Set<String>?> = refreshGeneration.flatMapLatest {
+        profileRepo.repostIds(currentUserId)
+    }.toSafeStateFlow("Reposts", null)
+    val followingIdsState: StateFlow<Set<String>?> = refreshGeneration.flatMapLatest {
+        followRepo.ids(currentUserId, "following")
+    }.toSafeStateFlow("Following", null)
+    // One shared relationship listener per distinct author, released when not displayed.
+    private val followStates = mutableMapOf<String, StateFlow<String?>>()
+    fun followRelationshipState(target: String): StateFlow<String?> = followStates.getOrPut(target) {
+        refreshGeneration.flatMapLatest { followRepo.relationship(currentUserId, target) }
+            .toSafeStateFlow("Follow relationship", null)
+    }
+
     val likedPostIdsState: StateFlow<Set<String>> =
         combine(feedPostsState, feedFriendIdsState) { state, uids ->
             (state as? UiState.Success)?.data.orEmpty().filter {

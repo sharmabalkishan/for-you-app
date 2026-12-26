@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.ProfileLinks
 import com.example.data.model.*
@@ -89,23 +90,30 @@ import com.google.zxing.qrcode.QRCodeWriter
     }
 }
 
-@Composable internal fun ProfileFollowButton(vm:MainViewModel,viewer:String,entry:DirectoryEntry,modifier:Modifier=Modifier){
-    val repo=remember(vm){FollowRepository(vm.socialRepo.firestoreDb)};val scope=rememberCoroutineScope()
-    val flow=remember(viewer,entry.userId){repo.relationship(viewer,entry.userId)}
-    val actual by flow.collectAsStateWithLifecycle(initialValue=null)
+@Composable internal fun ProfileFollowButton(vm:MainViewModel,viewer:String,entry:DirectoryEntry,modifier:Modifier=Modifier,compact:Boolean=false){
+    val repo=vm.followRepo;val scope=rememberCoroutineScope()
+    val flow=remember(vm,viewer,entry.userId){vm.followRelationshipState(entry.userId)}
+    val actual by flow.collectAsStateWithLifecycle()
     var optimistic by remember(entry.userId){mutableStateOf<String?>(null)}
     var busy by remember(entry.userId){mutableStateOf(false)}
     val state=optimistic?:actual
     LaunchedEffect(actual,busy){if(!busy&&actual==optimistic)optimistic=null}
     if(viewer==entry.userId)return
-    Button(onClick={
-        if(busy||actual==null)return@Button
+    val action: () -> Unit = action@{
+        if(busy||actual==null)return@action
         val next=if(state=="following"||state=="requested")"none" else if(entry.privateProfile)"requested" else "following"
         busy=true;optimistic=next
         scope.launch{try{val result=if(next=="none")repo.remove(viewer,entry.userId)else repo.follow(viewer,entry.userId,entry.privateProfile);result.onFailure{optimistic=null;vm.showToast(it.message?:"Follow action failed")}}
             finally{busy=false};delay(2500);optimistic=null}
-    },modifier=modifier,enabled=!busy&&actual!=null,colors=ButtonDefaults.buttonColors(containerColor=if(state=="following")Color(0xFF6F5965)else ProfileAccent)){
-        Text(when(state){"following"->"Following";"requested"->"Requested";null->"Loading";else->"Follow"})
+    }
+    val title=when(state){"following"->"Following";"requested"->"Requested";null->"Loading";else->"Follow"}
+    if(compact){
+        TextButton(onClick=action, modifier=modifier, enabled=!busy&&actual!=null,
+            colors=ButtonDefaults.textButtonColors(contentColor=if(state=="none")ProfileAccent else Color(0xFF6F5965))){
+            Text(title, fontSize=12.sp, fontWeight=FontWeight.SemiBold, maxLines=1)
+        }
+    }else Button(onClick=action,modifier=modifier,enabled=!busy&&actual!=null,colors=ButtonDefaults.buttonColors(containerColor=if(state=="following")Color(0xFF6F5965)else ProfileAccent)){
+        Text(title)
     }
 }
 

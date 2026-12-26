@@ -47,9 +47,7 @@ fun PostDetailScreen(postId: String, me: UserProfile, viewModel: MainViewModel, 
     val blocked by viewModel.blockedUsersState.collectAsStateWithLifecycle()
     val saved by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
     val directory by viewModel.directoryState.collectAsStateWithLifecycle()
-    val followRepo = remember(viewModel) { com.example.data.repository.FollowRepository(viewModel.socialRepo.firestoreDb) }
-    val followingSource = remember(me.userId) { followRepo.ids(me.userId, "following") }
-    val following by followingSource.collectAsStateWithLifecycle(initialValue = null)
+    val following by viewModel.followingIdsState.collectAsStateWithLifecycle()
     val stories by viewModel.storiesState.collectAsStateWithLifecycle()
     val friendIds = remember(friends) { viewModel.friendUidsFrom(friends) }
     val v2Source = remember(me.userId, friendIds) { viewModel.storyV2Repo.observeTray(me.userId, friendIds) }
@@ -102,6 +100,7 @@ fun PostDetailScreen(postId: String, me: UserProfile, viewModel: MainViewModel, 
                     },
                     onShare = { share = true }, onReport = { report = true }, onDelete = { delete = true },
                     isFollowing = post.authorId in following.orEmpty(),
+                    authorEntry = directory.firstOrNull { it.userId == post.authorId },
                     onMention = { handle -> directory.firstOrNull { it.username.equals(handle, true) }?.let { onOpenProfile(it.userId) } ?: viewModel.showToast("Profile unavailable") },
                     hasActiveStory = activeV2.any { it.authorId == post.authorId } || activeLegacy.any { it.authorId == post.authorId },
                     onOpenAuthorAvatar = {

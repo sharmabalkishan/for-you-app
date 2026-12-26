@@ -18,6 +18,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -26,7 +27,8 @@ import androidx.media3.ui.PlayerView
 /** Composed only for the chosen in-view card. Fully releases when scrolled away. */
 @OptIn(UnstableApi::class)
 @Composable
-internal fun InlineFeedVideo(url: String, muted: Boolean, paused: Boolean, modifier: Modifier = Modifier) {
+internal fun InlineFeedVideo(url: String, muted: Boolean, paused: Boolean, modifier: Modifier = Modifier, onVideoRatio: (Float) -> Unit = {}) {
+    val latestRatioCallback by rememberUpdatedState(onVideoRatio)
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     var foreground by remember(owner) { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
@@ -57,6 +59,12 @@ internal fun InlineFeedVideo(url: String, muted: Boolean, paused: Boolean, modif
                 val listener = object : Player.Listener {
                     override fun onPlaybackStateChanged(state: Int) { ready = state == Player.STATE_READY }
                     override fun onPlayerError(error: PlaybackException) { failed = true }
+                    override fun onVideoSizeChanged(videoSize: VideoSize) {
+                        if (videoSize.width > 0 && videoSize.height > 0) {
+                            val ratio = videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio / videoSize.height
+                            if (ratio.isFinite() && ratio > 0f) latestRatioCallback(ratio.coerceIn(0.5f, 2.4f))
+                        }
+                    }
                 }
                 player.addListener(listener)
                 player.prepare()
