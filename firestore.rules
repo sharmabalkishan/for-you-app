@@ -1164,19 +1164,23 @@ service cloud.firestore {
     }
     function validInboxNoteDraft(data) {
       return data.keys().hasAll(['text','track','artist','state','createdAt']) &&
-        data.keys().hasOnly(['text','track','artist','state','createdAt']) &&
+        data.keys().hasOnly(['text','track','artist','state','createdAt','audience']) &&
+        (!('audience' in data) || data.audience in ['friends','mutual_followers']) &&
         data.text is string && data.text.size() <= 60 &&
         data.track is string && data.track.size() <= 100 &&
         data.artist is string && data.artist.size() <= 100 &&
         (data.text.size() > 0 || data.track.size() > 0) &&
         data.state == 'draft' && data.createdAt == request.time;
     }
+    function noteMutual(uid,viewer) { return v2Follower(uid,viewer) && v2Follower(viewer,uid); }
     match /inboxNotes/{uid} {
-      allow get: if isOwner(uid) || (isSignedIn() && v2Friend(uid,request.auth.uid) &&
+      allow get: if isOwner(uid) || (isSignedIn() &&
         !exists(/databases/$(database)/documents/users/$(uid)/blockedUsers/$(request.auth.uid)) &&
         !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blockedUsers/$(uid)) &&
-        (!exists(/databases/$(database)/documents/inboxNotes/$(uid)) ||
-          (existing().state == 'active' && existing().expiresAt > request.time)));
+        ((!exists(/databases/$(database)/documents/inboxNotes/$(uid)) && (v2Friend(uid,request.auth.uid) || noteMutual(uid,request.auth.uid))) ||
+          (exists(/databases/$(database)/documents/inboxNotes/$(uid)) && v2Live(existing()) &&
+          ((existing().get('audience','friends')=='friends' && v2Friend(uid,request.auth.uid)) ||
+           (existing().get('audience','friends')=='mutual_followers' && noteMutual(uid,request.auth.uid))))));
       allow create: if isOwner(uid) && validInboxNoteDraft(incoming());
       allow update: if isOwner(uid) && (validInboxNoteDraft(incoming()) ||
         (existing().state == 'draft' && incoming().state == 'active' &&

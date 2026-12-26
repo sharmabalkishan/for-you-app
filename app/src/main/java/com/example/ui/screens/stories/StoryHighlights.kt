@@ -25,6 +25,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.media3.common.Player
+import kotlinx.coroutines.delay
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -69,8 +76,16 @@ fun StoryHighlightsRow(repo:StoryV2Repository,uid:String,author:String,isFriend:
     }
 }
 
-@Composable private fun HighlightImage(url:String,modifier:Modifier,scale:ContentScale){
-    AsyncImage(model=ImageRequest.Builder(LocalContext.current).data(url).diskCachePolicy(CachePolicy.DISABLED).memoryCachePolicy(CachePolicy.DISABLED).build(),contentDescription="Story highlight",modifier=modifier,contentScale=scale)
+@Composable private fun HighlightImage(url:String,modifier:Modifier,scale:ContentScale,onReady:()->Unit={},onFailure:()->Unit={}){
+    AsyncImage(model=ImageRequest.Builder(LocalContext.current).data(url).diskCachePolicy(CachePolicy.DISABLED).memoryCachePolicy(CachePolicy.DISABLED).build(),contentDescription="Story highlight",modifier=modifier,contentScale=scale,onSuccess={onReady()},onError={onFailure()})
+}
+@Composable private fun PauseSavedStoryOnBackground(player:ExoPlayer?){
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(player,lifecycle){
+        val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_PAUSE||event==Lifecycle.Event.ON_STOP)player?.pause()}
+        lifecycle.addObserver(observer)
+        onDispose{lifecycle.removeObserver(observer)}
+    }
 }
 
 @OptIn(UnstableApi::class)
@@ -81,19 +96,38 @@ fun StoryHighlightsRow(repo:StoryV2Repository,uid:String,author:String,isFriend:
     var name by remember(id){mutableStateOf(album)}
     val flow=remember(id){repo.observeHighlight(id)};val highlight by flow.collectAsStateWithLifecycle(initialValue=null)
     val item=highlight?.takeIf{it.state=="active"}
-    var url by remember(id){mutableStateOf("")};var error by remember(id){mutableStateOf(false)};var confirm by remember{mutableStateOf(false)}
+    var url by remember(id){mutableStateOf("")};var error by remember(id){mutableStateOf(false)};var confirm by remember(id){mutableStateOf(false)}
+    var ready by remember(id){mutableStateOf(false)};var held by remember(id){mutableStateOf(false)};var mediaRetry by remember(id){mutableIntStateOf(0)}
+    var progress by remember(id){mutableFloatStateOf(0f)}
     val context=LocalContext.current;val scope=rememberCoroutineScope()
-    LaunchedEffect(item?.id){url="";error=false;if(item!=null)try{url=StoryMediaClient.highlightUrl(item.id)}catch(e:CancellationException){throw e}catch(_:Exception){error=true}}
+    LaunchedEffect(item?.id,mediaRetry){url="";error=false;ready=false;progress=0f;if(item!=null)try{url=StoryMediaClient.highlightUrl(item.id)}catch(e:CancellationException){throw e}catch(_:Exception){error=true}}
     val player=remember(url,item?.mediaType){if(url.isNotBlank()&&item?.mediaType=="video")ExoPlayer.Builder(context).build().apply{setMediaItem(MediaItem.fromUri(url));prepare();playWhenReady=true}else null}
     DisposableEffect(player){onDispose{player?.release()}}
+    PauseSavedStoryOnBackground(player)
+    val foreground by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    val advance by rememberUpdatedState<()->Unit>({if(index<ids.lastIndex)index++ else onClose()})
+    val blocked=rename||confirm||held||foreground!=Lifecycle.State.RESUMED
+    LaunchedEffect(ready,blocked,id,error){
+        if(!ready||blocked||error)return@LaunchedEffect
+        while(progress<1f){delay(100);progress=(progress+.02f).coerceAtMost(1f)}
+        advance()
+    }
+    LaunchedEffect(player,blocked){if(blocked)player?.pause()}
+    DisposableEffect(player){
+        val listener=object:Player.Listener{override fun onPlaybackStateChanged(state:Int){if(state==Player.STATE_ENDED)advance()}}
+        player?.addListener(listener)
+        onDispose{player?.removeListener(listener)}
+    }
     Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false)){
         Column(Modifier.fillMaxSize().background(Color(0xFF171512)).statusBarsPadding().navigationBarsPadding()){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("$album · ${index.coerceIn(0,ids.lastIndex)+1}/${ids.size}",color=Color.White,modifier=Modifier.weight(1f).padding(12.dp));if(item?.authorId==uid){TextButton(onClick={rename=true}){Text("Move",color=Color.White)};TextButton(onClick={confirm=true}){Text("Remove",color=Color.White)}};TextButton(onClick=onClose){Text("Close",color=Color.White)}}
+            if(item?.mediaType!="video")LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth())
             Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center){
-                if(item==null||error)Text("Highlight unavailable",color=Color.White)
+                if(error)TextButton(onClick={mediaRetry++}){Text("Highlight unavailable · Retry",color=Color.White)}
+                else if(item==null)CircularProgressIndicator(color=Color.White)
                 else if(url.isBlank())CircularProgressIndicator(color=Color.White)
                 else if(player!=null)AndroidView(factory={PlayerView(it).apply{useController=true}},update={it.player=player},modifier=Modifier.fillMaxSize())
-                else HighlightImage(url,Modifier.fillMaxSize(),ContentScale.Fit)
+                else HighlightImage(url,Modifier.fillMaxSize().pointerInput(id){detectTapGestures(onPress={held=true;try{tryAwaitRelease()}finally{held=false}},onTap={offset->if(offset.x<size.width/2f){index=(index-1).coerceAtLeast(0);progress=0f}else advance()})},ContentScale.Fit,onReady={ready=true},onFailure={error=true})
             }
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                 TextButton(onClick={index=(index-1).coerceAtLeast(0)},enabled=index>0){Text("Previous",color=Color.White)}
@@ -148,6 +182,7 @@ fun ColumnScope.StoryArchiveContent(repo:StoryV2Repository,uid:String){
             val ctx=LocalContext.current
             val player=remember(url,item.mediaType){if(url.isNotBlank()&&item.mediaType=="video")ExoPlayer.Builder(ctx).build().apply{setMediaItem(MediaItem.fromUri(url));prepare();playWhenReady=true}else null}
             DisposableEffect(player){onDispose{player?.release()}}
+            PauseSavedStoryOnBackground(player)
             Box(Modifier.fillMaxWidth().weight(1f).background(Color(0xFF171512)),contentAlignment=Alignment.Center){
                 if(mediaError){TextButton(onClick={mediaRetry++}){Text("Media unavailable · Retry",color=Color.White)}}
                 else if(url.isBlank())CircularProgressIndicator(color=Color.White)

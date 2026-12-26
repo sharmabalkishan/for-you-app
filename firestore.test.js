@@ -1390,3 +1390,31 @@ test("Expired or forged archive cannot create a Highlight",async()=>{
   const ts=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
   await assertFails(a.doc("storyHighlightsV2/expired_archive").set({authorId:ALICE,authorName:"Alice",mediaType:"image",audience:"public",state:"draft",createdAt:ts,album:"Old"}));
 });
+
+
+test("Notes can explicitly target mutual accepted follows without widening legacy friends-only notes",async()=>{
+  const a=testEnv.authenticatedContext(ALICE).firestore(),b=testEnv.authenticatedContext(BOB).firestore(),c=testEnv.authenticatedContext(CHARLIE).firestore();
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const fb=firebase.default||firebase;const ts=fb.firestore.FieldValue.serverTimestamp();
+  await testEnv.withSecurityRulesDisabled(async ctx=>{
+    const db=ctx.firestore();
+    for(const [from,to] of [[ALICE,BOB],[BOB,ALICE],[CHARLIE,ALICE]]){
+      await db.doc("users/"+from+"/following/"+to).set({createdAt:pastTs()});
+      await db.doc("users/"+to+"/followers/"+from).set({createdAt:pastTs()});
+    }
+  });
+  const ref=a.doc("inboxNotes/"+ALICE);
+  async function publish(audience){
+    await ref.set({text:"Hello",track:"",artist:"",state:"draft",createdAt:ts,audience});
+    const stamp=(await ref.get()).data().createdAt;
+    await ref.update({state:"active",expiresAt:new fb.firestore.Timestamp(stamp.seconds+86400,stamp.nanoseconds)});
+  }
+  await publish("friends");
+  await assertFails(b.doc("inboxNotes/"+ALICE).get());
+  await publish("mutual_followers");
+  await assertSucceeds(b.doc("inboxNotes/"+ALICE).get());
+  await assertFails(c.doc("inboxNotes/"+ALICE).get());
+  await assertFails(ref.update({audience:"friends"}));
+  await testEnv.withSecurityRulesDisabled(async ctx=>ctx.firestore().doc("users/"+ALICE+"/blockedUsers/"+BOB).set({blockedUid:BOB,createdAt:pastTs()}));
+  await assertFails(b.doc("inboxNotes/"+ALICE).get());
+});

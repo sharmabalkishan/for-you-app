@@ -41,14 +41,18 @@ fun ChatInboxScreen(
     val blocked by viewModel.blockedUsersState.collectAsStateWithLifecycle()
     val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
     val legacyStories by viewModel.storiesState.collectAsStateWithLifecycle()
+    val following by viewModel.followingIdsState.collectAsStateWithLifecycle()
+    val followers by viewModel.followerIdsState.collectAsStateWithLifecycle()
+    val mutual=following.orEmpty().intersect(followers.orEmpty())
     val friends=remember(friendships,me.userId){viewModel.friendUidsFrom(friendships)}
     val blockedIds=remember(blocked){blocked.map{it.blockedUid}.toSet()}
     val peers=remember(directory){directory.associateBy{it.userId}}
     val prefFlow=remember(repo,me.userId){repo.preferences(me.userId).catch{e->if(e is CancellationException)throw e;viewModel.showToast("Inbox preferences unavailable. Existing chats are safe.");emit(emptyMap())}}
     val preferences by prefFlow.collectAsStateWithLifecycle(initialValue=emptyMap())
-    val noteFlow=remember(repo,me.userId,friends){repo.notes(me.userId,friends)}
+    val notePeers=(friends+mutual)-blockedIds
+    val noteFlow=remember(repo,me.userId,notePeers){repo.notes(me.userId,notePeers)}
     val notes by noteFlow.collectAsStateWithLifecycle(initialValue=emptyList())
-    val storyFlow=remember(viewModel,me.userId,friends){viewModel.storyV2Repo.observeTray(me.userId,friends)}
+    val storyFlow=remember(viewModel,me.userId,friends,following){viewModel.storyV2Repo.observeTray(me.userId,friends,following.orEmpty())}
     val stories by storyFlow.collectAsStateWithLifecycle(initialValue=emptyList())
     val closeFlow=remember(viewModel,me.userId){viewModel.storyV2Repo.closeFriends(me.userId).catch{e->if(e is CancellationException)throw e;emit(emptySet())}}
     val closeFriends by closeFlow.collectAsStateWithLifecycle(initialValue=emptySet())
@@ -58,7 +62,13 @@ fun ChatInboxScreen(
     val liveStories=stories.filter{it.isActive(clock)&&it.authorId !in blockedIds}.distinctBy{it.id}.sortedBy{it.createdAt?.toDate()?.time?:0}.groupBy{it.authorId}.values.flatten()
     val oldStories=legacyStories.filter{it.expiresAtMillis>clock&&it.authorId !in blockedIds&&(it.authorId==me.userId||it.audience=="public"||(it.audience=="friends"&&it.authorId in friends))}.sortedBy{it.createdAt?.toDate()?.time?:0}.groupBy{it.authorId}.values.flatten()
     val activeAuthors=(liveStories.map{it.authorId}+oldStories.map{it.authorId}).toSet()
-    val seenAuthors=activeAuthors.filter{author-> (liveStories.filter{it.authorId==author}.map{it.id}+oldStories.filter{it.authorId==author}.map{it.id}).all{it in seen}}.toSet()
+    var serverSeen by remember(me.userId){mutableStateOf(emptySet<String>())}
+    val recordedSeen by viewModel.storyV2Repo.recordedSeenIds.collectAsStateWithLifecycle()
+    LaunchedEffect(liveStories.map{it.id},me.userId){
+        serverSeen=liveStories.filter{viewModel.storyV2Repo.seen(it.id,me.userId)}.map{it.id}.toSet()
+    }
+    val allSeen=seen.toSet()+serverSeen+recordedSeen
+    val seenAuthors=activeAuthors.filter{author-> (liveStories.filter{it.authorId==author}.map{it.id}+oldStories.filter{it.authorId==author}.map{it.id}).all{it in allSeen}}.toSet()
     var folder by rememberSaveable{mutableStateOf("Primary")}
     var filter by rememberSaveable{mutableStateOf("All")}
     var query by rememberSaveable{mutableStateOf("")}
@@ -71,6 +81,7 @@ fun ChatInboxScreen(
     val optimistic=remember{mutableStateMapOf<String,InboxPreference>()}
     val busy=remember{mutableStateMapOf<String,Boolean>()}
     var noteBusy by remember{mutableStateOf(false)}
+    var connecting by remember{mutableStateOf(false)}
     LaunchedEffect(preferences){
         optimistic.keys.toList().forEach{id->if(preferences[id]==optimistic[id])optimistic.remove(id)}
     }
@@ -79,7 +90,7 @@ fun ChatInboxScreen(
         if(busy[chat.id]==true)return
         optimistic[chat.id]=next;busy[chat.id]=true
         scope.launch{
-            try{repo.preference(me.userId,chat.id,field);optimistic.remove(chat.id)}
+            try{repo.preference(me.userId,chat.id,field);delay(1400);if(optimistic[chat.id]==next)optimistic.remove(chat.id)}
             catch(e:CancellationException){throw e}
             catch(e:Exception){optimistic.remove(chat.id);viewModel.showToast("Inbox update failed. Retry.")}
             finally{busy.remove(chat.id)}
@@ -93,8 +104,9 @@ fun ChatInboxScreen(
     fun avatar(uid:String,fallback:()->Unit){
         val now=System.currentTimeMillis()
         val live=liveStories.filter{it.isActive(now)}
-        val i=live.indexOfFirst{it.authorId==uid}
-        if(i>=0){seen=ArrayList((seen+live[i].id).distinct());onOpenStory(live,i)}
+        val unseen=live.indexOfFirst{it.authorId==uid&&it.id !in allSeen}
+        val i=if(uid!=me.userId&&unseen>=0)unseen else live.indexOfFirst{it.authorId==uid}
+        if(i>=0){onOpenStory(live,i)}
         else{
             val old=oldStories.filter{it.expiresAtMillis>now};val idx=old.indexOfFirst{it.authorId==uid}
             if(idx>=0){seen=ArrayList((seen+old[idx].id).distinct());onOpenLegacyStory(old,idx)}else fallback()
@@ -102,12 +114,14 @@ fun ChatInboxScreen(
     }
     fun connect(uid:String, noteReply:String=""){
         if(uid==me.userId){onOpenProfile(uid);return}
+        if(connecting)return
+        connecting=true
         scope.launch{
-            viewModel.chatRepo.ensureChat(uid,uid in friends).onSuccess{id->
+            try{viewModel.chatRepo.ensureChat(uid,uid in friends).onSuccess{id->
                 if(noteReply.isNotBlank()){
                     viewModel.chatRepo.sendMessage(id,uid,"text",noteReply).onSuccess{replyNote=null;message="";viewModel.showToast("Reply sent")}.onFailure{viewModel.showToast("Reply failed. Retry.")}
                 }else{compose=false;onOpenDirectChat(id,uid)}
-            }.onFailure{viewModel.showToast(it.message?:"Could not open chat")}
+            }.onFailure{viewModel.showToast(it.message?:"Could not open chat")}}finally{connecting=false}
         }
     }
     val allowed=chats.filter{other(it).isNotBlank()&&other(it) !in blockedIds&&InboxPolicy.visible(it,pref(it))}
@@ -123,7 +137,7 @@ fun ChatInboxScreen(
     Column(Modifier.fillMaxSize().background(T.Background).windowInsetsPadding(WindowInsets.safeDrawing)){
         InboxHeader(me.username,onBack,{compose=true},onOpenSettings)
         InboxSearchBar(query){query=it}
-        NotesAndMapTray(me,notes.filter{it.active(clock)&&it.id !in blockedIds},peers,activeAuthors,seenAuthors,{noteEdit=true},{replyNote=it;message=""},{uid->avatar(uid){if(uid==me.userId)onOpenProfile(uid) else connect(uid)}},{map=true})
+        NotesAndMapTray(me,notes.filter{it.active(clock)&&it.id !in blockedIds&&(it.id==me.userId||(it.audience=="friends"&&it.id in friends)||(it.audience=="mutual_followers"&&it.id in mutual))},peers,activeAuthors,seenAuthors,{noteEdit=true},{replyNote=it;message=""},{uid->avatar(uid){if(uid==me.userId)onOpenProfile(uid) else connect(uid)}},{map=true})
         InboxFilterChips(folder,filter,unread,requests.size,{folder=it;filter="All"},{filter=it})
         LazyColumn(Modifier.weight(1f).fillMaxWidth()){
             if(folder=="Primary"&&filter=="All"){
@@ -165,19 +179,20 @@ fun ChatInboxScreen(
     }
     if(noteEdit){
         val existing=notes.firstOrNull{it.id==me.userId&&it.active(clock)}
-        var text by remember{mutableStateOf(existing?.text.orEmpty())};var track by remember{mutableStateOf(existing?.track.orEmpty())};var artist by remember{mutableStateOf(existing?.artist.orEmpty())}
+        var text by remember{mutableStateOf(existing?.text.orEmpty())};var track by remember{mutableStateOf(existing?.track.orEmpty())};var artist by remember{mutableStateOf(existing?.artist.orEmpty())};var audience by remember{mutableStateOf(existing?.audience?:"friends")}
         AlertDialog(onDismissRequest={if(!noteBusy)noteEdit=false},title={Text("Your 24-hour note")},
             text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
                 OutlinedTextField(text,{text=it.take(60)},label={Text("Note · 60 characters")})
                 OutlinedTextField(track,{track=it.take(100)},label={Text("Track title (optional)")})
                 OutlinedTextField(artist,{artist=it.take(100)},label={Text("Artist (optional)")})
-                Text("Visible to friends for 24 hours. Music is a text tag; no audio is uploaded.",color=T.Secondary)
+                Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){listOf("friends" to "Friends","mutual_followers" to "Mutual follows").forEach{(key,label)->FilterChip(selected=audience==key,onClick={audience=key},label={Text(label)},enabled=!noteBusy)}}
+                Text("Visible to the selected audience for 24 hours. Music is a text tag; no audio is uploaded.",color=T.Secondary)
                 if(existing!=null)TextButton(enabled=!noteBusy,onClick={noteBusy=true;scope.launch{try{repo.removeNote(me.userId);noteEdit=false}catch(e:CancellationException){throw e}catch(_:Exception){viewModel.showToast("Could not remove note")}finally{noteBusy=false}}}){Text("Remove note")}
             }},
-            confirmButton={TextButton(enabled=!noteBusy&&(text.isNotBlank()||track.isNotBlank()),onClick={noteBusy=true;scope.launch{try{repo.publish(me.userId,text,track,artist);noteEdit=false}catch(e:CancellationException){throw e}catch(_:Exception){viewModel.showToast("Note could not be posted. Retry.")}finally{noteBusy=false}}}){Text(if(noteBusy)"Posting…" else "Post note")}},
+            confirmButton={TextButton(enabled=!noteBusy&&(text.isNotBlank()||track.isNotBlank()),onClick={noteBusy=true;scope.launch{try{repo.publish(me.userId,text,track,artist,audience);noteEdit=false}catch(e:CancellationException){throw e}catch(_:Exception){viewModel.showToast("Note could not be posted. Retry.")}finally{noteBusy=false}}}){Text(if(noteBusy)"Posting…" else "Post note")}},
             dismissButton={TextButton(onClick={noteEdit=false},enabled=!noteBusy){Text("Cancel")}})
     }
-    replyNote?.let{note->AlertDialog(onDismissRequest={replyNote=null},title={Text("Reply to "+(peers[note.id]?.fullName?:"note"))},text={Column{Text(note.text);OutlinedTextField(message,{message=it.take(1000)},label={Text("Private reply")})}},confirmButton={TextButton(enabled=message.isNotBlank(),onClick={connect(note.id,"Reply to note: "+message)}){Text("Send")}},dismissButton={TextButton(onClick={replyNote=null}){Text("Cancel")}})}
+    replyNote?.let{note->AlertDialog(onDismissRequest={if(!connecting)replyNote=null},title={Text("Reply to "+(peers[note.id]?.fullName?:"note"))},text={Column{Text(note.text);OutlinedTextField(message,{message=it.take(1000)},label={Text("Private reply")})}},confirmButton={TextButton(enabled=message.isNotBlank()&&!connecting&&note.active(clock),onClick={connect(note.id,"Reply to note: "+message)}){Text("Send")}},dismissButton={TextButton(enabled=!connecting,onClick={replyNote=null}){Text("Cancel")}})}
     if(map)AlertDialog(onDismissRequest={map=false},title={Text("Friends map · Location off")},text={Text("For You does not collect or share your location in the inbox. Live friend locations are not enabled in this build.")},confirmButton={TextButton(onClick={map=false}){Text("Close")}})
     if(compose)AlertDialog(onDismissRequest={compose=false},title={Text("New message")},text={LazyColumn(Modifier.heightIn(max=340.dp)){items(directory.filter{it.userId!=me.userId&&it.userId !in blockedIds}.filter{query.isBlank()||it.fullName.contains(query,true)||it.username.contains(query,true)}.take(60),key={it.userId}){u->Row(Modifier.fillMaxWidth().clickable{connect(u.userId)}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){UserAvatar(u.fullName,u.photoUrl,size=44.dp);Text(u.fullName)}}}},confirmButton={TextButton(onClick={compose=false}){Text("Close")}})
     pendingRemove?.let{chat->AlertDialog(onDismissRequest={pendingRemove=null},title={Text(if(chat.status=="request")"Decline request?" else "Remove from your inbox?")},text={Text("The conversation will be hidden from your inbox, not deleted from either account. A new message may make it visible again.")},confirmButton={TextButton(onClick={pendingRemove=null;val stamp=Timestamp.now();update(chat,pref(chat).copy(hiddenAt=stamp),mapOf("hiddenAt" to FieldValue.serverTimestamp()))}){Text("Remove")}},dismissButton={TextButton(onClick={pendingRemove=null}){Text("Cancel")}})}

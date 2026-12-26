@@ -22,7 +22,8 @@ data class InboxNote(
     val artist: String = "",
     val state: String = "draft",
     val createdAt: Timestamp? = null,
-    val expiresAt: Timestamp? = null
+    val expiresAt: Timestamp? = null,
+    val audience:String="friends"
 ) {
     fun active(now: Long) = state == "active" && (expiresAt?.toDate()?.time ?: 0L) > now
 }

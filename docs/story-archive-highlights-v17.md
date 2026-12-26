@@ -13,3 +13,8 @@ Highlights retain each story's original audience, with no public conversion or a
 
 ## Clips
 The Clips tab now uses viewport-height cards and snapping vertical scrolling, sharing the tested Feed action handlers. A single eligible visible video plays, including pause on app background and when an in-card menu, likes or reaction picker is open. Captions are bounded on clip pages; photo feed remains unchanged. This is a viewer improvement, not an advanced video editor or recommendation engine.
+
+## Inbox integration
+Inbox avatars now include accepted followers-only stories, start at the first unseen story and update V2 rings only after server-confirmed views. Notes can explicitly target mutually accepted follow relationships (both directions), without changing visibility of legacy Friends notes. The server checks pair membership, expiry and block status; the client filters outdated listener data when a relationship changes. Duplicate note reply taps are guarded while a send is pending.
+
+Highlight playback now advances through photos and completed videos, supports tap zones/hold pause on photos, and pauses saved-story audio on background. The first archive/Clips commit passed all three source CI jobs (51977862470); subsequent changes require a fresh green check.

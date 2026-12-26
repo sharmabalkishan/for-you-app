@@ -78,6 +78,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
     var clock by remember{mutableLongStateOf(System.currentTimeMillis())};var progress by rememberSaveable(id){mutableFloatStateOf(0f)}
     var pressed by remember(id){mutableStateOf(false)};var muted by rememberSaveable{mutableStateOf(true)}
     var shareSheet by remember(id){mutableStateOf(initialShare && index==order.indexOf(initialIndex.coerceIn(0,ids.lastIndex)))}
+    var highlightPicker by remember(id){mutableStateOf(false)};var highlightName by rememberSaveable(id){mutableStateOf("Highlights")}
     var insights by remember(id){mutableStateOf(false)};var menu by remember(id){mutableStateOf(false)};var confirmDelete by remember(id){mutableStateOf(false)}
     var commentsSheet by remember(id){mutableStateOf(false)}
     var stickerSheet by remember(id){mutableStateOf(false)}
@@ -120,7 +121,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
         player?.addListener(listener)
         onDispose{player?.removeListener(listener);player?.release()}
     }
-    val paused=pressed||shareSheet||commentsSheet||stickerSheet||reactionsSheet||insights||menu||confirmDelete||replyFocused||reply.isNotBlank()||!foreground||sending||error.isNotBlank()||s==null
+    val paused=pressed||shareSheet||commentsSheet||stickerSheet||reactionsSheet||insights||highlightPicker||menu||confirmDelete||replyFocused||reply.isNotBlank()||!foreground||sending||error.isNotBlank()||s==null
     val pausedNow by rememberUpdatedState(paused)
     LaunchedEffect(player,paused,muted){player?.volume=if(muted)0f else 1f;player?.playWhenReady=!paused}
     LaunchedEffect(player,restart){if(restart>0)player?.seekTo(0L)}
@@ -227,7 +228,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
                         if(s.authorId==me.userId){
                             DropdownMenuItem(text={Text("Delete story")},onClick={menu=false;confirmDelete=true})
                             DropdownMenuItem(text={Text("Save to private archive")},onClick={menu=false;scope.launch{try{repo.saveArchive(s.id);notice="Saved privately for 30 days"}catch(e:CancellationException){throw e}catch(_:Exception){notice="Could not save archive. Check capacity and retry."}}})
-                            DropdownMenuItem(text={Text("Add to highlights")},onClick={menu=false;scope.launch{try{repo.saveHighlight(s);notice="Saved to profile highlights"}catch(e:CancellationException){throw e}catch(_:Exception){notice="Could not save highlight. Retry."}}})
+                            DropdownMenuItem(text={Text("Add to highlights")},onClick={menu=false;highlightPicker=true})
                             DropdownMenuItem(text={Text("Save to device")},onClick={menu=false;scope.launch{
                                 try{check(Build.VERSION.SDK_INT>=29){"Save requires Android 10 or newer"};withContext(Dispatchers.IO){
                                     val fresh=StoryMediaClient.url(s.id)
@@ -277,6 +278,8 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
             }
             if(stickerSheet && s.interactiveSticker!=null)StoryStickerInteractionSheet(s,me,vm,repo,onDismiss={stickerSheet=false})
             if(commentsSheet)StoryCommentsSheet(s,me,vm,repo,onDismiss={commentsSheet=false},onProfile=onOpenProfile)
+            if(highlightPicker)AlertDialog(onDismissRequest={highlightPicker=false},title={Text("Save to highlight album")},text={Column{Text("The story keeps its original audience.");OutlinedTextField(highlightName,{highlightName=it.take(40)},label={Text("Album name")})}},
+                confirmButton={TextButton(enabled=highlightName.isNotBlank(),onClick={highlightPicker=false;sending=true;scope.launch{try{repo.saveHighlight(s,highlightName);notice="Saved to profile highlights"}catch(e:CancellationException){throw e}catch(_:Exception){notice="Could not save highlight. Retry."}finally{sending=false}}}){Text("Save")}},dismissButton={TextButton(onClick={highlightPicker=false}){Text("Cancel")}})
             if(confirmDelete) AlertDialog(onDismissRequest={confirmDelete=false},title={Text("Delete story?")},text={Text("This story and its shared previews will become unavailable. Any saved archive or highlight copy is managed separately.")},confirmButton={TextButton(onClick={confirmDelete=false;scope.launch{try{try{StoryMediaClient.delete(s.id)}catch(e:CancellationException){throw e}catch(_:Exception){};repo.delete(s.id);onClose()}catch(e:CancellationException){throw e}catch(_:Exception){notice="Delete failed"}}}){Text("Delete")}},dismissButton={TextButton(onClick={confirmDelete=false}){Text("Cancel")}})
             if(shareSheet)StoryShareSheet(s,me,vm,repo,onDismiss={shareSheet=false},onExternal={external(false)},onCopy={external(true)})
             if(insights)StoryInsights(s,repo){insights=false}

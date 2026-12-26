@@ -38,11 +38,12 @@ class InboxRepository(private val db: FirebaseFirestore) {
             values.filterNotNull().distinctBy { it.id }
         }
 
-    suspend fun publish(uid: String, text: String, track: String, artist: String) {
+    suspend fun publish(uid: String, text: String, track: String, artist: String, audience:String="friends") {
         require(text.isNotBlank() || track.isNotBlank())
+        require(audience in setOf("friends","mutual_followers"))
         val ref = db.collection("inboxNotes").document(uid)
         ref.set(mapOf("text" to text.trim().take(60), "track" to track.trim().take(100),
-            "artist" to artist.trim().take(100), "state" to "draft", "createdAt" to FieldValue.serverTimestamp())).await()
+            "artist" to artist.trim().take(100), "audience" to audience, "state" to "draft", "createdAt" to FieldValue.serverTimestamp())).await()
         db.runTransaction { tx ->
             val data = tx.get(ref)
             val created = data.getTimestamp("createdAt") ?: error("Note timestamp not ready")

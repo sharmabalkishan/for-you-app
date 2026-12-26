@@ -163,6 +163,9 @@ class MainViewModel(
     val followingIdsState: StateFlow<Set<String>?> = refreshGeneration.flatMapLatest {
         followRepo.ids(currentUserId, "following")
     }.toSafeStateFlow("Following", null)
+    val followerIdsState:StateFlow<Set<String>?> = refreshGeneration.flatMapLatest {
+        followRepo.ids(currentUserId,"followers")
+    }.toSafeStateFlow("Followers",null)
     // One shared relationship listener per distinct author, released when not displayed.
     private val followStates = mutableMapOf<String, StateFlow<String?>>()
     fun followRelationshipState(target: String): StateFlow<String?> = followStates.getOrPut(target) {
