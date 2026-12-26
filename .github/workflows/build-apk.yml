@@ -3,6 +3,10 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    paths-ignore:
+      - '.github/workflows/hourly-bot-media.yml'
+      - '.github/workflows/deploy-firebase-functions.yml'
+      - '.github/workflows/build-apk.yml'
 permissions:
   contents: read
 jobs:
