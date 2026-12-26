@@ -53,6 +53,23 @@ class ProfileRepository(private val db:FirebaseFirestore){
         val data=mapOf("banners" to values,"updatedAt" to FieldValue.serverTimestamp())
         db.batch().update(user(uid),data).update(directory(uid),data).commit().await()
     }
+    fun observePins(uid:String):Flow<List<String>?> = db.collection("profilePins").document(uid).snapshots()
+        .map { doc -> ((doc.get("postIds") as? List<*>)?.filterIsInstance<String>().orEmpty().take(3)) as List<String>? }
+        .catch{if(it is CancellationException)throw it;emit(null)}
+    suspend fun setPin(uid:String,post:Post,desired:Boolean):Result<Unit> = safe{
+        require(post.authorId==uid && PostLinks.validId(post.id) && (!desired||post.audience=="public")){"Only your public posts can be pinned."}
+        val ref=db.collection("profilePins").document(uid)
+        db.runTransaction{tx->
+            val current=(tx.get(ref).get("postIds") as? List<*>)?.filterIsInstance<String>().orEmpty().distinct()
+            val next=if(desired)listOf(post.id)+current.filter{it!=post.id}else current.filter{it!=post.id}
+            require(next.size<=3){"Unpin one of your three posts first."}
+            tx.set(ref,mapOf("postIds" to next,"updatedAt" to FieldValue.serverTimestamp()))
+            Unit
+        }.await()
+    }
+    suspend fun clearPins(uid:String):Result<Unit> = safe{
+        db.collection("profilePins").document(uid).delete().await()
+    }
     private fun readPosts(query:com.google.firebase.firestore.Query):Flow<List<Post>> = query.limit(100).snapshots().map{snap->snap.documents.mapNotNull{runCatching{it.toObject(Post::class.java)}.getOrNull()}}.catch{if(it is CancellationException)throw it;emit(emptyList())}
     fun observeProfilePosts(viewer:String,author:String,isFriend:Boolean):Flow<List<Post>>{
         val base=db.collection("posts").whereEqualTo("authorId",author)

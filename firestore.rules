@@ -461,6 +461,28 @@ service cloud.firestore {
       allow delete: if isOwner(userId) && isValidId(userId);
     }
 
+    function validPinShape(data) {
+      return data.keys().hasAll(['postIds','updatedAt']) && data.keys().hasOnly(['postIds','updatedAt']) &&
+        data.postIds is list && data.postIds.size()<=3 && data.postIds.toSet().size()==data.postIds.size() && data.updatedAt is timestamp;
+    }
+    function publicOwnPin(uid,id) {
+      return isValidId(id) && get(/databases/$(database)/documents/posts/$(id)).data.authorId==uid &&
+        get(/databases/$(database)/documents/posts/$(id)).data.audience=='public';
+    }
+    function validPublicPins(uid,data) {
+      return validPinShape(data) &&
+        (data.postIds.size()<1 || publicOwnPin(uid,data.postIds[0])) &&
+        (data.postIds.size()<2 || publicOwnPin(uid,data.postIds[1])) &&
+        (data.postIds.size()<3 || publicOwnPin(uid,data.postIds[2]));
+    }
+    match /profilePins/{uid} {
+      allow get: if isSignedIn() && (isOwner(uid) || !exists(/databases/$(database)/documents/profilePins/$(uid)) ||
+        (followUnblocked(request.auth.uid,uid) && validPublicPins(uid,existing())));
+      allow create: if isOwner(uid) && validPublicPins(uid,incoming()) && incoming().updatedAt==request.time;
+      allow update: if isOwner(uid) && validPinShape(incoming()) && incoming().updatedAt==request.time &&
+        (validPublicPins(uid,incoming()) || (incoming().postIds.size()<existing().postIds.size() && existing().postIds.toSet().hasAll(incoming().postIds.toSet())));
+      allow delete: if isOwner(uid);
+    }
     match /profileHandles/{name} {
       allow get: if isSignedIn();
       allow create: if isSignedIn() && name.matches('^[a-z0-9._]{2,40}$') && name != '..' &&
@@ -855,8 +877,17 @@ service cloud.firestore {
       return friendship.participantUids.hasAll([a,b]) && friendship.participantUids.size() == 2 &&
         accepted.status == 'accepted' && accepted.participantUids.hasAll([a,b]) && accepted.participantUids.size() == 2;
     }
+    // New audience uses the approved directional follow edges. Legacy 'followers'
+    // meant mutual friends: never broaden existing stories or highlights.
+    function v2Follower(author,viewer) {
+      return exists(/databases/$(database)/documents/users/$(viewer)/following/$(author)) &&
+        exists(/databases/$(database)/documents/users/$(author)/followers/$(viewer)) &&
+        !exists(/databases/$(database)/documents/users/$(author)/blockedUsers/$(viewer)) &&
+        !exists(/databases/$(database)/documents/users/$(viewer)/blockedUsers/$(author));
+    }
     function v2Audience(s,uid) {
       return s.authorId == uid || s.audience == 'public' ||
+        (s.audience == 'followers_only' && v2Follower(s.authorId,uid)) ||
         (s.audience == 'followers' && v2Friend(s.authorId,uid)) ||
         (s.audience == 'close_friends' && v2Friend(s.authorId,uid) &&
          exists(/databases/$(database)/documents/users/$(s.authorId)/closeFriends/$(uid)));
@@ -869,17 +900,69 @@ service cloud.firestore {
         !exists(/databases/$(database)/documents/users/$(s.authorId)/blockedUsers/$(uid)) &&
         !exists(/databases/$(database)/documents/users/$(uid)/blockedUsers/$(s.authorId));
     }
+    function zeroStickerStats() {
+      return {'total':0,'option0':0,'option1':0,'option2':0,'option3':0,'sliderSum':0};
+    }
+    function validStickerOption(v) { return v is string && v.size()>0 && v.size()<=45; }
+    function validStickerOptions(o) {
+      return o is list && o.size()>=2 && o.size()<=4 && o.toSet().size()==o.size() &&
+        validStickerOption(o[0]) && validStickerOption(o[1]) &&
+        (o.size()<3 || validStickerOption(o[2])) && (o.size()<4 || validStickerOption(o[3]));
+    }
+    function validInteractiveSticker(k) {
+      return k is map && k.keys().hasAll(['kind','prompt','options','correctIndex','url','endsAtMillis']) &&
+        k.keys().hasOnly(['kind','prompt','options','correctIndex','url','endsAtMillis']) &&
+        k.kind in ['poll','quiz','question','slider','countdown','link'] &&
+        k.prompt is string && k.prompt.size()>0 && k.prompt.size()<=100 &&
+        k.correctIndex is int && k.endsAtMillis is int && k.url is string &&
+        ((k.kind in ['poll','quiz'] && validStickerOptions(k.options) &&
+           ((k.kind=='poll' && k.correctIndex==-1) || (k.kind=='quiz' && k.correctIndex>=0 && k.correctIndex<k.options.size()))) ||
+         (!(k.kind in ['poll','quiz']) && k.options==[] && k.correctIndex==-1)) &&
+        ((k.kind=='link' && k.url.size()<=250 && k.url.matches('^https://[^ ]+$')) || (k.kind!='link' && k.url=='')) &&
+        ((k.kind=='countdown' && k.endsAtMillis>request.time.toMillis() && k.endsAtMillis<=request.time.toMillis()+604800000) ||
+         (k.kind!='countdown' && k.endsAtMillis==0));
+    }
+    function validStickerDraft(s) {
+      return (!('interactiveSticker' in s) && !('stickerStats' in s)) ||
+        ('interactiveSticker' in s && 'stickerStats' in s && validInteractiveSticker(s.interactiveSticker) && s.stickerStats==zeroStickerStats());
+    }
+    function validStickerResponse(s,r,uid) {
+      return 'interactiveSticker' in s && 'stickerStats' in s &&
+        r.keys().hasAll(['viewerId','kind','optionIndex','text','sliderValue','createdAt']) &&
+        r.keys().hasOnly(['viewerId','kind','optionIndex','text','sliderValue','createdAt']) &&
+        r.viewerId==uid && r.kind==s.interactiveSticker.kind && r.createdAt==request.time &&
+        r.optionIndex is int && r.sliderValue is int && r.text is string &&
+        ((r.kind in ['poll','quiz'] && r.optionIndex>=0 && r.optionIndex<s.interactiveSticker.options.size() && r.text=='' && r.sliderValue==0) ||
+         (r.kind=='question' && r.optionIndex==-1 && r.text.size()>0 && r.text.size()<=250 && r.sliderValue==0) ||
+         (r.kind=='slider' && r.optionIndex==-1 && r.text=='' && r.sliderValue>=0 && r.sliderValue<=100));
+    }
+    function correctStickerStats(before,after,r) {
+      return after is map && after.keys().hasAll(['total','option0','option1','option2','option3','sliderSum']) &&
+        after.keys().hasOnly(['total','option0','option1','option2','option3','sliderSum']) &&
+        after.total==before.total+1 &&
+        after.option0==before.option0+(r.optionIndex==0 ? 1 : 0) &&
+        after.option1==before.option1+(r.optionIndex==1 ? 1 : 0) &&
+        after.option2==before.option2+(r.optionIndex==2 ? 1 : 0) &&
+        after.option3==before.option3+(r.optionIndex==3 ? 1 : 0) &&
+        after.sliderSum==before.sliderSum+(r.kind=='slider' ? r.sliderValue : 0);
+    }
+    function pairedStickerResponse(storyId) {
+      let marker = /databases/$(database)/documents/storiesV2/$(storyId)/stickerResponses/$(request.auth.uid);
+      return !exists(marker) && existsAfter(marker) &&
+        validStickerResponse(existing(),getAfter(marker).data,request.auth.uid) &&
+        correctStickerStats(existing().stickerStats,incoming().stickerStats,getAfter(marker).data);
+    }
     function validV2Draft(s) {
       return s.keys().hasAll(['authorId','authorName','authorUsername','authorAvatar','mediaType','fitMode','width','height','durationSec','audience','state','allowShare','allowReshare','mentionedUserIds','repostStoryId','viewCount','shareCount','createdAt']) &&
-        s.keys().hasOnly(['authorId','authorName','authorUsername','authorAvatar','mediaType','fitMode','width','height','durationSec','audience','state','allowShare','allowReplies','allowReshare','mentionedUserIds','repostStoryId','viewCount','shareCount','createdAt']) &&
+        s.keys().hasOnly(['authorId','authorName','authorUsername','authorAvatar','mediaType','fitMode','width','height','durationSec','audience','state','allowShare','allowReplies','allowReshare','mentionedUserIds','repostStoryId','viewCount','shareCount','createdAt','interactiveSticker','stickerStats']) &&
         s.authorId == request.auth.uid && s.state == 'draft' && s.createdAt == request.time &&
         isOptString(s,'authorName',80) && isOptString(s,'authorUsername',40) && isOptString(s,'authorAvatar',150000) &&
         s.mediaType in ['image','video','text'] && s.fitMode in ['contain','cover'] &&
         ((s.width == 720 && s.height == 1280) || (s.width == 1080 && s.height == 1920)) &&
         s.durationSec is int && ((s.mediaType == 'video' && s.durationSec >= 1 && s.durationSec <= 15) || (s.mediaType != 'video' && s.durationSec == 5)) &&
-        s.audience in ['public','followers','close_friends'] && s.allowShare is bool && s.allowReshare is bool && isOptBool(s,'allowReplies') &&
+        s.audience in ['public','followers','followers_only','close_friends'] && s.allowShare is bool && s.allowReshare is bool && isOptBool(s,'allowReplies') &&
         s.mentionedUserIds is list && s.mentionedUserIds.size() <= 15 && isOptString(s,'repostStoryId',128) &&
-        s.viewCount == 0 && s.shareCount == 0;
+        s.viewCount == 0 && s.shareCount == 0 && validStickerDraft(s);
     }
     function v2RepostAllowed(s) {
       return s.repostStoryId == '' || v2RepostSourceAllowed(s,get(/databases/$(database)/documents/storiesV2/$(s.repostStoryId)).data);
@@ -920,6 +1003,8 @@ service cloud.firestore {
          incoming().viewCount == existing().viewCount + 1 &&
          !exists(/databases/$(database)/documents/storiesV2/$(storyId)/views/$(request.auth.uid)) &&
          existsAfter(/databases/$(database)/documents/storiesV2/$(storyId)/views/$(request.auth.uid))) ||
+        (request.auth.uid!=existing().authorId && v2CanRead(existing(),request.auth.uid) &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['stickerStats']) && pairedStickerResponse(storyId)) ||
         (v2CanRead(existing(),request.auth.uid) && existing().allowShare == true &&
          incoming().diff(existing()).affectedKeys().hasOnly(['shareCount']) && incoming().shareCount == existing().shareCount + 1 &&
          !exists(/databases/$(database)/documents/storiesV2/$(storyId)/shares/$(request.auth.uid)) &&
@@ -940,6 +1025,16 @@ service cloud.firestore {
           incoming().reaction in ['', '❤️','🔥','😍','😂','😮','👏','😢'] &&
           (!('liked' in incoming()) || incoming().liked is bool);
         allow delete: if false;
+      }
+      // One private response per viewer, with an atomic aggregate on the story.
+      match /stickerResponses/{uid} {
+        function parentStory() { return get(/databases/$(database)/documents/storiesV2/$(storyId)).data; }
+        allow get: if isSignedIn() && (isOwner(uid) || isOwner(parentStory().authorId)) && v2CanRead(parentStory(),request.auth.uid);
+        allow list: if isOwner(parentStory().authorId) && v2Live(parentStory());
+        allow create: if isOwner(uid) && uid!=parentStory().authorId && v2CanRead(parentStory(),uid) &&
+          validStickerResponse(parentStory(),incoming(),uid) &&
+          correctStickerStats(parentStory().stickerStats,getAfter(/databases/$(database)/documents/storiesV2/$(storyId)).data.stickerStats,incoming());
+        allow update,delete: if false;
       }
       // Comments are audience-visible; the existing allowReplies setting controls
       // commenting as well. Private DMs remain separate. No media or profile data is copied.
@@ -997,7 +1092,7 @@ service cloud.firestore {
       return s is map && s.keys().hasAll(['storyId','storyAuthorId','storyAuthorName','storyExpiresAt','audience']) &&
         s.keys().hasOnly(['storyId','storyAuthorId','storyAuthorName','storyExpiresAt','audience']) &&
         isValidId(s.storyId) && isValidId(s.storyAuthorId) && s.storyAuthorName == '' &&
-        s.storyExpiresAt is timestamp && s.audience in ['public','followers','close_friends'];
+        s.storyExpiresAt is timestamp && s.audience in ['public','followers','followers_only','close_friends'];
     }
     function canCreateStoryMessage(chatId,messageId,m) {
       let s = get(/databases/$(database)/documents/storiesV2/$(m.storyShare.storyId)).data;

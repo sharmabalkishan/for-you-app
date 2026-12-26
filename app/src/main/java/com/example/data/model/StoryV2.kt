@@ -29,7 +29,9 @@ data class StoryV2(
     val viewCount: Long = 0,
     val shareCount: Long = 0,
     @ServerTimestamp val createdAt: Timestamp? = null,
-    val expiresAt: Timestamp? = null
+    val expiresAt: Timestamp? = null,
+    val interactiveSticker: StoryInteractiveSticker? = null,
+    val stickerStats: StoryStickerStats? = null
 ) {
     fun isActive(now: Long = System.currentTimeMillis()): Boolean =
         state == "active" && (expiresAt?.toDate()?.time ?: 0L) > now
@@ -90,5 +92,40 @@ data class StoryHighlight(
     val mediaType:String="image",
     val audience:String="followers",
     val state:String="draft",
+    @ServerTimestamp val createdAt:Timestamp?=null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class StoryInteractiveSticker(
+    val kind:String="",
+    val prompt:String="",
+    val options:List<String> = emptyList(),
+    val correctIndex:Int=-1,
+    val url:String="",
+    val endsAtMillis:Long=0L
+) {
+    fun toFields():Map<String,Any> = mapOf("kind" to kind,"prompt" to prompt,"options" to options,
+        "correctIndex" to correctIndex,"url" to url,"endsAtMillis" to endsAtMillis)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class StoryStickerStats(
+    val total:Long=0L,val option0:Long=0L,val option1:Long=0L,val option2:Long=0L,val option3:Long=0L,val sliderSum:Long=0L
+) {
+    fun option(index:Int):Long = listOf(option0,option1,option2,option3).getOrElse(index){0L}
+    fun toFields():Map<String,Long> = mapOf("total" to total,"option0" to option0,"option1" to option1,"option2" to option2,"option3" to option3,"sliderSum" to sliderSum)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class StoryStickerResponse(
+    @DocumentId val id:String="",
+    val viewerId:String="",
+    val kind:String="",
+    val optionIndex:Int=-1,
+    val text:String="",
+    val sliderValue:Int=0,
     @ServerTimestamp val createdAt:Timestamp?=null
 )

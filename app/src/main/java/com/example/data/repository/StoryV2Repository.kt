@@ -16,6 +16,8 @@ import java.util.Date
 
 class StoryV2Repository(private val db: FirebaseFirestore) {
     private val stories = db.collection("storiesV2")
+    private val _recordedSeenIds=MutableStateFlow<Set<String>>(emptySet())
+    val recordedSeenIds=_recordedSeenIds.asStateFlow()
     private fun Query.liveStories(): Flow<List<StoryV2>> = snapshots().map { snapshot ->
         snapshot.documents.mapNotNull { document ->
             try { document.toObject(StoryV2::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
@@ -29,7 +31,7 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
     }
     private fun active(): Query = stories.whereEqualTo("state", "active")
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun observeTray(uid: String, friends: Set<String>): Flow<List<StoryV2>> {
+    fun observeTray(uid: String, friends: Set<String>, following:Set<String> = emptySet()): Flow<List<StoryV2>> {
         val public = active().whereEqualTo("audience", "public").orderBy("expiresAt", Query.Direction.DESCENDING).limit(60).recoverStories()
         val own = active().whereEqualTo("authorId", uid).orderBy("expiresAt", Query.Direction.DESCENDING).limit(60).recoverStories()
         val perFriend = friends.sorted().take(50).map { author ->
@@ -41,22 +43,28 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
                 }.catch { e -> if (e is CancellationException) throw e; emit(emptyList()) }
             combine(regular, close) { a, b -> a + b }
         }
-        return combine(listOf(public, own) + perFriend) { lists ->
+        val perFollow=following.filter{it!=uid}.sorted().take(50).map{author->
+            active().whereEqualTo("authorId",author).whereEqualTo("audience","followers_only").orderBy("expiresAt",Query.Direction.DESCENDING).limit(20).recoverStories()
+        }
+        return combine(listOf(public, own) + perFriend + perFollow) { lists ->
             lists.flatMap { it }.distinctBy { it.id }.filter { it.isActive() }
                 .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
         }
     }
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun observeForProfile(viewer:String,author:String,isFriend:Boolean):Flow<List<StoryV2>> {
+    fun observeForProfile(viewer:String,author:String,isFriend:Boolean,isFollowing:Boolean=false):Flow<List<StoryV2>> {
         val base=active().whereEqualTo("authorId",author)
         if(viewer==author)return base.orderBy("expiresAt",Query.Direction.DESCENDING).limit(60).liveStories()
         val public=base.whereEqualTo("audience","public").orderBy("expiresAt",Query.Direction.DESCENDING).limit(20).liveStories()
-        if(!isFriend)return public
-        val friends=base.whereEqualTo("audience","followers").orderBy("expiresAt",Query.Direction.DESCENDING).limit(20).liveStories()
-        val close=db.collection("users").document(author).collection("closeFriends").document(viewer).snapshots().flatMapLatest{member->
-            if(member.exists())base.whereEqualTo("audience","close_friends").orderBy("expiresAt",Query.Direction.DESCENDING).limit(20).liveStories() else flowOf(emptyList())
+        val sources=mutableListOf(public)
+        if(isFollowing)sources.add(base.whereEqualTo("audience","followers_only").orderBy("expiresAt",Query.Direction.DESCENDING).limit(20).liveStories())
+        if(isFriend){
+            sources.add(base.whereEqualTo("audience","followers").orderBy("expiresAt",Query.Direction.DESCENDING).limit(20).liveStories())
+            sources.add(db.collection("users").document(author).collection("closeFriends").document(viewer).snapshots().flatMapLatest{member->
+                if(member.exists())base.whereEqualTo("audience","close_friends").orderBy("expiresAt",Query.Direction.DESCENDING).limit(20).liveStories() else flowOf(emptyList())
+            })
         }
-        return combine(public,friends,close){a,b,c->(a+b+c).distinctBy{it.id}.sortedByDescending{it.createdAt?.seconds?:0}}
+        return combine(sources){lists->lists.flatMap{it}.distinctBy{it.id}.sortedBy{it.createdAt?.seconds?:0}}
     }
     fun observeStory(id: String): Flow<StoryV2?> = stories.document(id).snapshots().map {
         if (it.exists()) it.toObject(StoryV2::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) else null
@@ -65,7 +73,8 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
         stories.document(id).get(Source.SERVER).await().toObject(StoryV2::class.java)?.takeIf { it.isActive() }
     } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
     suspend fun createDraft(id: String, me: UserProfile, mediaType: String, fit: String, audience: String,
-        share: Boolean, reshare: Boolean, width: Int, height: Int, seconds: Int, mentioned: List<String> = emptyList(), repost: String = "", allowReplies: Boolean = true) {
+        share: Boolean, reshare: Boolean, width: Int, height: Int, seconds: Int, mentioned: List<String> = emptyList(), repost: String = "", allowReplies: Boolean = true, sticker:StoryInteractiveSticker?=null) {
+        require(sticker==null || com.example.core.StoryStickerPolicy.valid(sticker,System.currentTimeMillis())){"Invalid interactive sticker."}
         val ref = stories.document(id)
         val existing = ref.get(Source.SERVER).await()
         if (existing.exists()) {
@@ -78,7 +87,10 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
             "allowShare" to share, "allowReshare" to reshare, "mentionedUserIds" to mentioned.distinct().take(15),
             "repostStoryId" to repost, "width" to width, "height" to height, "durationSec" to seconds,
             "state" to "draft", "viewCount" to 0L, "shareCount" to 0L,
-            "createdAt" to FieldValue.serverTimestamp()).toMutableMap().apply { if(!allowReplies) put("allowReplies",false) }).await()
+            "createdAt" to FieldValue.serverTimestamp()).toMutableMap().apply {
+                if(!allowReplies) put("allowReplies",false)
+                if(sticker!=null){put("interactiveSticker",sticker.toFields());put("stickerStats",StoryStickerStats().toFields())}
+            }).await()
     }
     suspend fun publish(id: String) {
         val ref = stories.document(id)
@@ -102,6 +114,8 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
                 txn.update(ref, "viewCount", FieldValue.increment(1L))
             }
         }.await()
+        // Only publish local seen state after the server transaction succeeds.
+        _recordedSeenIds.update { (it+story.id).toList().takeLast(500).toSet() }
     }
     suspend fun react(story: StoryV2, me: UserProfile, emoji: String) {
         recordView(story, me)
@@ -131,6 +145,31 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
     }
     suspend fun deleteComment(storyId:String,commentId:String) {
         stories.document(storyId).collection("comments").document(commentId).delete().await()
+    }
+    fun observeStickerResponse(storyId:String,uid:String):Flow<StoryStickerResponse?> =
+        stories.document(storyId).collection("stickerResponses").document(uid).snapshots().map {
+            it.toObject(StoryStickerResponse::class.java,DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+    fun observeStickerResponses(storyId:String):Flow<List<StoryStickerResponse>> =
+        stories.document(storyId).collection("stickerResponses").orderBy("createdAt",Query.Direction.DESCENDING).limit(300)
+            .snapshots().map { it.toObjects(StoryStickerResponse::class.java,DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+    suspend fun submitStickerResponse(story:StoryV2,me:UserProfile,option:Int=-1,text:String="",slider:Int=0) {
+        val ref=stories.document(story.id)
+        val marker=ref.collection("stickerResponses").document(me.userId)
+        db.runTransaction { tx ->
+            val current=tx.get(ref).toObject(StoryV2::class.java) ?: error("Story unavailable")
+            check(current.isActive()&&current.authorId!=me.userId){"Story unavailable"}
+            val sticker=current.interactiveSticker ?: error("Sticker unavailable")
+            val stats=current.stickerStats ?: error("Sticker unavailable")
+            val old=tx.get(marker)
+            if(old.exists())return@runTransaction Unit
+            val response=StoryStickerResponse(viewerId=me.userId,kind=sticker.kind,optionIndex=option,text=text.trim(),sliderValue=slider)
+            require(com.example.core.StoryStickerPolicy.validResponse(sticker,response)){"Invalid response"}
+            tx.set(marker,mapOf("viewerId" to me.userId,"kind" to response.kind,"optionIndex" to option,
+                "text" to response.text,"sliderValue" to slider,"createdAt" to FieldValue.serverTimestamp()))
+            tx.update(ref,"stickerStats",com.example.core.StoryStickerPolicy.nextStats(stats,response).toFields())
+            Unit
+        }.await()
     }
     suspend fun seen(storyId: String, uid: String): Boolean = try {
         stories.document(storyId).collection("views").document(uid).get().await().exists()
@@ -170,15 +209,18 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
         com.example.core.StoryMediaClient.createHighlight(story.id)
         ref.update("state","active").await()
     }
-    fun observeHighlights(uid:String,author:String,isFriend:Boolean):Flow<List<StoryHighlight>> {
+    fun observeHighlights(uid:String,author:String,isFriend:Boolean,isFollowing:Boolean=false):Flow<List<StoryHighlight>> {
         fun listen(query:Query)=query.snapshots().map{it.toObjects(StoryHighlight::class.java)}.catch{e->if(e is CancellationException)throw e;emit(emptyList())}
         val base=highlights.whereEqualTo("authorId",author).whereEqualTo("state","active").limit(30)
         if(uid==author)return listen(base)
         val public=listen(base.whereEqualTo("audience","public"))
-        if(!isFriend)return public
-        val regular=listen(base.whereEqualTo("audience","followers"))
-        val close=db.collection("users").document(author).collection("closeFriends").document(uid).snapshots().flatMapLatest{if(it.exists())listen(base.whereEqualTo("audience","close_friends"))else flowOf(emptyList())}.catch{e->if(e is CancellationException)throw e;emit(emptyList())}
-        return combine(public,regular,close){a,b,c->(a+b+c).distinctBy{it.id}}
+        val sources=mutableListOf(public)
+        if(isFollowing)sources.add(listen(base.whereEqualTo("audience","followers_only")))
+        if(isFriend){
+            sources.add(listen(base.whereEqualTo("audience","followers")))
+            sources.add(db.collection("users").document(author).collection("closeFriends").document(uid).snapshots().flatMapLatest{if(it.exists())listen(base.whereEqualTo("audience","close_friends"))else flowOf(emptyList())}.catch{e->if(e is CancellationException)throw e;emit(emptyList())})
+        }
+        return combine(sources){lists->lists.flatMap{it}.distinctBy{it.id}}
     }
     fun observeHighlight(id:String):Flow<StoryHighlight?> = highlights.document(id).snapshots().map{it.toObject(StoryHighlight::class.java)}.catch{e->if(e is CancellationException)throw e;emit(null)}
     suspend fun deleteHighlight(id:String) {
