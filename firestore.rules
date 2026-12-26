@@ -735,6 +735,12 @@ service cloud.firestore {
         after.commentsCount == (adding ? before.commentsCount + 1 : decrementCount(before.commentsCount));
     }
     function managedVideoRef(id) { return 'https://foryou.invalid/post-video/'+id; }
+    function validManagedCover(p,id) {
+      return !('thumbnailUrl' in p) ||
+        (p.mediaType=='video' && p.mediaUrls==[managedVideoRef(id)] &&
+         p.thumbnailUrl is string && p.thumbnailUrl.size()<=160000 &&
+         p.thumbnailUrl.matches('^data:image/jpeg;base64,[A-Za-z0-9+/]+={0,2}$'));
+    }
     function validManagedVideo(p,id) {
       return p.mediaType!='video' || !p.mediaUrls[0].matches('^https://foryou[.]invalid/post-video/.*$') ||
         (p.mediaUrls==[managedVideoRef(id)] &&
@@ -768,10 +774,10 @@ service cloud.firestore {
         incoming().authorId == request.auth.uid &&
         incoming().likesCount == 0 &&
         incoming().commentsCount == 0 && incoming().get('shareCount',0) == 0 && incoming().get('viewCount',0)==0 && incoming().get('repostCount',0)==0 &&
-        isValidPost(incoming()) && isValidMediaOnlyPost(incoming()) && validManagedVideo(incoming(),postId) &&
+        isValidPost(incoming()) && isValidMediaOnlyPost(incoming()) && validManagedVideo(incoming(),postId) && validManagedCover(incoming(),postId) &&
         isValidTs(incoming().createdAt) && isValidTs(incoming().updatedAt) &&
         incoming().keys().hasAll(['authorId', 'authorName', 'authorUsername', 'caption', 'mediaType', 'audience', 'likesCount', 'commentsCount', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['authorId', 'authorName', 'authorUsername', 'authorPhotoUrl', 'caption', 'mediaUrls', 'mediaType', 'location', 'audience', 'postType', 'category', 'botPost', 'botId', 'dailyKey', 'likesCount', 'commentsCount', 'shareCount','viewCount','repostCount','audioTitle','audioArtist','taggedUserIds', 'createdAt', 'updatedAt']);
+        incoming().keys().hasOnly(['authorId', 'authorName', 'authorUsername', 'authorPhotoUrl', 'caption', 'mediaUrls', 'mediaType', 'location', 'audience', 'postType', 'category', 'botPost', 'botId', 'dailyKey', 'likesCount', 'commentsCount', 'shareCount','viewCount','repostCount','audioTitle','audioArtist','taggedUserIds','thumbnailUrl', 'createdAt', 'updatedAt']);
       allow update: if isSignedIn() && isValidId(postId) &&
         isValidPost(incoming()) &&
         incoming().authorId == existing().authorId &&

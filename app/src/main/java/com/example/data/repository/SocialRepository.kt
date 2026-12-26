@@ -505,7 +505,8 @@ class SocialRepository(
         postType: String = "post",
         category: String = "",
         taggedUserIds:List<String> = emptyList(),
-        managedVideoId:String=""
+        managedVideoId:String="",
+        managedVideoCover:String=""
     ): Result<String> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val cleanCaption = caption.trim().take(2000)
@@ -540,6 +541,10 @@ class SocialRepository(
             )
             val tags=taggedUserIds.filter{com.example.core.PostLinks.validId(it)&&it!=uid}.distinct().take(5)
             if(tags.isNotEmpty())payload["taggedUserIds"]=tags
+            if(managedVideoCover.isNotBlank()){
+                require(managedVideoId.isNotBlank()&&mediaType=="video"&&managedVideoCover.startsWith("data:image/jpeg;base64,")&&managedVideoCover.length<=com.example.core.ReelCover.MAX_DATA_URI_CHARS&&FeedMediaPolicy.validReference(managedVideoCover,"image"))
+                payload["thumbnailUrl"]=managedVideoCover
+            }
             if(managedVideoId.isBlank())ref.set(payload).await()
             else {
                 val batch=db.batch()
@@ -557,7 +562,7 @@ class SocialRepository(
     }
 
     suspend fun createManagedVideoPost(me:UserProfile,id:String,prepared:com.example.core.PreparedStory,caption:String,
-        location:String,audience:String,postType:String,category:String,tags:List<String>,progress:(Float)->Unit):Result<String>{
+        location:String,audience:String,postType:String,category:String,tags:List<String>,coverDataUri:String="",progress:(Float)->Unit):Result<String>{
         val uid=try{requireUserId()}catch(e:Exception){return Result.failure(e)}
         return try {
             check(uid==me.userId)
@@ -566,8 +571,11 @@ class SocialRepository(
             val existing=marker.get(com.google.firebase.firestore.Source.SERVER).await()
             if(existing.getString("state")=="active")return Result.success(id)
             if(!existing.exists())marker.set(mapOf("authorId" to uid,"state" to "draft","createdAt" to FieldValue.serverTimestamp())).await()
+            val cover=coverDataUri.ifBlank{
+                try{com.example.core.ReelCover.fromThumbnail(prepared.thumbnail)}catch(e:CancellationException){throw e}catch(_:Exception){""}
+            }
             com.example.core.StoryMediaClient.uploadPostVideo(id,prepared.media,progress)
-            createPost(me,caption,listOf(com.example.core.PostVideoReference.of(id)),"video",location,audience,postType,category,tags,id)
+            createPost(me,caption,listOf(com.example.core.PostVideoReference.of(id)),"video",location,audience,postType,category,tags,id,cover)
         }catch(e:CancellationException){throw e}catch(e:Exception){Result.failure(e)}
     }
     fun observeManagedVideoUploads(uid:String):Flow<List<com.example.data.model.ManagedVideoUpload>> =

@@ -1,7 +1,7 @@
 name: For You profile source checks (no APK upload)
 on:
   push:
-    branches: [feat/for-you-instagram-profile-parity, feat/for-you-feed-engagement-v14, feat/for-you-story-viewer-v15, feat/for-you-social-interactions-v16, feat/for-you-story-archive-v17]
+    branches: [feat/for-you-instagram-profile-parity, feat/for-you-feed-engagement-v14, feat/for-you-story-viewer-v15, feat/for-you-social-interactions-v16, feat/for-you-story-archive-v17, feat/for-you-reels-editor-v18]
   workflow_dispatch:
 permissions:
   contents: read

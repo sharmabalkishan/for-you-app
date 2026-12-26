@@ -1434,8 +1434,12 @@ test("Managed video posts require paired upload draft, exact ID and atomic delet
   await assertSucceeds(a.collection("postVideoUploads").where("authorId","==",ALICE).limit(100).get());
   await assertFails(b.collection("postVideoUploads").where("authorId","==",ALICE).get());
   await assertFails(post.set(data));await assertFails(marker.update({state:"active"}));
-  const pair=a.batch();pair.set(post,data);pair.update(marker,{state:"active"});
-  await assertSucceeds(pair.commit());await assertSucceeds(a.doc("posts/"+id).get());
+  const invalidCover=a.batch();invalidCover.set(post,{...data,thumbnailUrl:"https://example.com/cover.jpg"});invalidCover.update(marker,{state:"active"});
+  await assertFails(invalidCover.commit());
+  const cover="data:image/jpeg;base64,/9j/2Q==";
+  const pair=a.batch();pair.set(post,{...data,thumbnailUrl:cover});pair.update(marker,{state:"active"});
+  await assertSucceeds(pair.commit());const result=await assertSucceeds(a.doc("posts/"+id).get());
+  require("node:assert/strict").equal(result.data().thumbnailUrl,cover);
   await assertFails(b.doc("posts/"+id).get());
   await assertFails(marker.update({state:"deleting"}));await assertFails(marker.delete());
   await assertFails(a.doc("posts/forged_clip").set(data));
