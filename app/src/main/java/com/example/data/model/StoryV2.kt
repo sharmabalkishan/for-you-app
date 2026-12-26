@@ -43,7 +43,17 @@ data class StoryV2View(
     val viewerName: String = "",
     val viewerAvatar: String = "",
     @ServerTimestamp val viewedAt: Timestamp? = null,
-    val reaction: String = ""
+    val reaction: String = "",
+    val liked: Boolean = false
+)
+
+@Keep
+@IgnoreExtraProperties
+data class StoryV2Comment(
+    @DocumentId val id: String = "",
+    val authorId: String = "",
+    val text: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
 )
 
 @Keep

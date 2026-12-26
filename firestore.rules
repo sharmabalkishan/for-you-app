@@ -936,9 +936,28 @@ service cloud.firestore {
           incoming().viewedAt == request.time && incoming().reaction == '' &&
           getAfter(/databases/$(database)/documents/storiesV2/$(storyId)).data.viewCount == parentStory().viewCount + 1;
         allow update: if isOwner(viewerId) && v2CanRead(parentStory(),viewerId) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['reaction']) &&
-          incoming().reaction in ['', '❤️','🔥','😍','😂','😮','👏','😢'];
+          incoming().diff(existing()).affectedKeys().hasOnly(['reaction','liked']) &&
+          incoming().reaction in ['', '❤️','🔥','😍','😂','😮','👏','😢'] &&
+          (!('liked' in incoming()) || incoming().liked is bool);
         allow delete: if false;
+      }
+      // Comments are audience-visible; the existing allowReplies setting controls
+      // commenting as well. Private DMs remain separate. No media or profile data is copied.
+      match /comments/{commentId} {
+        function parentStory() { return get(/databases/$(database)/documents/storiesV2/$(storyId)).data; }
+        function mayComment() {
+          return isSignedIn() && v2CanRead(parentStory(),request.auth.uid) &&
+            parentStory().get('allowReplies',true)==true;
+        }
+        allow get,list: if mayComment();
+        allow create: if mayComment() && isValidId(commentId) &&
+          incoming().keys().hasAll(['authorId','text','createdAt']) &&
+          incoming().keys().hasOnly(['authorId','text','createdAt']) &&
+          incoming().authorId==request.auth.uid && incoming().text is string &&
+          incoming().text.size()>0 && incoming().text.size()<=500 &&
+          incoming().createdAt==request.time;
+        allow delete: if isSignedIn() &&
+          (isOwner(existing().authorId) || isOwner(parentStory().authorId));
       }
       match /shares/{uid} {
         function parentStory() { return get(/databases/$(database)/documents/storiesV2/$(storyId)).data; }

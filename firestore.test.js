@@ -814,6 +814,10 @@ test("V2 view count requires a single atomic viewer marker and blocks forged inc
   await assertFails(ref.update({viewCount:2}));
   await assertFails(view.delete());
   await assertSucceeds(view.update({reaction:"❤️"}));
+  await assertSucceeds(view.update({liked:true}));
+  await assertSucceeds(view.update({liked:true}));
+  await assertSucceeds(view.update({liked:false}));
+  await assertFails(view.update({liked:"true"}));
   await assertFails(view.update({viewerName:"Forged"}));
   await assertFails(bob.collection("storiesV2/story_1/views").get());
   const alice=testEnv.authenticatedContext(ALICE).firestore();
@@ -1199,4 +1203,29 @@ test("Post counters cannot be forged by owners or outsiders; exactly one marker/
  // Existing drifted zero counts can be cleaned up without underflow.
  await testEnv.withSecurityRulesDisabled(async ctx=>ctx.firestore().doc("posts/p/likes/"+BOB).set({userId:BOB,createdAt:pastTs()}));
  await assertSucceeds(writeLike(b,"p",BOB,0,false));
+});
+
+test("V2 story comments obey live audience, author identity, reply settings and moderation",async()=>{
+  await seedV2("followers");
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const ts=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
+  const alice=testEnv.authenticatedContext(ALICE).firestore(),bob=testEnv.authenticatedContext(BOB).firestore(),charlie=testEnv.authenticatedContext(CHARLIE).firestore();
+  const path="storiesV2/story_1/comments/";
+  await assertSucceeds(bob.doc(path+"c1").set({authorId:BOB,text:"Hello",createdAt:ts}));
+  await assertSucceeds(alice.collection("storiesV2/story_1/comments").get());
+  await assertFails(charlie.collection("storiesV2/story_1/comments").get());
+  await assertFails(charlie.doc(path+"c2").set({authorId:CHARLIE,text:"No access",createdAt:ts}));
+  await assertFails(bob.doc(path+"spoof").set({authorId:ALICE,text:"Forged",createdAt:ts}));
+  await assertFails(bob.doc(path+"empty").set({authorId:BOB,text:"",createdAt:ts}));
+  await assertFails(bob.doc(path+"large").set({authorId:BOB,text:"x".repeat(501),createdAt:ts}));
+  await assertFails(bob.doc(path+"c1").update({text:"Edit"}));
+  await assertFails(charlie.doc(path+"c1").delete());
+  await assertSucceeds(alice.doc(path+"c1").delete());
+  await assertSucceeds(bob.doc(path+"c3").set({authorId:BOB,text:"Own comment",createdAt:ts}));
+  await assertSucceeds(bob.doc(path+"c3").delete());
+  await testEnv.withSecurityRulesDisabled(async c=>c.firestore().doc("storiesV2/story_1").update({allowReplies:false}));
+  await assertFails(bob.doc(path+"disabled").set({authorId:BOB,text:"No",createdAt:ts}));
+  await testEnv.withSecurityRulesDisabled(async c=>c.firestore().doc("storiesV2/story_1").update({allowReplies:true,expiresAt:pastTs()}));
+  await assertFails(bob.doc(path+"expired").set({authorId:BOB,text:"No",createdAt:ts}));
+  await assertFails(alice.collection("storiesV2/story_1/comments").get());
 });

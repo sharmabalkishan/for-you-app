@@ -107,6 +107,31 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
         recordView(story, me)
         stories.document(story.id).collection("views").document(me.userId).update("reaction", emoji).await()
     }
+    // Heart likes are independent of emoji reactions and visible only to the viewer and author.
+    fun observeLiked(storyId:String,uid:String):Flow<Boolean?> =
+        stories.document(storyId).collection("views").document(uid).snapshots()
+            .map { (it.getBoolean("liked")==true) as Boolean? }
+            .catch { if(it is CancellationException)throw it;emit(null) }
+    suspend fun setLiked(story:StoryV2,me:UserProfile,liked:Boolean) {
+        check(story.authorId!=me.userId && story.isActive())
+        recordView(story,me)
+        stories.document(story.id).collection("views").document(me.userId).update("liked",liked).await()
+    }
+    fun observeComments(storyId:String):Flow<List<StoryV2Comment>> =
+        stories.document(storyId).collection("comments").orderBy("createdAt", Query.Direction.DESCENDING).limit(100)
+            .snapshots().map { it.toObjects(StoryV2Comment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+    suspend fun addComment(story:StoryV2,me:UserProfile,text:String,commentId:String) {
+        val clean=text.trim()
+        check(story.isActive() && story.allowReplies && clean.isNotEmpty() && clean.length<=500)
+        require(com.example.core.PostLinks.validId(commentId))
+        val ref=stories.document(story.id).collection("comments").document(commentId)
+        db.runTransaction { tx ->
+            if(!tx.get(ref).exists())tx.set(ref,mapOf("authorId" to me.userId,"text" to clean,"createdAt" to FieldValue.serverTimestamp()))
+        }.await()
+    }
+    suspend fun deleteComment(storyId:String,commentId:String) {
+        stories.document(storyId).collection("comments").document(commentId).delete().await()
+    }
     suspend fun seen(storyId: String, uid: String): Boolean = try {
         stories.document(storyId).collection("views").document(uid).get().await().exists()
     } catch (e: CancellationException) { throw e } catch (_: Exception) { false }

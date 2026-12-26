@@ -907,6 +907,18 @@ class SocialRepository(
         }
     }
 
+    fun observeLegacyStoryReaction(storyId:String,uid:String):Flow<String?> =
+        db.collection("stories").document(storyId).collection("reactions").document(uid).snapshots()
+            .map { (it.getString("emoji") ?: "") as String? }
+            .catch { if(it is CancellationException)throw it;emit(null) }
+    suspend fun removeLegacyStoryReaction(storyId:String):Result<Unit> {
+        return try {
+            val uid=requireUserId()
+            db.collection("stories").document(storyId).collection("reactions").document(uid).delete().await()
+            Result.success(Unit)
+        }catch(e:CancellationException){throw e}catch(e:Exception){Result.failure(e)}
+    }
+
     suspend fun reactToStory(story: Story, actor: UserProfile, emoji: String): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         if (story.id.isBlank() || emoji !in listOf("❤️", "😍", "😂", "🔥", "👏")) {
