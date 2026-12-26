@@ -1015,3 +1015,36 @@ test("Story V2 opt-out blocks DM replies while legacy and sharing remain compati
   await testEnv.withSecurityRulesDisabled(async c=>c.firestore().doc("storiesV2/story_1").update({allowReplies:true}));
   await assertSucceeds(bob.doc("chats/"+id+"/messages/enabled").set(msg("enabled")));
 });
+
+
+test("Profile handle claims require atomic owner and directory rename; WhatsApp stays private",async()=>{
+ const alice=testEnv.authenticatedContext(ALICE).firestore(),bob=testEnv.authenticatedContext(BOB).firestore();
+ const fb=require("firebase/compat/app");require("firebase/compat/firestore");const ts=(fb.default||fb).firestore.FieldValue.serverTimestamp();
+ await testEnv.withSecurityRulesDisabled(async c=>{const db=c.firestore();for(const [uid,name] of [[ALICE,"alice"],[BOB,"bob"]]){
+  const profile={userId:uid,fullName:name,username:name,gender:"Girl",friendCode:"FY-"+name,createdAt:pastTs(),updatedAt:pastTs()};
+  await db.doc("users/"+uid).set(profile);await db.doc("directory/"+uid).set({...profile,usernameLower:name,privateProfile:false});
+ }});
+ await assertFails(alice.doc("users/"+ALICE).update({username:"newhandle",updatedAt:ts}));
+ let batch=alice.batch();batch.set(alice.doc("profileHandles/newhandle"),{ownerId:ALICE,createdAt:ts});batch.update(alice.doc("users/"+ALICE),{username:"newhandle",links:["https://example.com"],whatsappPhone:"919876543210",banners:["Creator"],updatedAt:ts});batch.update(alice.doc("directory/"+ALICE),{username:"newhandle",usernameLower:"newhandle",links:["https://example.com"],banners:["Creator"],updatedAt:ts});await assertSucceeds(batch.commit());
+ await assertFails(bob.doc("profileHandles/newhandle").set({ownerId:BOB,createdAt:ts}));
+ await assertFails(bob.doc("users/"+ALICE).get());
+ await assertFails(alice.doc("directory/"+ALICE).update({whatsappPhone:"919876543210",updatedAt:ts}));
+ await assertFails(alice.doc("users/"+ALICE).update({links:["javascript:bad"],updatedAt:ts}));
+ await assertFails(alice.doc("users/"+ALICE).update({banners:["1","2","3","4"],updatedAt:ts}));
+});
+
+test("Reposts must reference public posts and unique opens require an atomic viewer marker",async()=>{
+ const a=testEnv.authenticatedContext(ALICE).firestore(),b=testEnv.authenticatedContext(BOB).firestore();
+ const fb=require("firebase/compat/app");require("firebase/compat/firestore");const ts=(fb.default||fb).firestore.FieldValue.serverTimestamp();
+ await testEnv.withSecurityRulesDisabled(async c=>{const d=c.firestore();for(const [uid,name] of [[ALICE,"alice"],[BOB,"bob"]])await d.doc("directory/"+uid).set({userId:uid,privateProfile:false});
+ const post={authorId:ALICE,authorName:"Alice",authorUsername:"alice",caption:"Hi",mediaType:"photo",mediaUrls:["https://example.com/photo.jpg"],audience:"public",likesCount:0,commentsCount:0,createdAt:pastTs(),updatedAt:pastTs()};await d.doc("posts/p1").set(post);await d.doc("posts/p2").set({...post,audience:"private"});
+ });
+ await assertSucceeds(b.doc("users/"+BOB+"/reposts/p1").set({createdAt:ts}));
+ await assertFails(b.doc("users/"+BOB+"/reposts/p2").set({createdAt:ts}));
+ await assertFails(b.doc("posts/p1").update({viewCount:1,updatedAt:ts}));
+ let batch=b.batch();batch.set(b.doc("posts/p1/uniqueOpens/"+BOB),{createdAt:ts});batch.update(b.doc("posts/p1"),{viewCount:1,updatedAt:ts});await assertSucceeds(batch.commit());
+ await assertFails(a.doc("posts/p1/uniqueOpens/"+BOB).get());
+ await assertFails(b.doc("posts/p1").update({viewCount:2,updatedAt:ts}));
+ await assertFails(a.doc("posts/p1").update({taggedUserIds:[BOB,BOB],updatedAt:ts}));
+ await assertSucceeds(a.doc("posts/p1").update({taggedUserIds:[BOB],updatedAt:ts}));
+});
