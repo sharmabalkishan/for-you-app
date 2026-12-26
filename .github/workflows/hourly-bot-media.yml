@@ -21,16 +21,16 @@ concurrency:
   cancel-in-progress: false
 jobs:
   hourly:
-    if: ${{ github.event_name == 'push' || (vars.BOT_POSTING_ENABLED != 'false' && github.event.schedule != '0 17 * * *') || (vars.BOT_GREETING_ENABLED == 'true' && vars.BOT_GREETING_UIDS != '') }}
+    if: ${{ github.event_name == 'push' || (vars.BOT_POSTING_ENABLED != 'false' && github.event.schedule != '0 17 * * *') || vars.BOT_GREETING_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       BOT_RUN_MODE: ${{ github.event.schedule == '0 17 * * *' && 'night' || inputs.mode || 'hourly' }}
       BOT_CHECK_POSTS: ${{ github.event_name == 'push' || vars.BOT_POSTING_ENABLED != 'false' }}
       BOT_APPLY_POSTS: ${{ github.event_name != 'push' && vars.BOT_POSTING_ENABLED != 'false' }}
-      BOT_CHECK_GREETINGS: ${{ vars.BOT_GREETING_ENABLED == 'true' && vars.BOT_GREETING_UIDS != '' }}
-      BOT_APPLY_GREETINGS: ${{ github.event_name != 'push' && vars.BOT_GREETING_ENABLED == 'true' && vars.BOT_GREETING_UIDS != '' }}
-      BOT_GREETING_UIDS: ${{ vars.BOT_GREETING_UIDS }}
+      BOT_CHECK_GREETINGS: ${{ vars.BOT_GREETING_ENABLED == 'true' && secrets.BOT_GREETING_UIDS != '' }}
+      BOT_APPLY_GREETINGS: ${{ github.event_name != 'push' && vars.BOT_GREETING_ENABLED == 'true' && secrets.BOT_GREETING_UIDS != '' }}
+      BOT_GREETING_UIDS: ${{ secrets.BOT_GREETING_UIDS }}
       BOT_ALLOWED_MEDIA_HOSTS: ${{ vars.BOT_ALLOWED_MEDIA_HOSTS }}
     steps:
       - name: Check out the tested companion scheduler (no app deployment)
