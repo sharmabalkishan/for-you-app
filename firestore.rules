@@ -68,7 +68,16 @@ service cloud.firestore {
     function claimedHandle(uid,name) {
       return name.matches('^[a-z0-9._]{2,40}$') && name != '..' &&
         existsAfter(/databases/$(database)/documents/profileHandles/$(name)) &&
-        getAfter(/databases/$(database)/documents/profileHandles/$(name)).data.ownerId == uid;
+        getAfter(/databases/$(database)/documents/profileHandles/$(name)).data.ownerId == uid &&
+        getAfter(/databases/$(database)/documents/users/$(uid)).data.username == name &&
+        getAfter(/databases/$(database)/documents/directory/$(uid)).data.username == name;
+    }
+    // Keep legacy signup compatible, but a new account cannot take a reserved handle.
+    function handleAvailableOnCreate(uid,name) {
+      let canonical = name.lower();
+      return !canonical.matches('^[a-z0-9._]{2,40}$') || canonical == '..' ||
+        !existsAfter(/databases/$(database)/documents/profileHandles/$(canonical)) ||
+        getAfter(/databases/$(database)/documents/profileHandles/$(canonical)).data.ownerId == uid;
     }
     function validTagIds(data) {
       return !('taggedUserIds' in data) || (data.taggedUserIds is list && data.taggedUserIds.size()<=5 &&
@@ -333,7 +342,7 @@ service cloud.firestore {
         incoming().keys().hasAll(['userId', 'fullName', 'username', 'gender', 'friendCode', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['userId', 'fullName', 'username', 'email', 'gender', 'friendCode', 'photoUrl', 'bio', 'maritalStatus', 'location', 'dateOfBirth', 'privateProfile', 'voiceOpenEnabled', 'voicePostTapEnabled', 'voiceScheduleEnabled', 'voiceMuted', 'notificationsEnabled', 'showOnline', 'showLastSeen', 'showReadReceipts', 'fcmToken', 'aiInitialized', 'profileCompleted','links','banners','category','whatsappPhone', 'createdAt', 'updatedAt']) &&
         isValidTs(incoming().createdAt) && isValidTs(incoming().updatedAt) &&
-        isValidUserProfile(incoming());
+        isValidUserProfile(incoming()) && handleAvailableOnCreate(userId,incoming().username);
       allow update: if isOwner(userId) && isValidId(userId) &&
         isValidUserProfile(incoming()) &&
         incoming().userId == existing().userId &&
@@ -434,7 +443,7 @@ service cloud.firestore {
       allow list: if isSignedIn();
       allow create: if isOwner(userId) && isValidId(userId) &&
         incoming().userId == request.auth.uid &&
-        isValidDirectoryEntry(incoming()) &&
+        isValidDirectoryEntry(incoming()) && handleAvailableOnCreate(userId,incoming().username) &&
         isValidTs(incoming().createdAt) && isValidTs(incoming().updatedAt) &&
         incoming().keys().hasAll(['userId', 'fullName', 'username', 'gender', 'friendCode', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['userId', 'fullName', 'username', 'usernameLower', 'fullNameLower', 'friendCode', 'photoUrl', 'bio', 'gender', 'maritalStatus', 'location', 'online', 'privateProfile', 'postsCount', 'friendsCount','links','banners','category', 'lastSeenAt', 'createdAt', 'updatedAt']);
@@ -562,6 +571,82 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(friendshipId) && request.auth.uid in existing().participantUids;
     }
 
+    // Profile analytics: server UTC, one signed-in viewer per public media post/day.
+    // Raw viewer IDs are private; the author reads daily totals and opaque reach keys only.
+    function currentAnalyticsDay(dayKey,dayStart) {
+      return dayStart is timestamp && dayStart == request.time.date() &&
+        dayKey == string(dayStart.toMillis());
+    }
+    function analyticsPublicPost(postId,author,viewer) {
+      let p = get(/databases/$(database)/documents/posts/$(postId)).data;
+      return author != viewer && p.authorId == author && p.audience == 'public' &&
+        isValidMediaOnlyPost(p);
+    }
+    function analyticsEventAdvanced(postId,viewer,dayKey,dayStart) {
+      let path = /databases/$(database)/documents/posts/$(postId)/dailyAnalyticsViewers/$(viewer);
+      let after = getAfter(path).data;
+      return after.dayKey == dayKey && after.dayStart == dayStart &&
+        (!exists(path) || get(path).data.dayStart < dayStart);
+    }
+    function analyticsDailyAdvanced(author,dayKey,dayStart,postId) {
+      let path = /databases/$(database)/documents/users/$(author)/analyticsDays/$(dayKey);
+      let after = getAfter(path).data;
+      return after.dayStart == dayStart && after.lastPostId == postId &&
+        after.views == (exists(path) ? get(path).data.views + 1 : 1);
+    }
+    function validDailyAnalytics(author,dayKey) {
+      let d = incoming();
+      return isSignedIn() && d.keys().hasOnly(['dayStart','views','lastPostId']) &&
+        d.views is int && d.views > 0 && isValidId(d.lastPostId) &&
+        currentAnalyticsDay(dayKey,d.dayStart) &&
+        analyticsPublicPost(d.lastPostId,author,request.auth.uid) &&
+        analyticsEventAdvanced(d.lastPostId,request.auth.uid,dayKey,d.dayStart);
+    }
+    match /users/{author}/analyticsDays/{dayKey} {
+      allow get,list: if isOwner(author);
+      allow create: if validDailyAnalytics(author,dayKey) && incoming().views == 1;
+      allow update: if validDailyAnalytics(author,dayKey) &&
+        incoming().dayStart == existing().dayStart && incoming().views == existing().views + 1;
+    }
+    match /users/{author}/analyticsViewerKeys/{viewer} {
+      allow get: if isOwner(viewer);
+      allow create: if isOwner(viewer) && viewer != author &&
+        incoming().keys().hasOnly(['token']) && incoming().token is string &&
+        incoming().token.matches('^[0-9a-f-]{36}$') &&
+        !exists(/databases/$(database)/documents/users/$(author)/analyticsReach/$(incoming().token)) &&
+        getAfter(/databases/$(database)/documents/users/$(author)/analyticsReach/$(incoming().token)).data.lastSeenAt == request.time;
+    }
+    function validAnalyticsReach(author,token) {
+      let d = incoming();
+      let key = getAfter(/databases/$(database)/documents/users/$(author)/analyticsViewerKeys/$(request.auth.uid)).data;
+      let marker = getAfter(/databases/$(database)/documents/posts/$(d.lastPostId)/dailyAnalyticsViewers/$(request.auth.uid)).data;
+      return isSignedIn() && token == key.token && marker.token == token &&
+        d.keys().hasOnly(['lastSeenAt','lastPostId','dayKey']) &&
+        d.lastSeenAt == request.time && isValidId(d.lastPostId) &&
+        currentAnalyticsDay(d.dayKey,request.time.date()) &&
+        analyticsPublicPost(d.lastPostId,author,request.auth.uid) &&
+        analyticsEventAdvanced(d.lastPostId,request.auth.uid,d.dayKey,request.time.date());
+    }
+    match /users/{author}/analyticsReach/{token} {
+      allow get,list: if isOwner(author);
+      allow create: if isSignedIn() && validAnalyticsReach(author,token);
+      allow update: if isSignedIn() && validAnalyticsReach(author,token) &&
+        incoming().lastSeenAt >= existing().lastSeenAt;
+    }
+    function validAnalyticsMarker(postId,viewer) {
+      let p = get(/databases/$(database)/documents/posts/$(postId)).data;
+      let d = incoming();
+      let reach = getAfter(/databases/$(database)/documents/users/$(p.authorId)/analyticsReach/$(d.token)).data;
+      return isOwner(viewer) && viewer != p.authorId && p.audience == 'public' &&
+        isValidMediaOnlyPost(p) && d.keys().hasOnly(['dayKey','dayStart','token']) &&
+        d.token is string && d.token.matches('^[0-9a-f-]{36}$') &&
+        currentAnalyticsDay(d.dayKey,d.dayStart) &&
+        !exists(/databases/$(database)/documents/users/$(p.authorId)/blockedUsers/$(viewer)) &&
+        !exists(/databases/$(database)/documents/users/$(viewer)/blockedUsers/$(p.authorId)) &&
+        analyticsDailyAdvanced(p.authorId,d.dayKey,d.dayStart,postId) &&
+        reach.lastSeenAt == request.time && reach.lastPostId == postId && reach.dayKey == d.dayKey;
+    }
+
     // 5. Posts + Likes + Comments
     match /posts/{postId} {
       allow get: if isSignedIn() && isValidId(postId) &&
@@ -594,6 +679,12 @@ service cloud.firestore {
         );
       allow delete: if isSignedIn() && isValidId(postId) && existing().authorId == request.auth.uid;
 
+      match /dailyAnalyticsViewers/{viewer} {
+        allow get: if isOwner(viewer);
+        allow create: if isOwner(viewer) && validAnalyticsMarker(postId,viewer);
+        allow update: if isOwner(viewer) && validAnalyticsMarker(postId,viewer) &&
+          incoming().dayStart > existing().dayStart;
+      }
       match /uniqueOpens/{viewer} {
         allow get: if isOwner(viewer);
         allow create: if isOwner(viewer) && incoming().keys().hasOnly(['createdAt']) && incoming().createdAt==request.time &&

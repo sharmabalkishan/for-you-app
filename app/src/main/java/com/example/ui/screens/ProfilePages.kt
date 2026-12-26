@@ -146,15 +146,36 @@ import com.google.zxing.qrcode.QRCodeWriter
 
 @Composable internal fun ProfileDashboardScreen(me:UserProfile,vm:MainViewModel,onBack:()->Unit){
     val mine by vm.myPostsState.collectAsStateWithLifecycle()
+    val repo=remember(vm){com.example.data.repository.ProfileAnalyticsRepository(vm.socialRepo.firestoreDb)}
     val cutoff=System.currentTimeMillis()-30L*24*60*60*1000
     val recent=mine.filter{it.authorId==me.userId&&(it.createdAt?.toDate()?.time?:0)>=cutoff}
+    var retry by remember{mutableIntStateOf(0)}
+    var stats by remember(me.userId){mutableStateOf<com.example.data.repository.ProfileAnalytics?>(null)}
+    var loading by remember{mutableStateOf(true)}
+    var failed by remember{mutableStateOf(false)}
+    LaunchedEffect(me.userId,retry){
+        loading=true;failed=false
+        try{stats=repo.load(me.userId)}catch(e:CancellationException){throw e}catch(_:Exception){failed=true}
+        finally{loading=false}
+    }
     ProfilePage("Your dashboard",onBack){
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text("Last 30 UTC calendar days",fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+                TextButton(enabled=!loading,onClick={retry++}){Text("Refresh")}
+            }
+            if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(failed)Text(if(stats==null)"Analytics unavailable. Retry when online." else "Could not refresh. Showing previous results.",color=MaterialTheme.colorScheme.error)
+            listOf("Qualified public post views" to stats?.views,"Unique accounts reached" to stats?.reach).forEach{(label,num)->
+                Surface(shape=RoundedCornerShape(14.dp),color=Color.White,modifier=Modifier.fillMaxWidth()){Row(Modifier.padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween){Text(label);Text(num?.toString()?:"—",fontWeight=FontWeight.Bold,color=ProfileAccent)}}
+            }
+            Text("One view per signed-in account, per public post, per UTC day: a visible feed card for at least 1 second or an opened post. Reach counts distinct accounts across those posts. Data starts when this feature is enabled; no historical estimates.",style=MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(10.dp))
             Text("Posts published in the last 30 days",fontWeight=FontWeight.Bold)
-            listOf("Unique post opens" to recent.sumOf{it.viewCount},"Likes" to recent.sumOf{it.likesCount},"Comments" to recent.sumOf{it.commentsCount},"Shares" to recent.sumOf{it.shareCount},"Posts" to recent.size.toLong()).forEach{(label,num)->
+            listOf("Lifetime unique detail opens" to recent.sumOf{it.viewCount},"Likes" to recent.sumOf{it.likesCount},"Comments" to recent.sumOf{it.commentsCount},"Shares" to recent.sumOf{it.shareCount},"Posts" to recent.size.toLong()).forEach{(label,num)->
                 Surface(shape=RoundedCornerShape(14.dp),color=Color.White,modifier=Modifier.fillMaxWidth()){Row(Modifier.padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween){Text(label);Text(num.toString(),fontWeight=FontWeight.Bold,color=ProfileAccent)}}
             }
-            Text("Opens count distinct signed-in visitors per public post from the post detail page. Feed impressions, cross-post unique reach, and historical views are not measured.",style=MaterialTheme.typography.bodySmall)
+            Text("These engagement totals belong to recently published posts, not events within the date window.",style=MaterialTheme.typography.bodySmall)
         }
     }
 }

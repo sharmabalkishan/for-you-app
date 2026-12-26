@@ -117,6 +117,13 @@ import com.example.ui.theme.SoftLovePrimaryPink
 import com.example.ui.theme.SoftLoveSecondaryText
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.core.ProfileAnalyticsPolicy
+import com.example.data.repository.ProfileAnalyticsRepository
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -280,6 +287,28 @@ fun HomeScreen(
     }
     val mediaObscured = openedPost != null || commentTargetPost != null || shareTargetPost != null ||
         deleteTargetPost != null || reportTargetPost != null || storyCaptionDialogUri != null
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val lifecycleState by lifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    val analytics = remember(viewModel) { ProfileAnalyticsRepository(viewModel.socialRepo.firestoreDb) }
+    val eligible = remember(filteredPosts, me.userId) {
+        filteredPosts.filter { it.audience == "public" && it.authorId != me.userId }.associateBy { it.id }
+    }
+    // Stay on a visible card for one second; don't record a quick fling or background app.
+    LaunchedEffect(listState, eligible, me.userId, mediaObscured, lifecycleState) {
+        if (mediaObscured || lifecycleState != Lifecycle.State.RESUMED) return@LaunchedEffect
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            layout.visibleItemsInfo.mapNotNull { item ->
+                (item.key as? String)?.takeIf { it in eligible &&
+                    ProfileAnalyticsPolicy.qualifies(item.offset, item.size, layout.viewportStartOffset, layout.viewportEndOffset) }
+            }.toSet()
+        }.distinctUntilChanged().collectLatest { visible ->
+            delay(ProfileAnalyticsPolicy.DWELL_MS)
+            if (lifecycle.currentState == Lifecycle.State.RESUMED) visible.forEach { id ->
+                eligible[id]?.let { analytics.record(me.userId, it) }
+            }
+        }
+    }
 
     PullToRefreshBox(
         isRefreshing = refreshing,

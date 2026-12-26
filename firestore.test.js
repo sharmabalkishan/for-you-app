@@ -1048,3 +1048,66 @@ test("Reposts must reference public posts and unique opens require an atomic vie
  await assertFails(a.doc("posts/p1").update({taggedUserIds:[BOB,BOB],updatedAt:ts}));
  await assertSucceeds(a.doc("posts/p1").update({taggedUserIds:[BOB],updatedAt:ts}));
 });
+
+
+test("Profile analytics: paired daily count and opaque reach, no duplicates or private views",async()=>{
+ const a=testEnv.authenticatedContext(ALICE).firestore(),b=testEnv.authenticatedContext(BOB).firestore(),c=testEnv.authenticatedContext(CHARLIE).firestore();
+ const fb=require("firebase/compat/app");require("firebase/compat/firestore");
+ const F=(fb.default||fb).firestore.FieldValue, ts=F.serverTimestamp();
+ const day=new Date();day.setUTCHours(0,0,0,0);const key=String(day.getTime());
+ const tokenB="01234567-89ab-4cde-8123-0123456789ab",tokenC="11234567-89ab-4cde-8123-0123456789ab";
+ await testEnv.withSecurityRulesDisabled(async ctx=>{
+  const db=ctx.firestore();
+  const post={authorId:ALICE,authorName:"Alice",authorUsername:"alice",caption:"Photo",mediaType:"photo",mediaUrls:["https://example.com/photo.jpg"],audience:"public",likesCount:0,commentsCount:0,createdAt:pastTs(),updatedAt:pastTs()};
+  await db.doc("posts/first").set(post);await db.doc("posts/second").set(post);
+  await db.doc("posts/privatepost").set({...post,audience:"private"});
+  await db.doc("posts/textpost").set({...post,mediaType:"text",mediaUrls:[]});
+ });
+ const dayPath="users/"+ALICE+"/analyticsDays/"+key;
+ const mapping=(viewer)=>"users/"+ALICE+"/analyticsViewerKeys/"+viewer;
+ const reach=(token)=>"users/"+ALICE+"/analyticsReach/"+token;
+ const marker=(post,viewer)=>"posts/"+post+"/dailyAnalyticsViewers/"+viewer;
+ function event(db,viewer,post,token,createKey,dayStart=day){
+  const dayKey=String(dayStart.getTime()), batch=db.batch();
+  batch.set(db.doc(marker(post,viewer)),{dayKey,dayStart,token});
+  batch.set(db.doc("users/"+ALICE+"/analyticsDays/"+dayKey),{dayStart,views:F.increment(1),lastPostId:post},{merge:true});
+  if(createKey)batch.set(db.doc(mapping(viewer)),{token});
+  batch.set(db.doc(reach(token)),{lastSeenAt:ts,lastPostId:post,dayKey});
+  return batch.commit();
+ }
+ await assertFails(b.doc(dayPath).set({dayStart:day,views:100,lastPostId:"first"}));
+ await assertFails(b.doc(marker("first",BOB)).set({dayKey:key,dayStart:day,token:tokenB}));
+ await assertFails(b.doc(mapping(BOB)).set({token:tokenB}));
+ await assertSucceeds(event(b,BOB,"first",tokenB,true));
+ await assertFails(event(b,BOB,"first",tokenB,false));
+ await assertSucceeds(event(b,BOB,"second",tokenB,false));
+ await assertFails(event(c,CHARLIE,"first",tokenB,true));
+ await assertSucceeds(event(c,CHARLIE,"first",tokenC,true));
+ await assertFails(event(b,BOB,"privatepost",tokenB,false));
+ await assertFails(event(b,BOB,"textpost",tokenB,false));
+ await assertFails(event(a,ALICE,"first","21234567-89ab-4cde-8123-0123456789ab",true));
+ await assertFails(event(b,BOB,"first",tokenB,false,new Date(day.getTime()-86400000)));
+ const daily=await assertSucceeds(a.doc(dayPath).get());
+ require("node:assert/strict").equal(daily.data().views,3);
+ const reached=await assertSucceeds(a.collection("users/"+ALICE+"/analyticsReach").get());
+ require("node:assert/strict").equal(reached.size,2);
+ await assertFails(a.doc(mapping(BOB)).get());
+ await assertFails(a.doc(marker("first",BOB)).get());
+ await assertFails(b.doc(dayPath).get());
+ await assertFails(b.doc(reach(tokenC)).get());
+ await assertFails(b.doc(reach(tokenB)).update({lastSeenAt:ts}));
+ await testEnv.withSecurityRulesDisabled(async ctx=>{
+  await ctx.firestore().doc(marker("first",BOB)).update({dayStart:new Date(day.getTime()-86400000),dayKey:String(day.getTime()-86400000)});
+ });
+ await assertSucceeds(event(b,BOB,"first",tokenB,false));
+});
+
+test("Legacy signup cannot take a claimed handle, including case variants",async()=>{
+ const a=testEnv.authenticatedContext(ALICE).firestore(),b=testEnv.authenticatedContext(BOB).firestore();
+ await testEnv.withSecurityRulesDisabled(async ctx=>ctx.firestore().doc("profileHandles/claimed").set({ownerId:ALICE,createdAt:pastTs()}));
+ const p={userId:BOB,fullName:"Bob",username:"Claimed",gender:"Boy",friendCode:"FY-BOB",createdAt:pastTs(),updatedAt:pastTs()};
+ await assertFails(b.doc("users/"+BOB).set(p));
+ await assertFails(b.doc("directory/"+BOB).set({...p,usernameLower:"claimed"}));
+ await assertSucceeds(b.doc("users/"+BOB).set({...p,username:"bob"}));
+ await assertSucceeds(b.doc("directory/"+BOB).set({...p,username:"bob",usernameLower:"bob"}));
+});

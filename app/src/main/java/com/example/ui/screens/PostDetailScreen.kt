@@ -57,7 +57,15 @@ fun PostDetailScreen(postId: String, me: UserProfile, viewModel: MainViewModel, 
         it.authorId !in blocked.map { b -> b.blockedUid } &&
         (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in friendIds))
     }
-    LaunchedEffect(post?.id,post?.audience){post?.let{com.example.data.repository.ProfileRepository(viewModel.socialRepo.firestoreDb).recordOpen(me.userId,it)}}
+    val analytics = remember(viewModel){com.example.data.repository.ProfileAnalyticsRepository(viewModel.socialRepo.firestoreDb)}
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val lifecycleState by owner.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    LaunchedEffect(me.userId,post?.id,post?.audience,lifecycleState){
+        if(lifecycleState==androidx.lifecycle.Lifecycle.State.RESUMED)post?.let{
+            com.example.data.repository.ProfileRepository(viewModel.socialRepo.firestoreDb).recordOpen(me.userId,it)
+            analytics.record(me.userId,it)
+        }
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var comments by remember { mutableStateOf(false) }
