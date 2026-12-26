@@ -24,6 +24,8 @@ import kotlin.math.*
 
 data class StoryOverlay(val text: String, val x: Float = .5f, val y: Float = .48f,
     val scale: Float = 1f, val angle: Float = 0f, val color: Int = Color.WHITE, val pill: Boolean = true, val font: Int = 0, val alignment: Int = 1)
+data class StoryInkPoint(val x:Float,val y:Float)
+data class StoryStroke(val points:List<StoryInkPoint>,val color:Int,val width:Float,val brush:String="pen")
 data class PreparedStory(val media: File, val thumbnail: File, val type: String, val seconds: Int, val width: Int, val height: Int) {
     fun clear() { media.delete(); thumbnail.delete() }
 }
@@ -51,7 +53,7 @@ object StoryMediaProcessor {
         val left = (w - bw)/2 + dx*w; val top = (h - bh)/2 + dy*h
         canvas.drawBitmap(src, null, RectF(left, top, left+bw, top+bh), paint)
     }
-    private fun canvas(src: Bitmap?, w: Int, h: Int, fill: Boolean, overlays: List<StoryOverlay>, gradient: Pair<Int,Int>, zoom: Float, dx: Float, dy: Float, transparent: Boolean = false): Bitmap {
+    private fun canvas(src: Bitmap?, w: Int, h: Int, fill: Boolean, overlays: List<StoryOverlay>, gradient: Pair<Int,Int>, zoom: Float, dx: Float, dy: Float, transparent: Boolean = false, strokes:List<StoryStroke> = emptyList(), tone:Int=0): Bitmap {
         val result = Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
         val c = Canvas(result)
         val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -60,14 +62,26 @@ object StoryMediaProcessor {
             c.drawRect(0f,0f,w.toFloat(),h.toFloat(),p); p.shader = null
         }
         if (src != null) {
+            p.colorFilter = when(tone){1->ColorMatrixColorFilter(ColorMatrix(floatArrayOf(1.08f,0f,0f,0f,0f,0f,1f,0f,0f,0f,0f,0f,.88f,0f,0f,0f,0f,0f,1f,0f)));2->ColorMatrixColorFilter(ColorMatrix(floatArrayOf(.88f,0f,0f,0f,0f,0f,1f,0f,0f,0f,0f,0f,1.08f,0f,0f,0f,0f,0f,1f,0f)));3->ColorMatrixColorFilter(ColorMatrix().apply{setSaturation(0f)});else->null}
             // A deliberately tiny background texture yields soft bokeh without a costly blur pass.
             val tiny = Bitmap.createScaledBitmap(src, 12, 12, true)
             drawFit(c,tiny,w,h,true,p); if(tiny !== src) tiny.recycle()
             c.drawColor(0x55000000); drawFit(c,src,w,h,fill,p,zoom,dx,dy)
         }
+        p.colorFilter=null
+        strokes.take(50).forEach { s ->
+            val pts=s.points.take(400)
+            if(pts.isNotEmpty()){
+                val ink=Paint(Paint.ANTI_ALIAS_FLAG).apply{style=Paint.Style.STROKE;strokeCap=Paint.Cap.ROUND;strokeJoin=Paint.Join.ROUND;strokeWidth=s.width.coerceIn(.002f,.08f)*w;color=s.color}
+                val path=Path().apply{moveTo(pts.first().x*w,pts.first().y*h);pts.drop(1).forEach{lineTo(it.x*w,it.y*h)}}
+                if(s.brush=="highlight")ink.alpha=100
+                if(s.brush=="neon"){ink.strokeWidth*=2.4f;ink.alpha=100;c.drawPath(path,ink);ink.strokeWidth/=2.4f;ink.color=Color.WHITE}
+                if(pts.size==1)c.drawPoint(pts.first().x*w,pts.first().y*h,ink) else c.drawPath(path,ink)
+            }
+        }
         overlays.take(12).forEach { o ->
             val (x,y) = StorySpec.clampOverlay(o.x,o.y)
-            p.typeface = Typeface.create(when(o.font){1->Typeface.SERIF;2->Typeface.MONOSPACE;else->Typeface.SANS_SERIF}, Typeface.BOLD)
+            p.typeface = when(o.font){3->Typeface.create("sans-serif-condensed",Typeface.BOLD);4->Typeface.create("cursive",Typeface.NORMAL);5->Typeface.create("sans-serif-light",Typeface.ITALIC);else->Typeface.create(when(o.font){1->Typeface.SERIF;2->Typeface.MONOSPACE;else->Typeface.SANS_SERIF},Typeface.BOLD)}
             p.textSize = (w*.055f*o.scale.coerceIn(.5f,2.5f))
             val maxWidth = w*.83f
             val lines = o.text.take(120).split("\n").flatMap { line -> line.chunked(24) }.take(6)
@@ -99,17 +113,17 @@ object StoryMediaProcessor {
         while(file.length() > StorySpec.MAX_PHOTO_BYTES && quality >= 54)
         check(file.length() in 1..StorySpec.MAX_PHOTO_BYTES) { "Photo is too large" }
     }
-    suspend fun photo(ctx: Context, uri: Uri?, fill: Boolean, overlays: List<StoryOverlay>, gradient: Pair<Int,Int>, zoom: Float, dx: Float, dy: Float, hd: Boolean): PreparedStory = withContext(Dispatchers.IO) {
+    suspend fun photo(ctx: Context, uri: Uri?, fill: Boolean, overlays: List<StoryOverlay>, gradient: Pair<Int,Int>, zoom: Float, dx: Float, dy: Float, hd: Boolean, strokes:List<StoryStroke> = emptyList(), tone:Int=0): PreparedStory = withContext(Dispatchers.IO) {
         val w = if(hd) 1080 else 720; val h = if(hd) 1920 else 1280
         val media = cache(ctx,".jpg"); val thumb = cache(ctx,".jpg")
         try {
             val src = uri?.let { decode(ctx,it) }
-            val output = try { canvas(src,w,h,fill,overlays,gradient,zoom,dx,dy) } finally { src?.recycle() }
+            val output = try { canvas(src,w,h,fill,overlays,gradient,zoom,dx,dy,strokes=strokes,tone=tone) } finally { src?.recycle() }
             try { jpeg(output,media); val t = Bitmap.createScaledBitmap(output,360,640,true); try { jpeg(t,thumb) } finally { t.recycle() } } finally { output.recycle() }
             PreparedStory(media,thumb,if(uri==null) "text" else "image",5,w,h)
         } catch(e: Throwable) { media.delete(); thumb.delete(); throw e }
     }
-    suspend fun video(ctx: Context, uri: Uri, fill: Boolean, hd: Boolean, overlays: List<StoryOverlay> = emptyList()): PreparedStory {
+    suspend fun video(ctx: Context, uri: Uri, fill: Boolean, hd: Boolean, overlays: List<StoryOverlay> = emptyList(), strokes:List<StoryStroke> = emptyList(), tone:Int=0): PreparedStory {
         val w = if(hd) 1080 else 720; val h = if(hd) 1920 else 1280
         data class SourceInfo(val duration:Long,val width:Int,val height:Int,val start:Int,val end:Int)
         val source = withContext(Dispatchers.IO) {
@@ -131,8 +145,8 @@ object StoryMediaProcessor {
         require(duration > 0 && source.width > 0 && source.height > 0) { "Invalid video" }
         val end = min(15_000L,duration)
         val output = cache(ctx,".mp4").also { it.delete() }; val thumb=cache(ctx,".jpg")
-        val overlayBitmap = if(overlays.isEmpty()&&fill) null else withContext(Dispatchers.Default) {
-            val top=canvas(null,w,h,false,overlays,Color.TRANSPARENT to Color.TRANSPARENT,1f,0f,0f,true)
+        val overlayBitmap = if(overlays.isEmpty()&&strokes.isEmpty()&&fill) null else withContext(Dispatchers.Default) {
+            val top=canvas(null,w,h,false,overlays,Color.TRANSPARENT to Color.TRANSPARENT,1f,0f,0f,true,strokes=strokes)
             if(fill)top else {
                 val bg=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
                 val c=Canvas(bg);val paint=Paint(Paint.ANTI_ALIAS_FLAG)
@@ -153,6 +167,7 @@ object StoryMediaProcessor {
                     val item = MediaItem.Builder().setUri(uri).setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setEndPositionMs(end).build()).build()
                     val presentation=Presentation.createForWidthAndHeight(w,h,if(fill) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP else Presentation.LAYOUT_SCALE_TO_FIT)
                     val videoEffects=mutableListOf<androidx.media3.common.Effect>(presentation)
+                    when(tone){1->videoEffects.add(androidx.media3.effect.RgbAdjustment.Builder().setRedScale(1.08f).setBlueScale(.88f).build());2->videoEffects.add(androidx.media3.effect.RgbAdjustment.Builder().setRedScale(.88f).setBlueScale(1.08f).build());3->videoEffects.add(androidx.media3.effect.RgbFilter.createGrayscaleFilter())}
                     if(overlayBitmap!=null) videoEffects.add(OverlayEffect(listOf(BitmapOverlay.createStaticBitmapOverlay(overlayBitmap))))
                     val edited=EditedMediaItem.Builder(item).setFrameRate(30).setEffects(Effects(emptyList(),videoEffects)).build()
                     val transformer=Transformer.Builder(ctx).setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)

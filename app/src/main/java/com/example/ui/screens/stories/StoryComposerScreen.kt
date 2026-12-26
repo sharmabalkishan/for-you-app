@@ -49,9 +49,9 @@ import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2Repository, repostId: String = "", onBack: ()->Unit, onPublished: ()->Unit) {
+fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2Repository, repostId: String = "", onBack: ()->Unit, onPublished: ()->Unit, initialUri:String="",initialVideo:Boolean=false,initialText:Boolean=false,autoSave:Boolean=false,initialTone:Int=0,allowReplies:Boolean=true,onPublishedForShare:(String)->Unit={onPublished()}) {
     val ctx=LocalContext.current; val scope=rememberCoroutineScope()
-    var selected by rememberSaveable { mutableStateOf("") }; var video by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf(initialUri) }; var video by rememberSaveable { mutableStateOf(initialVideo) }
     var capture by rememberSaveable { mutableStateOf("") }
     var thumbnail by remember(selected,video){mutableStateOf<Bitmap?>(null)}
     LaunchedEffect(selected,video){if(video&&selected.isNotBlank())thumbnail=withContext(Dispatchers.IO){
@@ -61,14 +61,23 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
     }}
     DisposableEffect(thumbnail){val bitmap=thumbnail;onDispose{bitmap?.recycle()}}
     var overlaySize by remember{mutableStateOf(IntSize.Zero)}
-    var audience by rememberSaveable { mutableStateOf("followers") }; var fill by rememberSaveable { mutableStateOf(false) }
-    var hd by rememberSaveable { mutableStateOf(false) }; var share by rememberSaveable { mutableStateOf(true) }
+    var audience by rememberSaveable { mutableStateOf("followers") }; var fill by rememberSaveable { mutableStateOf(true) }
+    var hd by rememberSaveable { mutableStateOf(true) }; var share by rememberSaveable { mutableStateOf(true) }
     var reshare by rememberSaveable { mutableStateOf(false) }; var gradient by rememberSaveable { mutableIntStateOf(0) }
     var text by rememberSaveable { mutableStateOf("") }; var x by rememberSaveable { mutableFloatStateOf(.5f) }; var y by rememberSaveable { mutableFloatStateOf(.48f) }
     var scale by rememberSaveable { mutableFloatStateOf(1f) }; var angle by rememberSaveable { mutableFloatStateOf(0f) }
     var textColor by rememberSaveable { mutableIntStateOf(android.graphics.Color.WHITE) }; var pill by rememberSaveable { mutableStateOf(true) }
     var font by rememberSaveable { mutableIntStateOf(0) }; var alignment by rememberSaveable { mutableIntStateOf(1) }
     var draft by rememberSaveable { mutableStateOf("") }
+    var panel by rememberSaveable { mutableStateOf(if(initialText)"text" else "") }
+    var tone by rememberSaveable { mutableIntStateOf(initialTone.coerceIn(0,3)) }
+    val strokes=remember{mutableStateListOf<StoryStroke>()}
+    var brush by rememberSaveable{mutableStateOf("pen")}
+    var inkColor by rememberSaveable{mutableIntStateOf(android.graphics.Color.WHITE)}
+    var inkWidth by rememberSaveable{mutableFloatStateOf(.009f)}
+    var stickers by remember{mutableStateOf(false)}
+    var sendConfirm by remember{mutableStateOf(false)}
+    var saved by remember{mutableStateOf("")}
     var layerJson by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     fun deserialize(raw:String):StoryOverlay {val j=JSONObject(raw);return StoryOverlay(j.getString("text"),j.getDouble("x").toFloat(),j.getDouble("y").toFloat(),j.getDouble("scale").toFloat(),j.getDouble("angle").toFloat(),j.getInt("color"),j.getBoolean("pill"),j.optInt("font"),j.optInt("alignment",1))}
     fun currentOverlay()=StoryOverlay(text,x,y,scale,angle,textColor,pill,font,alignment)
@@ -104,25 +113,35 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
         if(androidx.core.content.ContextCompat.checkSelfPermission(ctx,android.Manifest.permission.CAMERA)==android.content.pm.PackageManager.PERMISSION_GRANTED)launchCamera(isVideo)
         else {pendingCameraVideo=isVideo;cameraPermission.launch(android.Manifest.permission.CAMERA)}
     }
-    fun publish() {
+    suspend fun prepare():PreparedStory {
+        val uri=selected.takeIf{it.isNotBlank()}?.let(Uri::parse)
+        val content=if(text.isNotBlank())text else if(repostId.isNotBlank())"Shared story" else ""
+        val overlays=layers+if(content.isBlank())emptyList() else listOf(currentOverlay().copy(text=content))
+        return if(video&&uri!=null){
+            try{StoryMediaProcessor.video(ctx,uri,fill,hd,overlays,strokes.toList(),tone)}
+            catch(e:CancellationException){throw e}catch(e:Exception){if(!hd)throw e;stage="Retrying at 720p";hd=false;StoryMediaProcessor.video(ctx,uri,fill,false,overlays,strokes.toList(),tone)}
+        }else StoryMediaProcessor.photo(ctx,uri,fill,overlays,palette.first.toArgb() to palette.second.toArgb(),zoom,dx,dy,hd,strokes.toList(),tone)
+    }
+    fun valid()=selected.isNotBlank()||text.isNotBlank()||layers.isNotEmpty()||strokes.isNotEmpty()||repostId.isNotBlank()
+    fun saveEdited(){
+        if(busy||!valid()){error="Choose media or add text first.";return}
+        busy=true;stage="Saving edited media";progress=0f;error="";saved=""
+        scope.launch{var prepared:PreparedStory?=null;try{val result=prepare();prepared=result;StoryCameraMedia.saveToGallery(ctx,result);saved="Saved to gallery."}catch(e:CancellationException){throw e}catch(e:Exception){error=e.message?.take(140)?:"Could not save media."}finally{prepared?.clear();busy=false}}
+    }
+    fun publish(target:String=audience,sendAfter:Boolean=false) {
         if(busy) return
-        if(selected.isBlank()&&text.isBlank()&&layers.isEmpty()&&repostId.isBlank()){error="Choose media or add text.";return}
+        if(!valid()){error="Choose media or add text.";return}
+        if(target!=audience){audience=target;draft=""}
         busy=true;error="";progress=0f;stage="Preparing media"
         scope.launch {
             var prepared:PreparedStory?=null
             try {
-                val uri=selected.takeIf { it.isNotBlank() }?.let(Uri::parse)
-                val content=if(text.isNotBlank()) text else if(repostId.isNotBlank()) "Shared story" else ""
-                val overlays=layers + if(content.isBlank()) emptyList() else listOf(currentOverlay().copy(text=content))
-                val result=if(video&&uri!=null) {
-                    try { StoryMediaProcessor.video(ctx,uri,fill,hd,overlays) }
-                    catch(e:CancellationException){throw e}catch(e:Exception){if(!hd)throw e;stage="Retrying at 720p";hd=false;StoryMediaProcessor.video(ctx,uri,fill,false,overlays)}
-                } else StoryMediaProcessor.photo(ctx,uri,fill,overlays,palette.first.toArgb() to palette.second.toArgb(),zoom,dx,dy,hd)
+                val result=prepare()
                 prepared=result
                 val id=draft.ifBlank { UUID.randomUUID().toString().also { draft=it } }
-                repo.createDraft(id,me,result.type,if(fill) "cover" else "contain",audience,share,reshare,result.width,result.height,result.seconds,mentions.toList(),repostId)
+                repo.createDraft(id,me,result.type,if(fill) "cover" else "contain",audience,share,reshare,result.width,result.height,result.seconds,mentions.toList(),repostId,allowReplies)
                 stage="Uploading story";StoryMediaClient.upload(id,result){progress=it}
-                stage="Publishing";repo.publish(id);draft="";onPublished()
+                stage="Publishing";repo.publish(id);draft="";if(autoSave){try{StoryCameraMedia.saveToGallery(ctx,result)}catch(e:CancellationException){throw e}catch(_:Exception){android.widget.Toast.makeText(ctx,"Story published; local save failed",android.widget.Toast.LENGTH_SHORT).show()}};if(sendAfter)onPublishedForShare(id)else onPublished()
             } catch(e:CancellationException){throw e} catch(e:Exception){error=e.message?.take(180) ?: "Upload failed. Retry."}
             finally {prepared?.clear();busy=false}
         }
@@ -130,24 +149,29 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
     androidx.activity.compose.BackHandler(busy) { }
     Column(Modifier.fillMaxSize().background(Color(0xFFF4F1EA)).verticalScroll(rememberScrollState()).padding(14.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-            TextButton(onClick=onBack,enabled=!busy){Text("Cancel")};Text("Create story",style=MaterialTheme.typography.titleLarge);Button(onClick=::publish,enabled=!busy){Text(if(draft.isNotBlank()) "Retry" else "Share")}
+            TextButton(onClick=onBack,enabled=!busy){Text("Cancel")};Text("Create story",style=MaterialTheme.typography.titleLarge);TextButton(onClick={saveEdited()},enabled=!busy){Text("Save") }
         }
-        BoxWithConstraints(Modifier.align(Alignment.CenterHorizontally).widthIn(max=300.dp).fillMaxWidth().aspectRatio(9f/16f).clip(RoundedCornerShape(16.dp)).background(Brush.linearGradient(listOf(palette.first,palette.second)))) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            listOf("text" to "Aa Text","draw" to "Draw","tone" to "Tones").forEach{(key,label)->FilterChip(selected=panel==key,onClick={panel=if(panel==key)"" else key},label={Text(label)},enabled=!busy)}
+            FilterChip(selected=stickers,onClick={stickers=true},label={Text("Stickers")},enabled=!busy)
+        }
+        StoryEditorCanvas(Modifier.align(Alignment.CenterHorizontally).widthIn(max=420.dp).fillMaxWidth().background(Brush.linearGradient(listOf(palette.first,palette.second)))) {
             val pw=maxWidth;val ph=maxHeight
             if(selected.isNotBlank()&&!video) {
-                AsyncImage(model=Uri.parse(selected),contentDescription="Selected media",contentScale=if(fill) ContentScale.Crop else ContentScale.Fit,modifier=Modifier.fillMaxSize().graphicsLayer { scaleX=zoom;scaleY=zoom;translationX=dx*size.width;translationY=dy*size.height }.pointerInput(busy){detectTransformGestures { _,pan,z,_ -> if(!busy){zoom=(zoom*z).coerceIn(1f,3f);dx=(dx+pan.x/size.width).coerceIn(-.5f,.5f);dy=(dy+pan.y/size.height).coerceIn(-.5f,.5f)} }})
+                AsyncImage(model=Uri.parse(selected),contentDescription="Selected media",colorFilter=storyToneFilter(tone),contentScale=if(fill) ContentScale.Crop else ContentScale.Fit,modifier=Modifier.fillMaxSize().graphicsLayer { scaleX=zoom;scaleY=zoom;translationX=dx*size.width;translationY=dy*size.height }.pointerInput(busy){detectTransformGestures { _,pan,z,_ -> if(!busy){zoom=(zoom*z).coerceIn(1f,3f);dx=(dx+pan.x/size.width).coerceIn(-.5f,.5f);dy=(dy+pan.y/size.height).coerceIn(-.5f,.5f)} }})
             }
             if(video) {
-                thumbnail?.let{Image(it.asImageBitmap(),"Video first frame",Modifier.fillMaxSize(),contentScale=if(fill)ContentScale.Crop else ContentScale.Fit)}
+                thumbnail?.let{Image(it.asImageBitmap(),"Video first frame",Modifier.fillMaxSize(),contentScale=if(fill)ContentScale.Crop else ContentScale.Fit,colorFilter=storyToneFilter(tone))}
                 Text("Video · first 15s · MP4",color=Color.White,modifier=Modifier.align(Alignment.BottomCenter).padding(8.dp))
             }
-            Box(Modifier.fillMaxSize().padding(start=pw*.055f,end=pw*.055f,top=ph*.14f,bottom=ph*.18f).border(1.dp,Color.White.copy(alpha=.6f),RoundedCornerShape(8.dp)))
-            Text("Keep text inside this area",color=Color.White,fontSize=10.sp,modifier=Modifier.align(Alignment.TopCenter).padding(8.dp))
+            if(panel=="text") Box(Modifier.fillMaxSize().padding(start=pw*.055f,end=pw*.055f,top=ph*.14f,bottom=ph*.18f).border(1.dp,Color.White.copy(alpha=.6f),RoundedCornerShape(8.dp)))
+            if(panel=="text") Text("Keep text inside this area",color=Color.White,fontSize=10.sp,modifier=Modifier.align(Alignment.TopCenter).padding(8.dp))
+            StoryInkCanvas(strokes,panel=="draw"&&!busy,brush,inkColor,inkWidth,onAdd={if(strokes.size<50){strokes.add(it);draft=""}},onErase={point->val i=strokes.indexOfLast{it.points.any{p->kotlin.math.hypot((p.x-point.x).toDouble(),(p.y-point.y).toDouble())<.055}};if(i>=0){strokes.removeAt(i);draft=""}},modifier=Modifier.matchParentSize())
             layers.forEachIndexed{i,o->
-                Text(o.text,color=Color(o.color),fontSize=19.sp,fontFamily=when(o.font){1->FontFamily.Serif;2->FontFamily.Monospace;else->FontFamily.SansSerif},modifier=Modifier.offset(pw*o.x-36.dp,ph*o.y-14.dp).graphicsLayer{scaleX=o.scale;scaleY=o.scale;rotationZ=o.angle}.background(if(o.pill)Color.Black.copy(alpha=.6f)else Color.Transparent,RoundedCornerShape(8.dp)).clickable(enabled=!busy){selectLayer(i)}.padding(5.dp))
+                Text(o.text,color=Color(o.color),fontSize=19.sp,fontFamily=storyFont(o.font),modifier=Modifier.offset(pw*o.x-36.dp,ph*o.y-14.dp).graphicsLayer{scaleX=o.scale;scaleY=o.scale;rotationZ=o.angle}.background(if(o.pill)Color.Black.copy(alpha=.6f)else Color.Transparent,RoundedCornerShape(8.dp)).clickable(enabled=!busy){selectLayer(i)}.padding(5.dp))
             }
             if(text.isNotBlank()) {
-                Text(text,color=Color(textColor),fontSize=20.sp,fontFamily=when(font){1->FontFamily.Serif;2->FontFamily.Monospace;else->FontFamily.SansSerif},textAlign=when(alignment){0->TextAlign.Start;2->TextAlign.End;else->TextAlign.Center},modifier=Modifier.offset{IntOffset((pw.toPx()*x-overlaySize.width/2f).roundToInt(), (ph.toPx()*y-overlaySize.height/2f).roundToInt())}.onSizeChanged{overlaySize=it}.graphicsLayer{scaleX=scale;scaleY=scale;rotationZ=angle}.background(if(pill) Color.Black.copy(alpha=.6f) else Color.Transparent,RoundedCornerShape(9.dp)).padding(6.dp).pointerInput(busy){ detectTransformGestures { _,pan,z,r ->
+                Text(text,color=Color(textColor),fontSize=20.sp,fontFamily=storyFont(font),textAlign=when(alignment){0->TextAlign.Start;2->TextAlign.End;else->TextAlign.Center},modifier=Modifier.offset{IntOffset((pw.toPx()*x-overlaySize.width/2f).roundToInt(), (ph.toPx()*y-overlaySize.height/2f).roundToInt())}.onSizeChanged{overlaySize=it}.graphicsLayer{scaleX=scale;scaleY=scale;rotationZ=angle}.background(if(pill) Color.Black.copy(alpha=.6f) else Color.Transparent,RoundedCornerShape(9.dp)).padding(6.dp).pointerInput(busy){ detectTransformGestures { _,pan,z,r ->
                     if(!busy){val pos=StorySpec.clampOverlay(x+pan.x/(pw.toPx()),y+pan.y/(ph.toPx()));x=if(kotlin.math.abs(pos.first-.5f)<.025f) .5f else pos.first;y=pos.second;scale=(scale*z).coerceIn(.5f,2.5f);angle+=r}
                 } })
             }
@@ -157,7 +181,7 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
             OutlinedButton(onClick={camera(false)},enabled=!busy){Text("Camera")}
             OutlinedButton(onClick={camera(true)},enabled=!busy){Text("Video")}
         }
-        run {
+        if(panel=="text") {
             OutlinedTextField(text,{text=it.take(120);draft=""},label={Text("Text / emoji")},modifier=Modifier.fillMaxWidth(),enabled=!busy)
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 gradients.forEachIndexed { i,g -> Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(Brush.linearGradient(listOf(g.first,g.second))).clickable(enabled=!busy){gradient=i;draft=""}.then(if(i==gradient) Modifier.border(2.dp,Color.White,RoundedCornerShape(8.dp)) else Modifier)) }
@@ -165,13 +189,20 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
                 TextButton(onClick={pill=!pill},enabled=!busy){Text("Pill")}
             }
             Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                TextButton(onClick={font=(font+1)%3},enabled=!busy){Text(listOf("Sans","Serif","Mono")[font])}
+                TextButton(onClick={font=(font+1)%6},enabled=!busy){Text(listOf("Sans","Serif","Mono","Condensed","Script","Light")[font])}
                 TextButton(onClick={alignment=(alignment+1)%3},enabled=!busy){Text(listOf("Left","Center","Right")[alignment])}
                 TextButton(onClick=::commitLayer,enabled=!busy&&text.isNotBlank()&&layers.size<11){Text("Add layer")}
                 TextButton(onClick={text="";draft=""},enabled=!busy&&text.isNotBlank()){Text("Clear")}
             }
             Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){listOf("❤️","✨","🌿","😍","🔥").forEach{emoji->TextButton(onClick={if(text.isNotBlank())commitLayer();text=emoji;pill=false;draft=""},enabled=!busy&&layers.size<11){Text(emoji)}}}
         }
+        if(panel=="draw"){
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){listOf("pen","highlight","neon","eraser").forEach{b->FilterChip(selected=brush==b,onClick={brush=b},label={Text(b.replaceFirstChar{it.uppercase()})},enabled=!busy)}}
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){listOf(0xFFFFFFFF,0xFF111111,0xFFFF7896,0xFFFFD18B,0xFF9EE3D0,0xFF66A7FF).forEach{col->Box(Modifier.size(32.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color(col)).border(if(inkColor==col.toInt())3.dp else 1.dp,Color.Gray,androidx.compose.foundation.shape.CircleShape).clickable(enabled=!busy){inkColor=col.toInt()})}}
+            Slider(inkWidth,{inkWidth=it},valueRange=.003f.. .035f,enabled=!busy)
+            TextButton(onClick={if(strokes.isNotEmpty()){strokes.removeAt(strokes.lastIndex);draft=""}},enabled=!busy&&strokes.isNotEmpty()){Text("Undo stroke")}
+        }
+        if(panel=="tone") Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){listOf("Natural","Apricot","Blue hour","Mono").forEachIndexed{i,name->FilterChip(selected=tone==i,onClick={tone=i;draft=""},label={Text(name)},enabled=!busy)}}
         if(video) Text("Long videos are trimmed to the first 15 seconds. HD automatically falls back to 720p if needed.",style=MaterialTheme.typography.bodySmall)
         Row(verticalAlignment=Alignment.CenterVertically){Text("Fill media",Modifier.weight(1f));Switch(fill,{fill=it;draft=""},enabled=!busy)}
         Row(verticalAlignment=Alignment.CenterVertically){Text("1080 × 1920 HD (more data)",Modifier.weight(1f));Switch(hd,{hd=it;draft=""},enabled=!busy)}
@@ -181,14 +212,22 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
         TextButton(onClick={mentionDialog=true},enabled=!busy){Text("Mention friends (${mentions.size})")}
         Row(verticalAlignment=Alignment.CenterVertically){Text("Allow sharing",Modifier.weight(1f));Switch(share,{share=it;draft=""},enabled=!busy)}
         Row(verticalAlignment=Alignment.CenterVertically){Text("Allow resharing",Modifier.weight(1f));Switch(reshare,{reshare=it;draft=""},enabled=!busy)}
+        if(saved.isNotBlank())Text(saved,color=MaterialTheme.colorScheme.primary)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
+            Button(onClick={publish(if(audience=="public")"public" else "followers")},enabled=!busy,modifier=Modifier.weight(1f)){Text("Your Story")}
+            FilledTonalButton(onClick={publish("close_friends")},enabled=!busy,modifier=Modifier.weight(1f)){Text("Close Friends")}
+            OutlinedButton(onClick={sendConfirm=true},enabled=!busy&&share){Text("Send")}
+        }
         if(busy){Text(stage);LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth())}
         if(error.isNotBlank()) {Text(error,color=MaterialTheme.colorScheme.error);if(draft.isNotBlank())TextButton(onClick={draft="";error=""},enabled=!busy){Text("Start a new upload")}}
     }
+    if(stickers)StickerSheet(onDismiss={stickers=false},onMention={stickers=false;mentionDialog=true},onLabel={label->if(layers.size<11){if(text.isNotBlank())commitLayer();text=label.take(120);pill=true;draft="";panel="text"};stickers=false})
+    if(sendConfirm)AlertDialog(onDismissRequest={sendConfirm=false},title={Text("Publish and send?")},text={Text("Publish to the selected audience, then choose recipients who can view this story.")},confirmButton={TextButton(onClick={sendConfirm=false;publish(audience,true)}){Text("Continue")}},dismissButton={TextButton(onClick={sendConfirm=false}){Text("Cancel")}})
     if(picks) AlertDialog(onDismissRequest={picks=false},title={Text("Close friends")},text={
         Column(Modifier.heightIn(max=340.dp).verticalScroll(rememberScrollState())) {
             directory.filter{it.userId in friends}.forEach{u->Row(verticalAlignment=Alignment.CenterVertically){Checkbox(u.userId in closeFriends,{checked->scope.launch{try{repo.setCloseFriend(me.userId,u.userId,checked)}catch(e:CancellationException){throw e}catch(_:Exception){error="Could not update close friends."}}});Text(u.fullName)}}
             if(friends.isEmpty()) Text("Add friends first.")
         }
     },confirmButton={TextButton(onClick={picks=false}){Text("Done")}})
-    if(mentionDialog) AlertDialog(onDismissRequest={mentionDialog=false},title={Text("Mention friends")},text={Column(Modifier.heightIn(max=340.dp).verticalScroll(rememberScrollState())){directory.filter{it.userId in friends}.forEach{u->Row(verticalAlignment=Alignment.CenterVertically){Checkbox(u.userId in mentions,{checked->mentions=ArrayList(if(checked&&mentions.size<15) mentions+u.userId else mentions-u.userId);draft=""});Text(u.fullName)}}}},confirmButton={TextButton(onClick={mentionDialog=false}){Text("Done")}})
+    if(mentionDialog) AlertDialog(onDismissRequest={mentionDialog=false},title={Text("Mention friends")},text={Column(Modifier.heightIn(max=340.dp).verticalScroll(rememberScrollState())){directory.filter{it.userId in friends}.forEach{u->Row(verticalAlignment=Alignment.CenterVertically){Checkbox(u.userId in mentions,{checked->mentions=ArrayList(if(checked&&mentions.size<15) mentions+u.userId else mentions-u.userId);if(checked&&layers.size<11&&u.username.isNotBlank()){if(text.isNotBlank())commitLayer();text="@"+u.username;panel="text";pill=true};draft=""});Text(u.fullName)}}}},confirmButton={TextButton(onClick={mentionDialog=false}){Text("Done")}})
 }

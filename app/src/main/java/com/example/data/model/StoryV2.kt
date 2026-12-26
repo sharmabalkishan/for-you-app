@@ -22,6 +22,7 @@ data class StoryV2(
     val audience: String = "followers",
     val state: String = "draft",
     val allowShare: Boolean = true,
+    val allowReplies: Boolean = true,
     val allowReshare: Boolean = false,
     val mentionedUserIds: List<String> = emptyList(),
     val repostStoryId: String = "",

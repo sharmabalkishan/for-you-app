@@ -53,20 +53,20 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
         stories.document(id).get(Source.SERVER).await().toObject(StoryV2::class.java)?.takeIf { it.isActive() }
     } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
     suspend fun createDraft(id: String, me: UserProfile, mediaType: String, fit: String, audience: String,
-        share: Boolean, reshare: Boolean, width: Int, height: Int, seconds: Int, mentioned: List<String> = emptyList(), repost: String = "") {
+        share: Boolean, reshare: Boolean, width: Int, height: Int, seconds: Int, mentioned: List<String> = emptyList(), repost: String = "", allowReplies: Boolean = true) {
         val ref = stories.document(id)
         val existing = ref.get(Source.SERVER).await()
         if (existing.exists()) {
             check(existing.getString("authorId") == me.userId && existing.getString("state") == "draft") { "This story is already published." }
             return
         }
-        ref.set(mapOf("authorId" to me.userId, "authorName" to me.fullName.take(80),
+        ref.set(mapOf<String,Any>("authorId" to me.userId, "authorName" to me.fullName.take(80),
             "authorUsername" to me.username.take(40), "authorAvatar" to me.photoUrl.take(150000),
             "mediaType" to mediaType, "fitMode" to fit, "audience" to audience,
             "allowShare" to share, "allowReshare" to reshare, "mentionedUserIds" to mentioned.distinct().take(15),
             "repostStoryId" to repost, "width" to width, "height" to height, "durationSec" to seconds,
             "state" to "draft", "viewCount" to 0L, "shareCount" to 0L,
-            "createdAt" to FieldValue.serverTimestamp())).await()
+            "createdAt" to FieldValue.serverTimestamp()).toMutableMap().apply { if(!allowReplies) put("allowReplies",false) }).await()
     }
     suspend fun publish(id: String) {
         val ref = stories.document(id)

@@ -18,8 +18,8 @@ android {
     applicationId = "com.aistudio.foryou.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 10
-    versionName = "1.4.2"
+    versionCode = 12
+    versionName = "1.4.4"
     val shareBase = (System.getenv("SHARE_BASE_URL") ?: "https://for-you-f6027.web.app").trimEnd('/')
     val shareUri = URI(shareBase)
     require(shareUri.scheme == "https" && shareUri.host != null && shareUri.port == -1 &&
@@ -104,6 +104,7 @@ dependencies {
   implementation(libs.androidx.camera.core)
   implementation(libs.androidx.camera.lifecycle)
   implementation(libs.androidx.camera.view)
+  implementation("androidx.camera:camera-video:1.5.0")
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.compose.material3)
