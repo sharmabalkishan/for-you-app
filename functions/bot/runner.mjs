@@ -1,4 +1,4 @@
-import {BOTS,validUid,hourBucket,greetingSlot,chooseMedia,postData,greetingText,eligibleGreetingUser} from "./policy.mjs";
+import {BOTS,validUid,hourBucket,greetingSlot,chooseMedia,postData,greetingText,eligibleGreetingUser,eligibleRealGreetingUser,OFFICIAL_UIDS} from "./policy.mjs";
 
 /** One media post per bot per IST hour; transaction also rotates or consumes its approved queue. */
 export async function publishBot({db,bot,uid,profile,allowedHosts,bucket,stamp,apply}){
@@ -26,24 +26,26 @@ export async function publishBot({db,bot,uid,profile,allowedHosts,bucket,stamp,a
   });
 }
 
-/** Explicit recipient consent list AND an existing user-started AI chat. No bulk opt-in or new chats. */
-export async function greetBot({db,bot,uid,slot,stamp,apply}){
+/** Existing private AI inboxes only. All-real mode uses the app's greeting preference and verified Auth audience. */
+export async function greetBot({db,bot,uid,slot,stamp,apply,audience="explicit"}){
   const user=db.collection("users").doc(uid);
   const messages=user.collection("aiChats").doc(bot.id).collection("messages");
   const messageId="scheduled_"+slot.key;
   const marker=db.collection("botGreetingRuns").doc(uid+"_"+bot.id+"_"+slot.key);
   const target=messages.doc(messageId);
-  const userStarted=messages.where("role","==","user").limit(1);
+  const allReal=audience==="all-real";
+  const gate=allReal?user.collection("blockedUsers").doc(OFFICIAL_UIDS[bot.id]):messages.where("role","==","user").limit(1);
+  const eligible=(profile,access)=>allReal?eligibleRealGreetingUser(profile,uid)&&!access.exists:eligibleGreetingUser(profile)&&!access.empty;
   if(!apply){
-    const [profile,previous,existing,conversation]=await Promise.all([user.get(),marker.get(),target.get(),userStarted.get()]);
-    if(!eligibleGreetingUser(profile.data())||conversation.empty)return "ineligible";
+    const [profile,previous,existing,conversation]=await Promise.all([user.get(),marker.get(),target.get(),gate.get()]);
+    if(!eligible(profile.data(),conversation))return "ineligible";
     return previous.exists||existing.exists?"already greeted":"eligible";
   }
   return db.runTransaction(async tx=>{
     const [profile,previous,existing,conversation]=await Promise.all([
-      tx.get(user),tx.get(marker),tx.get(target),tx.get(userStarted)
+      tx.get(user),tx.get(marker),tx.get(target),tx.get(gate)
     ]);
-    if(!eligibleGreetingUser(profile.data())||conversation.empty)return "ineligible";
+    if(!eligible(profile.data(),conversation))return "ineligible";
     if(previous.exists||existing.exists)return "already greeted";
     const time=stamp();
     tx.create(target,{role:"model",text:greetingText(bot.id,slot.type),createdAt:time});
@@ -53,7 +55,7 @@ export async function greetBot({db,bot,uid,slot,stamp,apply}){
   });
 }
 
-export async function runSchedule({db,verifyBot,allowedHosts,botUids,recipientUids,mode="hourly",now=new Date(),stamp,applyPosts=false,applyGreetings=false,checkPosts=true,checkGreetings=true,log=console.log}){
+export async function runSchedule({db,verifyBot,allowedHosts,botUids,recipientUids,audience="explicit",mode="hourly",now=new Date(),stamp,applyPosts=false,applyGreetings=false,checkPosts=true,checkGreetings=true,log=console.log}){
   let failures=0;
   const bucket=hourBucket(now),slot=greetingSlot(now);
   if(checkPosts&&mode==="hourly"){
@@ -77,7 +79,7 @@ export async function runSchedule({db,verifyBot,allowedHosts,botUids,recipientUi
     for(const uid of [...new Set(recipientUids)].filter(validUid)){
       for(const bot of BOTS){
         try{
-          const outcome=await greetBot({db,bot,uid,slot,stamp,apply:applyGreetings});
+          const outcome=await greetBot({db,bot,uid,slot,stamp,apply:applyGreetings,audience});
           totals[outcome]++;
         }catch(error){log(bot.name+" greeting failed: "+(error.code||error.name||"unknown"));failures++;}
       }

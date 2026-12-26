@@ -65,3 +65,10 @@ export function eligibleGreetingUser(profile){
   return profile?.profileCompleted===true&&profile?.isBot!==true&&
     profile?.voiceScheduleEnabled===true&&profile?.voiceMuted!==true&&profile?.notificationsEnabled!==false;
 }
+
+// Existing app settings default greetings on; respect every explicit opt-out.
+export function eligibleRealGreetingUser(profile,uid){
+  return validUid(uid)&&!Object.values(OFFICIAL_UIDS).includes(uid)&&
+    profile?.userId===uid&&profile.profileCompleted===true&&profile.isBot!==true&&
+    !profile.botId&&profile.voiceScheduleEnabled!==false&&profile.voiceMuted!==true&&profile.notificationsEnabled!==false;
+}

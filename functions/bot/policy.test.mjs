@@ -112,3 +112,32 @@ test("Original offline JPEG pool validates for both companions with no external 
   assert.equal(validMedia({...photo,mediaUrl:"data:image/jpeg;base64,eA=="}, "sanvi",new Set(),"h"),false);
   assert.equal(validMedia({...clip,mediaUrl:pool.photos[0]}, "jordan",new Set(),"h"),false);
 });
+
+
+test("Owner-enabled all-real greeting mode honors existing app default, mute, opt-out and bot exclusion",async()=>{
+  const {eligibleRealGreetingUser}=await import("./policy.mjs");
+  const real={userId:"alice",profileCompleted:true};
+  assert.equal(eligibleRealGreetingUser(real,"alice"),true);
+  for(const changes of [{voiceScheduleEnabled:false},{voiceMuted:true},{notificationsEnabled:false},{isBot:true},{botId:"sanvi"},{profileCompleted:false},{userId:"other"}]){
+    assert.equal(eligibleRealGreetingUser({...real,...changes},"alice"),false);
+  }
+  assert.equal(eligibleRealGreetingUser({...real,userId:"foryou_sanvi_official"},"foryou_sanvi_official"),false);
+  const db=memoryDb({"users/alice":real,"users/bob":{...real,userId:"bob",voiceMuted:true},"users/charlie":{...real,userId:"charlie"},"users/charlie/blockedUsers/foryou_sanvi_official":{}});
+  const args={db,bot:BOTS[0],uid:"alice",slot:{type:"afternoon",key:"2026_12_26_afternoon"},stamp,apply:true,audience:"all-real"};
+  assert.equal(await greetBot(args),"sent");
+  assert.equal(await greetBot(args),"already greeted");
+  assert.equal(await greetBot({...args,bot:BOTS[1]}),"sent");
+  assert.equal(await greetBot({...args,uid:"bob"}),"ineligible");
+  assert.equal(await greetBot({...args,uid:"charlie"}),"ineligible");
+  assert.equal([...db.rows.keys()].filter(k=>k.includes("/messages/scheduled_")).length,2);
+});
+test("Audience discovery verifies Firebase Auth, skips disabled/missing users, and refuses partial broadcasts",async()=>{
+  const {findRealGreetingRecipients,MAX_REAL_RECIPIENTS}=await import("./greeting-audience.mjs");
+  const profile=(id,extra={})=>({id,data:()=>({userId:id,profileCompleted:true,...extra})});
+  const query=docs=>({collection:()=>({where:()=>({select:()=>({limit:()=>({get:async()=>({docs})})})})})});
+  const docs=[profile("alice"),profile("bob"),profile("deleted"),profile("muted",{voiceMuted:true}),profile("bot",{isBot:true})];
+  const auth={getUsers:async ids=>({users:ids.filter(i=>i.uid!=="deleted").map(({uid})=>({uid,disabled:uid==="bob"}))})};
+  assert.deepEqual(await findRealGreetingRecipients(query(docs),auth),["alice"]);
+  const many=Array.from({length:MAX_REAL_RECIPIENTS+1},(_,i)=>profile("user_"+i));
+  await assert.rejects(findRealGreetingRecipients(query(many),auth),/no partial broadcast/);
+});

@@ -1,0 +1,32 @@
+name: Verify real-user companion greetings (read only)
+on:
+  push:
+    branches: [feat/companion-greetings-real-users]
+    paths: ['functions/bot/**', '.github/workflows/verify-real-companion-greetings.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      BOT_GREETING_AUDIENCE: all-real
+      BOT_AUDIT_GREETING_RECIPIENTS: 'true'
+      BOT_APPLY_POSTS: 'false'
+      BOT_APPLY_GREETINGS: 'false'
+      BOT_CHECK_POSTS: 'false'
+      BOT_CHECK_GREETINGS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test functions/bot/policy.test.mjs
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - run: npm install --prefix functions --no-audit --no-fund --ignore-scripts
+      - run: node functions/bot/run-hourly.mjs
