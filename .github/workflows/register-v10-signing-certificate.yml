@@ -1,0 +1,69 @@
+name: Register existing permanent Android certificate for bot auth
+on:
+  push:
+    branches: [fix/v10-bot-service-auth]
+    paths: ['.github/workflows/register-v10-signing-certificate.yml']
+permissions:
+  contents: read
+jobs:
+  existing-certificate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Export and verify only the existing public signing certificate
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$KEYSTORE_BASE64" && test -n "$STORE_PASSWORD"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > /tmp/for-you-existing.jks
+          trap 'rm -f /tmp/for-you-existing.jks' EXIT
+          keytool -exportcert -keystore /tmp/for-you-existing.jks -storepass:env STORE_PASSWORD -alias upload -file /tmp/for-you-existing-cert.der
+          test "$(sha256sum /tmp/for-you-existing-cert.der | cut -d ' ' -f1)" = "84c1f15953e00a3bb785bfdd0b9454664820f309ff4ef89024b83de16be66e84"
+          echo "Existing permanent certificate positively matched; no new key."
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - name: Add only missing public certificate fingerprints (idempotent)
+        run: |
+          python3 -m venv /tmp/for-you-cert-env
+          /tmp/for-you-cert-env/bin/pip -q install google-auth requests
+          /tmp/for-you-cert-env/bin/python - <<'PY'
+          import hashlib, google.auth
+          from google.auth.transport.requests import AuthorizedSession
+          creds,_=google.auth.default(scopes=['https://www.googleapis.com/auth/cloud-platform'])
+          session=AuthorizedSession(creds)
+          cert=open('/tmp/for-you-existing-cert.der','rb').read()
+          assert hashlib.sha256(cert).hexdigest()=='84c1f15953e00a3bb785bfdd0b9454664820f309ff4ef89024b83de16be66e84'
+          url='https://firebase.googleapis.com/v1beta1/projects/for-you-f6027/androidApps/1:869563328434:android:7b7f2c2d526a7bb39c66ab/sha'
+          def fingerprints():
+              r=session.get(url,timeout=20)
+              if r.status_code!=200:raise RuntimeError('Firebase certificate list HTTP '+str(r.status_code))
+              return {x.get('shaHash','').replace(':','').lower() for x in r.json().get('certificates',[])}
+          present=fingerprints()
+          for kind,value in [('SHA_1',hashlib.sha1(cert).hexdigest()),('SHA_256',hashlib.sha256(cert).hexdigest())]:
+              if value in present:
+                  print(kind+' already registered')
+                  continue
+              r=session.post(url,json={'shaHash':value,'certType':kind},timeout=20)
+              if r.status_code not in (200,201,409):
+                  print(kind+' registration HTTP '+str(r.status_code)+' '+str(r.json().get('error',{}).get('status','')))
+                  raise RuntimeError('Could not register existing certificate')
+              print(kind+' registration accepted')
+          present=fingerprints()
+          assert hashlib.sha1(cert).hexdigest() in present and hashlib.sha256(cert).hexdigest() in present
+          print('EXISTING_PERMANENT_CERTIFICATES_VERIFIED')
+          PY
+      - name: Remove temporary material
+        if: always()
+        run: rm -f /tmp/for-you-existing.jks /tmp/for-you-existing-cert.der
