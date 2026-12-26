@@ -606,7 +606,8 @@ private fun ForYouMainShell(
                         initialIndex = overlay.initialIndex,
                         me = me,
                         viewModel = viewModel,
-                        onClose = pop
+                        onClose = pop,
+                        onOpenProfile = openProfile
                     )
 
                     is AppOverlay.Search -> SearchScreen(

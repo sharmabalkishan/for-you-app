@@ -1,272 +1,156 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.MediaUtils
+import com.example.core.StoryGesture
+import com.example.core.StoryViewerPolicy
 import com.example.data.model.Story
 import com.example.data.model.UserProfile
 import com.example.ui.MainViewModel
 import com.example.ui.components.MediaImage
 import com.example.ui.components.UserAvatar
-import com.example.ui.theme.SoftLovePrimaryPink
+import com.example.ui.screens.stories.StoryGestureLayer
+import com.example.ui.screens.stories.StorySegments
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** Compatibility viewer for pre-V2 photo/text stories. New stories use StoryViewerV2Screen. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StoryViewerScreen(
-    stories: List<Story>,
-    initialIndex: Int,
-    me: UserProfile,
-    viewModel: MainViewModel,
-    onClose: () -> Unit
-) {
-    BackHandler { onClose() }
-    if (stories.isEmpty()) {
-        onClose()
-        return
+fun StoryViewerScreen(stories:List<Story>,initialIndex:Int,me:UserProfile,viewModel:MainViewModel,onClose:()->Unit,onOpenProfile:(String)->Unit={}) {
+    if(stories.isEmpty()){LaunchedEffect(Unit){onClose()};return}
+    val order=remember(stories){StoryViewerPolicy.groupedOrder(stories.size,stories.map{it.authorId})}
+    val ordered=remember(stories,order){order.map{stories[it]}}
+    val authors=remember(ordered){ordered.map{it.authorId}}
+    var index by rememberSaveable(stories.map{it.id}){mutableIntStateOf(order.indexOf(initialIndex.coerceIn(0,stories.lastIndex)).coerceAtLeast(0))}
+    val story=ordered[index]
+    val scope=rememberCoroutineScope()
+    val focus=LocalFocusManager.current
+    var progress by rememberSaveable(story.id){mutableFloatStateOf(0f)}
+    var held by remember(story.id){mutableStateOf(false)}
+    var focused by remember(story.id){mutableStateOf(false)}
+    var menu by remember(story.id){mutableStateOf(false)}
+    var reactions by remember(story.id){mutableStateOf(false)}
+    var deleteConfirm by remember(story.id){mutableStateOf(false)}
+    var sending by remember(story.id){mutableStateOf(false)}
+    var reply by rememberSaveable(story.id){mutableStateOf("")}
+    var notice by remember(story.id){mutableStateOf("")}
+    var clock by remember{mutableLongStateOf(System.currentTimeMillis())}
+    val owner=LocalLifecycleOwner.current
+    var foreground by remember(owner){mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
+    DisposableEffect(owner){
+        val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_PAUSE||event==Lifecycle.Event.ON_STOP)foreground=false else if(event==Lifecycle.Event.ON_RESUME)foreground=true}
+        owner.lifecycle.addObserver(observer);onDispose{owner.lifecycle.removeObserver(observer)}
     }
-    var currentIndex by remember { mutableIntStateOf(initialIndex.coerceIn(0, stories.lastIndex)) }
-    val story = stories[currentIndex]
-    val progress = remember { Animatable(0f) }
-    var replyText by remember { mutableStateOf("") }
-    val scope = rememberCoroutineScope()
-
-    LaunchedEffect(currentIndex) {
-        progress.snapTo(0f)
-        progress.animateTo(1f, animationSpec = tween(durationMillis = 5500, easing = LinearEasing))
-        if (currentIndex < stories.lastIndex) {
-            currentIndex++
-        } else {
-            onClose()
+    val friends by viewModel.feedFriendIdsState.collectAsStateWithLifecycle()
+    val blocked by viewModel.blockedUsersState.collectAsStateWithLifecycle()
+    val active=story.expiresAtMillis>clock && story.authorId !in blocked.map{it.blockedUid} &&
+        (story.authorId==me.userId||story.audience=="public"||(story.audience=="friends"&&story.authorId in friends))
+    val reactionFlow=remember(story.id,me.userId){viewModel.socialRepo.observeLegacyStoryReaction(story.id,me.userId)}
+    val serverReaction by reactionFlow.collectAsStateWithLifecycle(initialValue=null)
+    var pendingReaction by remember(story.id){mutableStateOf<String?>(null)}
+    val liked=(pendingReaction?:serverReaction)=="❤️"
+    LaunchedEffect(serverReaction,sending){if(!sending&&serverReaction==pendingReaction)pendingReaction=null}
+    fun move(delta:Int){val next=index+delta;if(next<0)progress=0f else if(next>=ordered.size)onClose()else index=next}
+    fun moveAuthor(delta:Int){val next=StoryViewerPolicy.authorTarget(authors,ordered.size,index,delta);if(next!=null)index=next else if(delta>0)onClose()else progress=0f}
+    BackHandler{when{reactions->reactions=false;menu->menu=false;else->onClose()}}
+    LaunchedEffect(Unit){while(true){delay(1000);clock=System.currentTimeMillis()}}
+    val paused=held||focused||menu||reactions||deleteConfirm||sending||reply.isNotBlank()||!foreground||!active
+    LaunchedEffect(story.id,paused){
+        if(!paused){while(progress<1f){delay(50);progress=(progress+.01f).coerceAtMost(1f)};move(1)}
+    }
+    fun react(emoji:String){
+        if(sending||!active||story.authorId==me.userId)return
+        reactions=false;sending=true;pendingReaction=emoji
+        scope.launch{
+            val result=if(emoji.isBlank())viewModel.socialRepo.removeLegacyStoryReaction(story.id)else viewModel.socialRepo.reactToStory(story,me,emoji)
+            result.onFailure{pendingReaction=null;notice="Reaction could not be saved"}
+            sending=false;delay(2000);if(pendingReaction==emoji)pendingReaction=null
         }
     }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF1A0F16))
-    ) {
-        if (story.mediaUrl.isNotBlank()) {
-            MediaImage(
-                mediaUrl = story.mediaUrl,
-                contentDescription = story.caption,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(listOf(Color(0xFF462638), Color(0xFFE95D91)))
-                    )
-            )
-        }
-
-        // Prev / Next invisible tap zones
-        Row(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxSize()
-                    .clickable {
-                        if (currentIndex > 0) currentIndex--
-                    }
-            )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxSize()
-                    .clickable {
-                        if (currentIndex < stories.lastIndex) currentIndex++ else onClose()
-                    }
-            )
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(14.dp)
-        ) {
-            // Progress bars
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                stories.forEachIndexed { idx, _ ->
-                    val value = when {
-                        idx < currentIndex -> 1f
-                        idx == currentIndex -> progress.value
-                        else -> 0f
-                    }
-                    LinearProgressIndicator(
-                        progress = { value },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                        color = Color.White,
-                        trackColor = Color.White.copy(alpha = 0.35f)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                UserAvatar(name = story.authorName, photoUrl = story.authorPhotoUrl, size = 38.dp)
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = story.authorName,
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = MediaUtils.formatRelativeTime(story.createdAt?.toDate()?.time ?: 0L),
-                        color = Color.White.copy(alpha = 0.8f),
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                IconButton(onClick = onClose) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Close story",
-                        tint = Color.White,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            if (story.caption.isNotBlank()) {
-                Text(
-                    text = story.caption,
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.Black.copy(alpha = 0.42f))
-                        .padding(14.dp)
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-            }
-
-            if (story.authorId != me.userId) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    listOf("❤️", "😍", "😂", "🔥", "👏").forEach { emoji ->
-                        TextButton(onClick = {
-                            scope.launch {
-                                viewModel.socialRepo.reactToStory(story, me, emoji)
-                                    .onSuccess { viewModel.showToast("Reaction sent!") }
-                                    .onFailure { viewModel.showToast("Reaction could not be sent") }
-                            }
-                        }) {
-                            Text(emoji, style = MaterialTheme.typography.headlineSmall)
+    fun send(){
+        if(sending||reply.isBlank()||!active)return
+        val message=reply.trim();sending=true
+        scope.launch{try{
+            val chatId=viewModel.chatRepo.ensureChat(story.authorId,story.authorId in friends).getOrThrow()
+            viewModel.chatRepo.sendMessage(chatId=chatId,otherUid=story.authorId,type="text",text="Replied to your story: $message").getOrThrow()
+            reply="";focus.clearFocus();notice="Reply sent"
+        }catch(e:CancellationException){throw e}catch(_:Exception){notice="Reply failed. Try again."}finally{sending=false}}
+    }
+    Box(Modifier.fillMaxSize().background(Color(0xFF131017))){
+        if(!active)Column(Modifier.align(Alignment.Center).padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally){
+            Text("Story expired or unavailable",color=Color.White);TextButton(onClick={onOpenProfile(story.authorId)}){Text("Open profile")}
+            TextButton(onClick={move(1)}){Text("Next")};TextButton(onClick=onClose){Text("Close")}
+        }else Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()){
+            Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.Black)){
+                if(story.mediaUrl.isNotBlank())MediaImage(story.mediaUrl,story.caption,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                else Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF462638),Color(0xFFB33970)))))
+                StoryGestureLayer(story.id,Modifier.matchParentSize(),onHold={held=it},onGesture={gesture->
+                    when(gesture){StoryGesture.PREVIOUS->move(-1);StoryGesture.NEXT->move(1);
+                        StoryGesture.PREVIOUS_AUTHOR->moveAuthor(-1);StoryGesture.NEXT_AUTHOR->moveAuthor(1);
+                        StoryGesture.CLOSE->onClose();else->Unit}
+                })
+                if(story.caption.isNotBlank())Text(story.caption,color=Color.White,style=MaterialTheme.typography.titleLarge,
+                    modifier=Modifier.align(if(story.mediaUrl.isBlank())Alignment.Center else Alignment.BottomCenter).padding(16.dp).background(Color.Black.copy(alpha=.36f),RoundedCornerShape(10.dp)).padding(12.dp))
+                Column(Modifier.align(Alignment.TopCenter).background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.7f),Color.Transparent))).padding(12.dp)){
+                    StorySegments(authors,ordered.size,index,progress)
+                    Row(Modifier.padding(top=6.dp),verticalAlignment=Alignment.CenterVertically){
+                        UserAvatar(story.authorName,story.authorPhotoUrl,size=38.dp,modifier=Modifier.clickable{onOpenProfile(story.authorId)})
+                        Column(Modifier.weight(1f).padding(start=8.dp).clickable{onOpenProfile(story.authorId)}){
+                            Text(story.authorUsername.ifBlank{story.authorName},color=Color.White,fontWeight=FontWeight.SemiBold)
+                            Text(MediaUtils.formatRelativeTime(story.createdAt?.toDate()?.time?:0L),color=Color.LightGray,fontSize=12.sp)
                         }
-                    }
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = replyText,
-                        onValueChange = { replyText = it },
-                        placeholder = { Text("Reply to ${story.authorUsername}...", color = Color.White.copy(alpha = 0.7f)) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(24.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Color.White,
-                            unfocusedBorderColor = Color.White.copy(alpha = 0.6f),
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        enabled = replyText.isNotBlank(),
-                        onClick = {
-                            val msg = replyText.trim()
-                            replyText = ""
-                            scope.launch {
-                                val chatRes = viewModel.chatRepo.ensureChat(story.authorId, isFriend = true)
-                                chatRes.onSuccess { chatId ->
-                                    viewModel.chatRepo.sendMessage(
-                                        chatId = chatId,
-                                        otherUid = story.authorId,
-                                        type = "text",
-                                        text = "Replied to your story: $msg"
-                                    )
-                                    viewModel.showToast("Reply sent!")
-                                }
+                        Box{IconButton(onClick={menu=true}){Icon(Icons.Filled.MoreVert,"Story options",tint=Color.White)}
+                            DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                                if(story.authorId==me.userId)DropdownMenuItem(text={Text("Delete story")},onClick={menu=false;deleteConfirm=true})
+                                else DropdownMenuItem(text={Text("Report story")},onClick={menu=false;scope.launch{notice=if(viewModel.socialRepo.submitReport("story",story.id,"Reported from story viewer").isSuccess)"Report submitted" else "Could not submit report"}})
                             }
                         }
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "Send reply",
-                            tint = SoftLovePrimaryPink
-                        )
+                        IconButton(onClick=onClose){Icon(Icons.Filled.Close,"Close story",tint=Color.White)}
                     }
                 }
             }
+            if(story.authorId!=me.userId)Row(Modifier.fillMaxWidth().padding(10.dp),verticalAlignment=Alignment.CenterVertically){
+                OutlinedTextField(reply,{reply=it.take(1000)},placeholder={Text("Send message",color=Color.LightGray)},modifier=Modifier.weight(1f).onFocusChanged{focused=it.isFocused},singleLine=true,shape=RoundedCornerShape(22.dp),
+                    colors=OutlinedTextFieldDefaults.colors(focusedTextColor=Color.White,unfocusedTextColor=Color.White,focusedBorderColor=Color(0xFFFF6AA2),unfocusedBorderColor=Color.White.copy(alpha=.4f)),
+                    trailingIcon={if(reply.isNotBlank())IconButton(onClick={send()},enabled=!sending){Icon(Icons.AutoMirrored.Filled.Send,"Send private reply",tint=Color(0xFFFF6AA2))}})
+                Box(Modifier.size(48.dp).combinedClickable(enabled=!sending&&serverReaction!=null,onClick={react(if(liked)"" else "❤️")},onLongClick={reactions=true}),contentAlignment=Alignment.Center){
+                    Icon(if(liked)Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,if(liked)"Unlike story" else "Like story",tint=if(liked)Color(0xFFFF6AA2)else Color.White)
+                }
+            }
+            if(notice.isNotBlank())Text(notice,color=Color.White,modifier=Modifier.padding(12.dp))
         }
+        if(reactions)ModalBottomSheet(onDismissRequest={reactions=false}){
+            Text("React to story",Modifier.padding(16.dp),style=MaterialTheme.typography.titleLarge)
+            Row(Modifier.fillMaxWidth().padding(bottom=20.dp),horizontalArrangement=Arrangement.SpaceEvenly){
+                listOf("❤️","😍","😂","🔥","👏").forEach{emoji->TextButton(onClick={react(emoji)}){Text(emoji,fontSize=22.sp)}}
+            }
+        }
+        if(deleteConfirm)AlertDialog(onDismissRequest={deleteConfirm=false},title={Text("Delete story?")},confirmButton={TextButton(onClick={deleteConfirm=false;scope.launch{viewModel.socialRepo.deleteStory(story.id).onSuccess{onClose()}.onFailure{notice="Could not delete story"}}}){Text("Delete")}},dismissButton={TextButton(onClick={deleteConfirm=false}){Text("Cancel")}})
     }
 }
