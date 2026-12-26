@@ -135,18 +135,36 @@ class SocialRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
 
-            if (existingUser == null) {
-                userMap["email"] = email.take(160)
-                userMap["createdAt"] = FieldValue.serverTimestamp()
-                dirMap["postsCount"] = 0L
-                dirMap["friendsCount"] = 0L
-                dirMap["createdAt"] = FieldValue.serverTimestamp()
-                db.collection("users").document(uid).set(userMap).await()
-                db.collection("directory").document(uid).set(dirMap).await()
-            } else {
-                db.collection("users").document(uid).update(userMap.apply { remove("userId"); remove("friendCode") }).await()
-                db.collection("directory").document(uid).update(dirMap.apply { remove("userId"); remove("friendCode") }).await()
+            val oldHandle=existingUser?.username.orEmpty()
+            if(oldHandle!=cleanUser){
+                for(field in listOf("usernameLower","username")){
+                    val matches=db.collection("directory").whereEqualTo(field,cleanUser).get(com.google.firebase.firestore.Source.SERVER).await()
+                    check(matches.documents.none{it.id!=uid}){"This username is already taken."}
+                }
             }
+            val userRef=db.collection("users").document(uid)
+            val dirRef=db.collection("directory").document(uid)
+            val claim=db.collection("profileHandles").document(cleanUser)
+            val oldClaim=oldHandle.takeIf{it!=cleanUser&&com.example.core.ProfileLinks.validHandle(it)}?.let{db.collection("profileHandles").document(it)}
+            db.runTransaction{tx->
+                val next=tx.get(claim)
+                val previous=oldClaim?.let{tx.get(it)}
+                if(oldHandle!=cleanUser){
+                    check(com.example.core.ProfileLinks.validHandle(cleanUser)){"Invalid username"}
+                    check(!next.exists()||next.getString("ownerId")==uid){"This username is already taken."}
+                    if(!next.exists())tx.set(claim,mapOf("ownerId" to uid,"createdAt" to FieldValue.serverTimestamp()))
+                    if(previous?.getString("ownerId")==uid&&oldClaim!=null)tx.delete(oldClaim)
+                }
+                if(existingUser==null){
+                    userMap["email"]=email.take(160);userMap["createdAt"]=FieldValue.serverTimestamp()
+                    dirMap["postsCount"]=0L;dirMap["friendsCount"]=0L;dirMap["createdAt"]=FieldValue.serverTimestamp()
+                    tx.set(userRef,userMap);tx.set(dirRef,dirMap)
+                }else{
+                    tx.update(userRef,userMap.apply{remove("userId");remove("friendCode")})
+                    tx.update(dirRef,dirMap.apply{remove("userId");remove("friendCode")})
+                }
+                Unit
+            }.await()
 
             // Initialize welcome Roman Hinglish AI messages once (never duplicate)
             if (existingUser?.aiInitialized != true) {
@@ -472,7 +490,8 @@ class SocialRepository(
         location: String,
         audience: String,
         postType: String = "post",
-        category: String = ""
+        category: String = "",
+        taggedUserIds:List<String> = emptyList()
     ): Result<String> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val cleanCaption = caption.trim().take(2000)
@@ -504,6 +523,8 @@ class SocialRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            val tags=taggedUserIds.filter{com.example.core.PostLinks.validId(it)&&it!=uid}.distinct().take(5)
+            if(tags.isNotEmpty())payload["taggedUserIds"]=tags
             ref.set(payload).await()
             Result.success(ref.id)
         } catch (e: CancellationException) {
