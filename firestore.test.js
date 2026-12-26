@@ -1532,3 +1532,49 @@ test("Activity proof prevents fabricated follows, likes, replies and duplicate d
   await testEnv.withSecurityRulesDisabled(async ctx=>ctx.firestore().doc("users/"+BOB+"/blockedUsers/"+ALICE).set({blockedUid:ALICE}));
   await assertFails(ref("blocked").set(item("post_like","activity_post","activity_post")));
 });
+
+
+test("Followed-post activity markers are private, validated and dismissal is monotonic", async()=>{
+  const a=testEnv.authenticatedContext(ALICE).firestore(), b=testEnv.authenticatedContext(BOB).firestore();
+  const firebase=require("firebase/compat/app"); require("firebase/compat/firestore");
+  const ts=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
+  const path="users/"+ALICE+"/followedPostActivity/post1", ref=a.doc(path);
+  const created=pastTs();
+  const marker={postCreatedAt:created,state:"read",updatedAt:ts};
+  await assertFails(b.doc(path).set(marker));
+  await assertFails(a.doc(path).set({...marker,state:"unread"}));
+  await assertFails(a.doc(path).set({...marker,authorName:"leak"}));
+  await assertSucceeds(ref.set(marker));
+  await assertSucceeds(a.collection("users/"+ALICE+"/followedPostActivity").where("postCreatedAt",">=",new Date(0)).get());
+  await assertFails(b.doc(path).get());
+  await assertFails(b.collection("users/"+ALICE+"/followedPostActivity").get());
+  await assertSucceeds(ref.update({state:"dismissed",updatedAt:ts}));
+  await assertFails(ref.update({state:"read",updatedAt:ts}));
+  await assertFails(ref.update({postCreatedAt:new Date(0),updatedAt:ts}));
+  await assertFails(ref.delete());
+  await assertSucceeds(ref.update({state:"dismissed",updatedAt:ts}));
+});
+
+test("Blocking can atomically cancel both directions of following and pending requests",async()=>{
+  const a=testEnv.authenticatedContext(ALICE).firestore();
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const ts=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
+  const paths=[
+    "users/"+ALICE+"/following/"+BOB,"users/"+BOB+"/followers/"+ALICE,
+    "users/"+BOB+"/following/"+ALICE,"users/"+ALICE+"/followers/"+BOB,
+    "users/"+ALICE+"/followRequests/"+BOB,"users/"+BOB+"/followRequests/"+ALICE
+  ];
+  await testEnv.withSecurityRulesDisabled(async ctx=>{
+    const d=ctx.firestore();
+    for(const path of paths) await d.doc(path).set({createdAt:pastTs()});
+  });
+  const batch=a.batch();
+  batch.set(a.doc("users/"+ALICE+"/blockedUsers/"+BOB),{blockedUid:BOB,blockedName:"Bob",createdAt:ts});
+  for(const p of paths)batch.delete(a.doc(p));
+  await assertSucceeds(batch.commit());
+  await testEnv.withSecurityRulesDisabled(async ctx=>{
+    const d=ctx.firestore();
+    for(const p of paths)require("node:assert/strict").equal((await d.doc(p).get()).exists,false);
+    require("node:assert/strict").equal((await d.doc("users/"+ALICE+"/blockedUsers/"+BOB).get()).exists,true);
+  });
+});

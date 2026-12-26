@@ -214,7 +214,8 @@ class SocialRepository(
         privateProfile: Boolean? = null,
         showOnline: Boolean? = null,
         showLastSeen: Boolean? = null,
-        showReadReceipts: Boolean? = null
+        showReadReceipts: Boolean? = null,
+        newPostActivityEnabled: Boolean? = null
     ): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         return try {
@@ -228,6 +229,7 @@ class SocialRepository(
             showOnline?.let { updates["showOnline"] = it }
             showLastSeen?.let { updates["showLastSeen"] = it }
             showReadReceipts?.let { updates["showReadReceipts"] = it }
+            newPostActivityEnabled?.let { updates["newPostActivityEnabled"] = it }
             val user = db.collection("users").document(uid)
             val directory = db.collection("directory").document(uid)
             val presence = db.collection("userPresence").document(uid)
@@ -1058,6 +1060,20 @@ class SocialRepository(
             .orderBy("createdAt", Query.Direction.DESCENDING).get(Source.SERVER).await()
     }
 
+    suspend fun refreshFollowedActivity(userId: String, friendAuthors: Set<String>) {
+        require(requireUserId() == userId)
+        kotlinx.coroutines.coroutineScope {
+            val user = db.collection("users").document(userId)
+            val queries = listOf(db.collection("posts").whereEqualTo("audience", "public"),
+                user.collection("following"), user.collection("blockedUsers"), user.collection("hiddenPosts"))
+            queries.map { async { it.get(Source.SERVER).await() } }.forEach { it.await() }
+            for (author in friendAuthors) {
+                try { friendPostQuery(author).get(Source.SERVER).await() }
+                catch (e: FirebaseFirestoreException) { if (e.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) throw e }
+            }
+        }
+    }
+
     suspend fun sendNotification(
         recipientId: String,
         actor: UserProfile,
@@ -1151,13 +1167,24 @@ class SocialRepository(
     suspend fun blockUser(blockedUid: String, blockedName: String): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         return try {
-            db.collection("users").document(uid).collection("blockedUsers").document(blockedUid).set(
-                mapOf(
-                    "blockedUid" to blockedUid,
-                    "blockedName" to blockedName.take(80),
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            require(uid != blockedUid && com.example.core.PostLinks.validId(blockedUid))
+            val mine = db.collection("users").document(uid)
+            val theirs = db.collection("users").document(blockedUid)
+            val block = mine.collection("blockedUsers").document(blockedUid)
+            // Block and remove both reciprocal follow pairs/pending requests atomically.
+            // This also removes new-post activity for both accounts without publishing block lists.
+            db.runTransaction { tx ->
+                val already = tx.get(block)
+                if (!already.exists()) tx.set(block, mapOf("blockedUid" to blockedUid,
+                    "blockedName" to blockedName.take(80), "createdAt" to FieldValue.serverTimestamp()))
+                tx.delete(mine.collection("following").document(blockedUid))
+                tx.delete(theirs.collection("followers").document(uid))
+                tx.delete(theirs.collection("following").document(uid))
+                tx.delete(mine.collection("followers").document(blockedUid))
+                tx.delete(mine.collection("followRequests").document(blockedUid))
+                tx.delete(theirs.collection("followRequests").document(uid))
+                Unit
+            }.await()
             removeFriend(blockedUid)
             Result.success(Unit)
         } catch (e: CancellationException) {

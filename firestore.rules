@@ -106,6 +106,7 @@ service cloud.firestore {
         isOptBool(data, 'voiceOpenEnabled') &&
         isOptBool(data, 'voicePostTapEnabled') &&
         isOptBool(data, 'notificationsEnabled') &&
+        (!('newPostActivityEnabled' in data) || data.newPostActivityEnabled is bool) &&
         isOptBool(data, 'showOnline') &&
         isOptBool(data, 'showLastSeen') &&
         isOptBool(data, 'showReadReceipts') &&
@@ -376,7 +377,7 @@ service cloud.firestore {
       allow create: if isOwner(userId) && isValidId(userId) &&
         incoming().userId == request.auth.uid &&
         incoming().keys().hasAll(['userId', 'fullName', 'username', 'gender', 'friendCode', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'fullName', 'username', 'email', 'gender', 'friendCode', 'photoUrl', 'bio', 'maritalStatus', 'location', 'dateOfBirth', 'privateProfile', 'voiceOpenEnabled', 'voicePostTapEnabled', 'voiceScheduleEnabled', 'voiceMuted', 'notificationsEnabled', 'showOnline', 'showLastSeen', 'showReadReceipts', 'fcmToken', 'aiInitialized', 'profileCompleted','links','banners','category','whatsappPhone', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'fullName', 'username', 'email', 'gender', 'friendCode', 'photoUrl', 'bio', 'maritalStatus', 'location', 'dateOfBirth', 'privateProfile', 'voiceOpenEnabled', 'voicePostTapEnabled', 'voiceScheduleEnabled', 'voiceMuted', 'notificationsEnabled', 'newPostActivityEnabled', 'showOnline', 'showLastSeen', 'showReadReceipts', 'fcmToken', 'aiInitialized', 'profileCompleted','links','banners','category','whatsappPhone', 'createdAt', 'updatedAt']) &&
         isValidTs(incoming().createdAt) && isValidTs(incoming().updatedAt) &&
         isValidUserProfile(incoming()) && handleAvailableOnCreate(userId,incoming().username);
       allow update: if isOwner(userId) && isValidId(userId) &&
@@ -384,9 +385,28 @@ service cloud.firestore {
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
         isValidTs(incoming().updatedAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'username', 'gender', 'photoUrl', 'bio', 'maritalStatus', 'location', 'dateOfBirth', 'privateProfile', 'voiceOpenEnabled', 'voicePostTapEnabled', 'voiceScheduleEnabled', 'voiceMuted', 'notificationsEnabled', 'showOnline', 'showLastSeen', 'showReadReceipts', 'fcmToken', 'aiInitialized', 'profileCompleted','links','banners','category','whatsappPhone', 'updatedAt']) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'username', 'gender', 'photoUrl', 'bio', 'maritalStatus', 'location', 'dateOfBirth', 'privateProfile', 'voiceOpenEnabled', 'voicePostTapEnabled', 'voiceScheduleEnabled', 'voiceMuted', 'notificationsEnabled', 'newPostActivityEnabled', 'showOnline', 'showLastSeen', 'showReadReceipts', 'fcmToken', 'aiInitialized', 'profileCompleted','links','banners','category','whatsappPhone', 'updatedAt']) &&
         (incoming().username == existing().username || claimedHandle(userId,incoming().username));
       allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Owner-only read/dismiss ledger for derived followed-post activity.
+      // It deliberately stores no post content or recipient/actor identity.
+      match /followedPostActivity/{postId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(postId) &&
+          incoming().keys().hasAll(['postCreatedAt','state','updatedAt']) &&
+          incoming().keys().hasOnly(['postCreatedAt','state','updatedAt']) &&
+          isValidTs(incoming().postCreatedAt) &&
+          incoming().state in ['read','dismissed'] && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId) && isValidId(postId) &&
+          incoming().postCreatedAt == existing().postCreatedAt &&
+          incoming().state in ['read','dismissed'] &&
+          (existing().state != 'dismissed' || incoming().state == 'dismissed') &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['state','updatedAt']);
+        // Dismissals are tombstones, not deletion of posts or activity source data.
+        allow delete: if false;
+      }
 
       // Saved posts
       match /savedPosts/{postId} {

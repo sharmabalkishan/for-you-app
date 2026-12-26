@@ -56,7 +56,8 @@ data class UserProfile(
     val aiInitialized: Boolean = false,
     val profileCompleted: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val newPostActivityEnabled: Boolean = true
 )
 
 @Keep

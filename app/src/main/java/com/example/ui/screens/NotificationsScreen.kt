@@ -27,7 +27,6 @@ import com.example.ui.MainViewModel
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.*
-import kotlinx.coroutines.launch
 
 @Composable
 fun NotificationsScreen(
@@ -36,31 +35,20 @@ fun NotificationsScreen(
     onOpen: (AppNotification, ActivityPolicy.Destination) -> Unit
 ) {
     BackHandler { onBack() }
-    val scope = rememberCoroutineScope()
     val notifications by viewModel.notificationsState.collectAsStateWithLifecycle()
     val error by viewModel.notificationError.collectAsStateWithLifecycle()
     val loading by viewModel.notificationLoading.collectAsStateWithLifecycle()
     val refreshing by viewModel.notificationRefreshing.collectAsStateWithLifecycle()
     var unreadOnly by rememberSaveable { mutableStateOf(false) }
+    var newPostsOnly by rememberSaveable { mutableStateOf(false) }
     var confirming by rememberSaveable { mutableStateOf(false) }
-    var bulkBusy by remember { mutableStateOf(false) }
+    val bulkBusy by viewModel.activityBulkBusy.collectAsStateWithLifecycle()
     val unread = notifications.filter { !it.read }
-    val shown = if (unreadOnly) unread else notifications
-    fun bulk(clear: Boolean) {
-        if (bulkBusy) return
-        bulkBusy = true
-        scope.launch {
-            try {
-                val result = if (clear) viewModel.socialRepo.clearAllNotifications(notifications)
-                    else viewModel.socialRepo.markAllNotificationsRead(notifications)
-                result.onFailure { viewModel.showToast("Couldn't update all activity. Please retry.") }
-            } finally { bulkBusy = false }
-        }
-    }
+    val shown = (if (unreadOnly) unread else notifications).filter { !newPostsOnly || it.type == "new_post" }
     if (confirming) AlertDialog(
         onDismissRequest = { confirming = false }, title = { Text("Clear activity?") },
-        text = { Text("This only removes the activity entries shown here, not your posts, comments or chats.") },
-        confirmButton = { TextButton(onClick = { confirming = false; bulk(true) }) { Text("Clear") } },
+        text = { Text("This clears all current activity items, including new-post activity. Your posts, comments and chats are not deleted.") },
+        confirmButton = { TextButton(onClick = { confirming = false; viewModel.updateAllActivity(true) }) { Text("Clear") } },
         dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } }
     )
     Column(Modifier.fillMaxSize().background(Color.White).windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -70,7 +58,7 @@ fun NotificationsScreen(
             IconButton(onClick = viewModel::refreshNotifications, enabled = !refreshing) {
                 Icon(Icons.Filled.Refresh,"Refresh activity")
             }
-            IconButton(onClick = { bulk(false) }, enabled = !bulkBusy && unread.isNotEmpty()) {
+            IconButton(onClick = { viewModel.updateAllActivity(false) }, enabled = !bulkBusy && unread.isNotEmpty()) {
                 Icon(Icons.Filled.DoneAll,"Mark all read", tint = SoftLoveDeepPink)
             }
             IconButton(onClick = { confirming = true }, enabled = !bulkBusy && notifications.isNotEmpty()) {
@@ -78,8 +66,9 @@ fun NotificationsScreen(
             }
         }
         Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = !unreadOnly, onClick = { unreadOnly = false }, label = { Text("All") })
-            FilterChip(selected = unreadOnly, onClick = { unreadOnly = true }, label = { Text("Unread (${unread.size})") })
+            FilterChip(selected = !unreadOnly && !newPostsOnly, onClick = { unreadOnly = false; newPostsOnly = false }, label = { Text("All") })
+            FilterChip(selected = unreadOnly, onClick = { unreadOnly = true; newPostsOnly = false }, label = { Text("Unread (${unread.size})") })
+            FilterChip(selected = newPostsOnly, onClick = { unreadOnly = false; newPostsOnly = true }, label = { Text("New posts") })
         }
         if (refreshing || loading || bulkBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
         error?.let { message ->
@@ -90,8 +79,9 @@ fun NotificationsScreen(
         }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
             if (shown.isEmpty() && !loading && error == null) item {
-                EmptyStateCard(title = if (unreadOnly) "No unread activity" else "All caught up",
-                    subtitle = "Likes, comments, follows and other updates appear here.")
+                EmptyStateCard(title = if (newPostsOnly) "No recent posts" else if (unreadOnly) "No unread activity" else "All caught up",
+                    subtitle = if (newPostsOnly) "New media posts from accounts you follow will appear here."
+                    else "Likes, comments, follows and other updates appear here.")
             }
             items(shown, key = { it.id }) { item ->
                 val isUnread = !item.read
@@ -99,7 +89,7 @@ fun NotificationsScreen(
                     .clickable {
                         if (isUnread) {
                             // ViewModel scope survives navigation to the destination.
-                            viewModel.markActivityRead(item.id)
+                            viewModel.markActivityRead(item)
                         }
                         onOpen(item, ActivityPolicy.destination(item))
                     }.padding(horizontal = 16.dp, vertical = 14.dp),

@@ -175,9 +175,21 @@ class MainViewModel(
     val repostIdsState: StateFlow<Set<String>?> = refreshGeneration.flatMapLatest {
         profileRepo.repostIds(currentUserId)
     }.toSafeStateFlow("Reposts", null)
-    val followingIdsState: StateFlow<Set<String>?> = refreshGeneration.flatMapLatest {
-        followRepo.ids(currentUserId, "following")
-    }.toSafeStateFlow("Following", null)
+    private val _followingActivityError = MutableStateFlow<String?>(null)
+    private val followingEdgesState: StateFlow<Map<String, com.google.firebase.Timestamp?>?> =
+        refreshGeneration.flatMapLatest {
+            followRepo.followingEdges(currentUserId).map<Map<String, com.google.firebase.Timestamp?>, Map<String, com.google.firebase.Timestamp?>?> {
+                _followingActivityError.value = null
+                it
+            }.catch { error ->
+                if (error is CancellationException) throw error
+                _followingActivityError.value = "Couldn't sync following. Retry activity."
+                Log.w("MainVM", "Following activity", error)
+                emit(null)
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+    val followingIdsState: StateFlow<Set<String>?> = followingEdgesState.map { it?.keys }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
     val followerIdsState:StateFlow<Set<String>?> = refreshGeneration.flatMapLatest {
         followRepo.ids(currentUserId,"followers")
     }.toSafeStateFlow("Followers",null)
@@ -202,11 +214,70 @@ class MainViewModel(
 
     private val notificationGeneration = MutableStateFlow(0)
     private val _notificationError = MutableStateFlow<String?>(null)
-    val notificationError = _notificationError.asStateFlow()
     private val _notificationLoading = MutableStateFlow(true)
-    val notificationLoading = _notificationLoading.asStateFlow()
     private val _notificationRefreshing = MutableStateFlow(false)
     val notificationRefreshing = _notificationRefreshing.asStateFlow()
+
+    private val followedActivityRepo = com.example.data.repository.FollowedPostActivityRepository(socialRepo.firestoreDb)
+    private val _markerError = MutableStateFlow<String?>(null)
+    private val _markerLoading = MutableStateFlow(true)
+    private val followedActivityEnabled = profileState.map { (it as? UiState.Success)?.data?.newPostActivityEnabled == true }
+        .distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
+
+    private val activityMarkers: StateFlow<Map<String,String>?> = combine(notificationGeneration, followedActivityEnabled) { gen, enabled -> gen to enabled }
+        .flatMapLatest { (_, enabled) ->
+            if (!enabled) {
+                _markerLoading.value = false
+                _markerError.value = null
+                flowOf<Map<String,String>?>(null)
+            } else followedActivityRepo.observe(currentUserId).map<Map<String,String>,Map<String,String>?> {
+                _markerError.value = null
+                _markerLoading.value = false
+                it
+            }.catch { e ->
+                if (e is CancellationException) throw e
+                Log.w("MainVM", "Followed post activity read state", e)
+                _markerError.value = "Couldn't sync new-post activity. Retry."
+                _markerLoading.value = false
+                emit(null)
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    // Successful writes remain locally acknowledged until this account's ViewModel is disposed;
+    // a confirmed dismissal always outranks a pending or acknowledged read.
+    private val acknowledgedMarkers = MutableStateFlow<Map<String,String>>(emptyMap())
+    private val pendingMarkerActions = MutableStateFlow<Map<Long,Map<String,String>>>(emptyMap())
+    private var nextMarkerAction = 0L
+    private fun strongestMarkers(vararg sources: Map<String,String>): Map<String,String> {
+        val result = mutableMapOf<String,String>()
+        sources.forEach { source -> source.forEach { (id, value) ->
+            if (result[id] != com.example.core.FollowedPostActivity.DISMISSED) result[id] = value
+        } }
+        return result
+    }
+    private val effectiveMarkers = combine(activityMarkers, acknowledgedMarkers, pendingMarkerActions) { confirmed, acknowledged, pending ->
+        confirmed?.let { strongestMarkers(it, acknowledged, *pending.values.toTypedArray()) }
+    }
+    private data class FollowedActivityContext(
+        val following: Map<String,com.google.firebase.Timestamp?>?,
+        val friends: Set<String>, val blocked: Set<String>, val hidden: Set<String>, val enabled: Boolean
+    )
+    private val activityContext = combine(followingEdgesState, feedFriendIdsState, blockedUsersState,
+        hiddenPostIdsState, followedActivityEnabled) { following, friends, blocked, hidden, enabled ->
+        FollowedActivityContext(following, friends, blocked.map { it.blockedUid }.toSet(), hidden, enabled)
+    }
+    private val activityClock = kotlinx.coroutines.flow.flow {
+        while (true) {
+            emit(System.currentTimeMillis())
+            delay(60_000L)
+        }
+    }
+    private val projectedActivity = combine(feedPostsState, activityContext, effectiveMarkers, activityClock) { feed, ctx, markers, now ->
+        val posts = (feed as? UiState.Success)?.data
+        if (!ctx.enabled || ctx.following == null || markers == null || posts == null) emptyList()
+        else com.example.core.FollowedPostActivity.build(currentUserId, posts, ctx.following,
+            ctx.friends, ctx.blocked, ctx.hidden, markers, now)
+    }
 
     private val rawNotifications = notificationGeneration.flatMapLatest {
         socialRepo.observeNotifications(currentUserId).map { items ->
@@ -221,18 +292,65 @@ class MainViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val notificationError: StateFlow<String?> = combine(_notificationError, _markerError, _followingActivityError,
+        feedPostsState, followedActivityEnabled) { raw, marker, following, feed, enabled ->
+        raw ?: if (enabled) marker ?: following ?: if (feed is UiState.Error) "Couldn't sync new posts. Retry." else null else null
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+    val notificationLoading = combine(_notificationLoading, _markerLoading, followedActivityEnabled) { raw, marker, enabled ->
+        raw || (marker && enabled)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
+
     val notificationsState: StateFlow<List<AppNotification>> =
-        combine(rawNotifications, blockedUsersState) { items, blocked ->
-            com.example.core.ActivityPolicy.visible(items, currentUserId, blocked.map { it.blockedUid }.toSet())
+        combine(rawNotifications, blockedUsersState, projectedActivity) { items, blocked, projected ->
+            val visible = com.example.core.ActivityPolicy.visible(items, currentUserId, blocked.map { it.blockedUid }.toSet())
+            com.example.core.FollowedPostActivity.merge(visible, projected)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     private val activityReadsInFlight = mutableSetOf<String>()
-    fun markActivityRead(id: String) {
-        if (!activityReadsInFlight.add(id)) return
+    private val _activityBulkBusy = MutableStateFlow(false)
+    val activityBulkBusy = _activityBulkBusy.asStateFlow()
+
+    private suspend fun saveFollowedActivity(items: List<AppNotification>, dismiss: Boolean) {
+        if (items.isEmpty()) return
+        val state = if (dismiss) com.example.core.FollowedPostActivity.DISMISSED else com.example.core.FollowedPostActivity.READ
+        val changes = items.associate { it.targetId to state }
+        val token = ++nextMarkerAction
+        pendingMarkerActions.value = pendingMarkerActions.value + (token to changes)
+        try {
+            followedActivityRepo.mark(currentUserId, items, dismiss)
+            acknowledgedMarkers.value = strongestMarkers(acknowledgedMarkers.value, changes)
+        } finally { pendingMarkerActions.value = pendingMarkerActions.value - token }
+    }
+
+    fun markActivityRead(item: AppNotification) {
+        if (item.read || item.recipientId != currentUserId || !activityReadsInFlight.add(item.id)) return
         viewModelScope.launch {
             try {
-                socialRepo.markNotificationRead(id).onFailure { showToast("Couldn't mark activity read. Please retry.") }
-            } finally { activityReadsInFlight.remove(id) }
+                if (com.example.core.FollowedPostActivity.isDerived(item,currentUserId)) saveFollowedActivity(listOf(item), false)
+                else socialRepo.markNotificationRead(item.id).getOrThrow()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { Log.w("MainVM","Activity read",e); showToast("Couldn't mark activity read. Please retry.") }
+            finally { activityReadsInFlight.remove(item.id) }
+        }
+    }
+    fun updateAllActivity(clear: Boolean) {
+        if (_activityBulkBusy.value) return
+        val selected = notificationsState.value.filter { clear || !it.read }
+        if (selected.isEmpty()) return
+        val (projected, persisted) = selected.partition { com.example.core.FollowedPostActivity.isDerived(it, currentUserId) }
+        _activityBulkBusy.value = true
+        viewModelScope.launch {
+            var failed = false
+            try {
+                try { saveFollowedActivity(projected, clear) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { failed = true; Log.w("MainVM","New post activity bulk update",e) }
+                if (persisted.isNotEmpty()) {
+                    val result = if (clear) socialRepo.clearAllNotifications(persisted) else socialRepo.markAllNotificationsRead(persisted)
+                    if (result.isFailure) failed = true
+                }
+                if (failed) showToast("Some activity couldn't be updated. Please retry.")
+            } finally { _activityBulkBusy.value = false }
         }
     }
 
@@ -240,10 +358,19 @@ class MainViewModel(
         if (_notificationRefreshing.value) return
         _notificationRefreshing.value = true
         viewModelScope.launch {
-            try { socialRepo.refreshNotifications(currentUserId) }
-            catch (e: CancellationException) { throw e }
+            try {
+                socialRepo.refreshNotifications(currentUserId)
+                if (followedActivityEnabled.value) {
+                    followedActivityRepo.refresh(currentUserId)
+                    socialRepo.refreshFollowedActivity(currentUserId, feedFriendIdsState.value)
+                }
+            } catch (e: CancellationException) { throw e }
             catch (e: Exception) { _notificationError.value = "Couldn't refresh activity. Check your connection."; showToast("Couldn't refresh activity.") }
-            finally { notificationGeneration.value += 1; _notificationRefreshing.value = false }
+            finally {
+                notificationGeneration.value += 1
+                if (followedActivityEnabled.value) refreshGeneration.value += 1
+                _notificationRefreshing.value = false
+            }
         }
     }
 

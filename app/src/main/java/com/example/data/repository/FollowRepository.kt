@@ -19,6 +19,14 @@ class FollowRepository(private val db: FirebaseFirestore) {
         db.collection("users").document(uid).collection(field).snapshots()
             .map { it.documents.map { doc -> doc.id }.toSet() as Set<String>? }.catch { emit(null) }
 
+    /** One listener shared by following navigation and post activity; null timestamps are not eligible. */
+    fun followingEdges(uid: String): Flow<Map<String, com.google.firebase.Timestamp?>> =
+        db.collection("users").document(uid).collection("following").snapshots().map { snap ->
+            snap.documents.associate { doc ->
+                doc.id to doc.getTimestamp("createdAt", com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior.NONE)
+            }
+        }
+
     fun relationship(viewer: String, target: String): Flow<String?> =
         combine(edge(viewer, "following", target).snapshots(), edge(target, "followRequests", viewer).snapshots()) { follows, request ->
             (if (follows.exists()) "following" else if (request.exists()) "requested" else "none") as String?

@@ -537,6 +537,11 @@ private fun PrivacyNotificationContent(viewModel: MainViewModel, me: UserProfile
                 { value -> update("notifications",value) { viewModel.socialRepo.updatePreferences(notificationsEnabled=value) } },
                 "notifications" !in pending)
             HorizontalDivider()
+            SettingToggleRow("New posts from following", "Show recent new posts from accounts you follow in Activity.",
+                pending["newPosts"] ?: me.newPostActivityEnabled,
+                { value -> update("newPosts",value) { viewModel.socialRepo.updatePreferences(newPostActivityEnabled=value) } },
+                "newPosts" !in pending)
+            HorizontalDivider()
             Text(if (allowed) "Android notifications: allowed" else "Android notifications: disabled", style = MaterialTheme.typography.titleMedium)
             if (!allowed && android.os.Build.VERSION.SDK_INT >= 33) {
                 OutlinedButton(onClick = { permissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow notifications") }
