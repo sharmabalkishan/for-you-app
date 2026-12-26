@@ -39,7 +39,8 @@ data class LaunchDeepLink(
     val postId: String = "",
     val acceptCallId: String = "",
     val nonce: Long = System.currentTimeMillis(),
-    val storyId: String = ""
+    val storyId: String = "",
+    val profileUid:String=""
 )
 
 class MainActivity : ComponentActivity() {
@@ -152,13 +153,15 @@ class MainActivity : ComponentActivity() {
                 else -> ""
             }.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,128}")) }
         }.orEmpty()
-        if (chatId.isNotBlank() || postId.isNotBlank() || acceptCallId.isNotBlank() || storyId.isNotBlank()) {
+        val profileUid=intent.data?.toString()?.let{com.example.core.ProfileLinks.parse(it)}.orEmpty()
+        if (chatId.isNotBlank() || postId.isNotBlank() || acceptCallId.isNotBlank() || storyId.isNotBlank() || profileUid.isNotBlank()) {
             deepLinkState.value = LaunchDeepLink(
                 chatId = chatId,
                 otherUid = otherUid,
                 postId = postId,
                 acceptCallId = acceptCallId,
-                storyId = storyId
+                storyId = storyId,
+                profileUid=profileUid
             )
         }
     }

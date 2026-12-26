@@ -275,7 +275,7 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
                 return Result.failure(IllegalStateException("AI returned an empty comment."))
             }
 
-            commentRef.set(
+            PostCommentWrites.create(db, db.collection("posts").document(post.id), commentRef,
                 mapOf(
                     "authorId" to me.userId,
                     "authorName" to bot.name,
@@ -286,10 +286,7 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
                     "parentCommentId" to "",
                     "createdAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
-            db.collection("posts").document(post.id).update(
-                mapOf("commentsCount" to (post.commentsCount + 1L), "updatedAt" to FieldValue.serverTimestamp())
-            ).await()
+            )
             Result.success(commentText)
         } catch (e: CancellationException) {
             throw e
@@ -324,7 +321,8 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
 
             if (replyText.isBlank()) return Result.failure(IllegalStateException("Empty reply returned."))
 
-            db.collection("posts").document(post.id).collection("comments").document().set(
+            val postRef = db.collection("posts").document(post.id)
+            PostCommentWrites.create(db, postRef, postRef.collection("comments").document(),
                 mapOf(
                     "authorId" to me.userId,
                     "authorName" to bot.name,
@@ -335,10 +333,7 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
                     "parentCommentId" to botComment.id,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
-            db.collection("posts").document(post.id).update(
-                mapOf("commentsCount" to (post.commentsCount + 2L), "updatedAt" to FieldValue.serverTimestamp())
-            ).await()
+            )
             Result.success(replyText)
         } catch (e: CancellationException) {
             throw e

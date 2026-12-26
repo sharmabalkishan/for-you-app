@@ -55,6 +55,39 @@ service cloud.firestore {
         (data[key].size() == 0 || (data[key][0] is string && data[key][0].size() <= maxElemLen));
     }
 
+    function validProfileLabels(data,key,maxLen) {
+      return !(key in data) || (data[key] is list && data[key].size() <= 3 &&
+        (data[key].size()<1 || (data[key][0] is string && data[key][0].size()<=maxLen)) &&
+        (data[key].size()<2 || (data[key][1] is string && data[key][1].size()<=maxLen)) &&
+        (data[key].size()<3 || (data[key][2] is string && data[key][2].size()<=maxLen)));
+    }
+    function validProfileLinks(data) {
+      return validProfileLabels(data,'links',250) &&
+        (!('links' in data) || ((data.links.size()<1 || data.links[0].matches('^https://[^ ]+$')) && (data.links.size()<2 || data.links[1].matches('^https://[^ ]+$')) && (data.links.size()<3 || data.links[2].matches('^https://[^ ]+$'))));
+    }
+    function claimedHandle(uid,name) {
+      return name.matches('^[a-z0-9._]{2,40}$') && name != '..' &&
+        existsAfter(/databases/$(database)/documents/profileHandles/$(name)) &&
+        getAfter(/databases/$(database)/documents/profileHandles/$(name)).data.ownerId == uid &&
+        getAfter(/databases/$(database)/documents/users/$(uid)).data.username == name &&
+        getAfter(/databases/$(database)/documents/directory/$(uid)).data.username == name;
+    }
+    // Keep legacy signup compatible, but a new account cannot take a reserved handle.
+    function handleAvailableOnCreate(uid,name) {
+      let canonical = name.lower();
+      return !canonical.matches('^[a-z0-9._]{2,40}$') || canonical == '..' ||
+        !existsAfter(/databases/$(database)/documents/profileHandles/$(canonical)) ||
+        getAfter(/databases/$(database)/documents/profileHandles/$(canonical)).data.ownerId == uid;
+    }
+    function validTagIds(data) {
+      return !('taggedUserIds' in data) || (data.taggedUserIds is list && data.taggedUserIds.size()<=5 &&
+        data.taggedUserIds.toSet().size()==data.taggedUserIds.size() &&
+        (data.taggedUserIds.size()<1 || isValidId(data.taggedUserIds[0])) &&
+        (data.taggedUserIds.size()<2 || isValidId(data.taggedUserIds[1])) &&
+        (data.taggedUserIds.size()<3 || isValidId(data.taggedUserIds[2])) &&
+        (data.taggedUserIds.size()<4 || isValidId(data.taggedUserIds[3])) &&
+        (data.taggedUserIds.size()<5 || isValidId(data.taggedUserIds[4])));
+    }
     // --- Validation Blueprints ---
 
     function isValidUserProfile(data) {
@@ -80,7 +113,7 @@ service cloud.firestore {
         isOptBool(data, 'voiceMuted') &&
         isOptString(data, 'fcmToken', 4096) &&
         isOptBool(data, 'aiInitialized') &&
-        isOptBool(data, 'profileCompleted');
+        isOptBool(data, 'profileCompleted') && validProfileLinks(data) && validProfileLabels(data,'banners',80) && isOptString(data,'category',60) && isOptString(data,'whatsappPhone',15) && (!('whatsappPhone' in data) || data.whatsappPhone=='' || data.whatsappPhone.matches('^[1-9][0-9]{6,14}$'));
     }
 
     function isValidDirectoryEntry(data) {
@@ -98,7 +131,7 @@ service cloud.firestore {
         isOptBool(data, 'online') &&
         isOptBool(data, 'privateProfile') &&
         isOptInt(data, 'postsCount') &&
-        isOptInt(data, 'friendsCount') &&
+        isOptInt(data, 'friendsCount') && validProfileLinks(data) && validProfileLabels(data,'banners',80) && isOptString(data,'category',60) &&
         (!('lastSeenAt' in data) || isValidTs(data.lastSeenAt));
     }
 
@@ -153,6 +186,8 @@ service cloud.firestore {
         data.likesCount is int && data.likesCount >= 0 &&
         data.commentsCount is int && data.commentsCount >= 0 &&
         (!('shareCount' in data) || (data.shareCount is int && data.shareCount >= 0)) &&
+        (!('viewCount' in data) || (data.viewCount is int && data.viewCount >= 0)) &&
+        (!('commentMutationId' in data) || isValidId(data.commentMutationId)) && validTagIds(data) &&
         isOptString(data, 'authorPhotoUrl', 350000) &&
         isOptString(data, 'location', 120) &&
         isOptString(data, 'postType', 24) &&
@@ -230,6 +265,7 @@ service cloud.firestore {
         data.participantUids.toSet() == chat.participantUids.toSet() &&
         data.receiverId != data.senderId && data.receiverId in chat.participantUids &&
         post.authorId == data.sharedPost.authorId && post.audience in ['public', 'friends'] &&
+        postAudience(post,request.auth.uid) &&
         (post.audience == 'public' ||
           (data.sharedPost.authorHandle == '' && data.sharedPost.authorAvatarUrl == '' &&
            data.sharedPost.thumbnailUrl == '' && data.sharedPost.captionPreview == ''));
@@ -306,15 +342,16 @@ service cloud.firestore {
       allow create: if isOwner(userId) && isValidId(userId) &&
         incoming().userId == request.auth.uid &&
         incoming().keys().hasAll(['userId', 'fullName', 'username', 'gender', 'friendCode', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'fullName', 'username', 'email', 'gender', 'friendCode', 'photoUrl', 'bio', 'maritalStatus', 'location', 'dateOfBirth', 'privateProfile', 'voiceOpenEnabled', 'voicePostTapEnabled', 'voiceScheduleEnabled', 'voiceMuted', 'notificationsEnabled', 'showOnline', 'showLastSeen', 'showReadReceipts', 'fcmToken', 'aiInitialized', 'profileCompleted', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'fullName', 'username', 'email', 'gender', 'friendCode', 'photoUrl', 'bio', 'maritalStatus', 'location', 'dateOfBirth', 'privateProfile', 'voiceOpenEnabled', 'voicePostTapEnabled', 'voiceScheduleEnabled', 'voiceMuted', 'notificationsEnabled', 'showOnline', 'showLastSeen', 'showReadReceipts', 'fcmToken', 'aiInitialized', 'profileCompleted','links','banners','category','whatsappPhone', 'createdAt', 'updatedAt']) &&
         isValidTs(incoming().createdAt) && isValidTs(incoming().updatedAt) &&
-        isValidUserProfile(incoming());
+        isValidUserProfile(incoming()) && handleAvailableOnCreate(userId,incoming().username);
       allow update: if isOwner(userId) && isValidId(userId) &&
         isValidUserProfile(incoming()) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
         isValidTs(incoming().updatedAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'username', 'gender', 'photoUrl', 'bio', 'maritalStatus', 'location', 'dateOfBirth', 'privateProfile', 'voiceOpenEnabled', 'voicePostTapEnabled', 'voiceScheduleEnabled', 'voiceMuted', 'notificationsEnabled', 'showOnline', 'showLastSeen', 'showReadReceipts', 'fcmToken', 'aiInitialized', 'profileCompleted', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'username', 'gender', 'photoUrl', 'bio', 'maritalStatus', 'location', 'dateOfBirth', 'privateProfile', 'voiceOpenEnabled', 'voicePostTapEnabled', 'voiceScheduleEnabled', 'voiceMuted', 'notificationsEnabled', 'showOnline', 'showLastSeen', 'showReadReceipts', 'fcmToken', 'aiInitialized', 'profileCompleted','links','banners','category','whatsappPhone', 'updatedAt']) &&
+        (incoming().username == existing().username || claimedHandle(userId,incoming().username));
       allow delete: if isOwner(userId) && isValidId(userId);
 
       // Saved posts
@@ -408,19 +445,35 @@ service cloud.firestore {
       allow list: if isSignedIn();
       allow create: if isOwner(userId) && isValidId(userId) &&
         incoming().userId == request.auth.uid &&
-        isValidDirectoryEntry(incoming()) &&
+        isValidDirectoryEntry(incoming()) && handleAvailableOnCreate(userId,incoming().username) &&
         isValidTs(incoming().createdAt) && isValidTs(incoming().updatedAt) &&
         incoming().keys().hasAll(['userId', 'fullName', 'username', 'gender', 'friendCode', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'fullName', 'username', 'usernameLower', 'fullNameLower', 'friendCode', 'photoUrl', 'bio', 'gender', 'maritalStatus', 'location', 'online', 'privateProfile', 'postsCount', 'friendsCount', 'lastSeenAt', 'createdAt', 'updatedAt']);
+        incoming().keys().hasOnly(['userId', 'fullName', 'username', 'usernameLower', 'fullNameLower', 'friendCode', 'photoUrl', 'bio', 'gender', 'maritalStatus', 'location', 'online', 'privateProfile', 'postsCount', 'friendsCount','links','banners','category', 'lastSeenAt', 'createdAt', 'updatedAt']);
       allow update: if isOwner(userId) && isValidId(userId) &&
         isValidDirectoryEntry(incoming()) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
         isValidTs(incoming().updatedAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'username', 'usernameLower', 'fullNameLower', 'photoUrl', 'bio', 'gender', 'maritalStatus', 'location', 'online', 'privateProfile', 'postsCount', 'friendsCount', 'lastSeenAt', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'username', 'usernameLower', 'fullNameLower', 'photoUrl', 'bio', 'gender', 'maritalStatus', 'location', 'online', 'privateProfile', 'postsCount', 'friendsCount','links','banners','category', 'lastSeenAt', 'updatedAt']) &&
+        (incoming().username == existing().username || claimedHandle(userId,incoming().username));
       allow delete: if isOwner(userId) && isValidId(userId);
     }
 
+    match /profileHandles/{name} {
+      allow get: if isSignedIn();
+      allow create: if isSignedIn() && name.matches('^[a-z0-9._]{2,40}$') && name != '..' &&
+        incoming().keys().hasOnly(['ownerId','createdAt']) && incoming().ownerId==request.auth.uid && incoming().createdAt==request.time &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.username==name &&
+        getAfter(/databases/$(database)/documents/directory/$(request.auth.uid)).data.username==name;
+      allow delete: if isSignedIn() && existing().ownerId==request.auth.uid &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.username!=name;
+    }
+    match /users/{uid}/reposts/{postId} {
+      allow get,list: if isSignedIn() && (request.auth.uid==uid || (publicFollowProfile(uid) && followUnblocked(request.auth.uid,uid)));
+      allow create: if isOwner(uid) && isValidId(postId) && incoming().keys().hasOnly(['createdAt']) &&
+        incoming().createdAt==request.time && get(/databases/$(database)/documents/posts/$(postId)).data.audience=='public';
+      allow delete: if isOwner(uid);
+    }
     // Directional follow graph. Legacy friend documents remain intact.
     function followUnblocked(from, to) {
       return from != to && isValidId(from) && isValidId(to) &&
@@ -520,40 +573,174 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(friendshipId) && request.auth.uid in existing().participantUids;
     }
 
+    // Profile analytics: server UTC, one signed-in viewer per public media post/day.
+    // Raw viewer IDs are private; the author reads daily totals and opaque reach keys only.
+    function currentAnalyticsDay(dayKey,dayStart) {
+      return dayStart is timestamp && dayStart == request.time.date() &&
+        dayKey == string(dayStart.toMillis());
+    }
+    function analyticsPublicPost(postId,author,viewer) {
+      let p = get(/databases/$(database)/documents/posts/$(postId)).data;
+      return author != viewer && p.authorId == author && p.audience == 'public' &&
+        isValidMediaOnlyPost(p);
+    }
+    function analyticsEventAdvanced(postId,viewer,dayKey,dayStart) {
+      let path = /databases/$(database)/documents/posts/$(postId)/dailyAnalyticsViewers/$(viewer);
+      let after = getAfter(path).data;
+      return after.dayKey == dayKey && after.dayStart == dayStart &&
+        (!exists(path) || get(path).data.dayStart < dayStart);
+    }
+    function analyticsDailyAdvanced(author,dayKey,dayStart,postId) {
+      let path = /databases/$(database)/documents/users/$(author)/analyticsDays/$(dayKey);
+      let after = getAfter(path).data;
+      return after.dayStart == dayStart && after.lastPostId == postId &&
+        after.views == (exists(path) ? get(path).data.views + 1 : 1);
+    }
+    function validDailyAnalytics(author,dayKey) {
+      let d = incoming();
+      return isSignedIn() && d.keys().hasOnly(['dayStart','views','lastPostId']) &&
+        d.views is int && d.views > 0 && isValidId(d.lastPostId) &&
+        currentAnalyticsDay(dayKey,d.dayStart) &&
+        analyticsPublicPost(d.lastPostId,author,request.auth.uid) &&
+        analyticsEventAdvanced(d.lastPostId,request.auth.uid,dayKey,d.dayStart);
+    }
+    match /users/{author}/analyticsDays/{dayKey} {
+      allow get,list: if isOwner(author);
+      allow create: if validDailyAnalytics(author,dayKey) && incoming().views == 1;
+      allow update: if validDailyAnalytics(author,dayKey) &&
+        incoming().dayStart == existing().dayStart && incoming().views == existing().views + 1;
+    }
+    match /users/{author}/analyticsViewerKeys/{viewer} {
+      allow get: if isOwner(viewer);
+      allow create: if isOwner(viewer) && viewer != author &&
+        incoming().keys().hasOnly(['token']) && incoming().token is string &&
+        incoming().token.matches('^[0-9a-f-]{36}$') &&
+        !exists(/databases/$(database)/documents/users/$(author)/analyticsReach/$(incoming().token)) &&
+        getAfter(/databases/$(database)/documents/users/$(author)/analyticsReach/$(incoming().token)).data.lastSeenAt == request.time;
+    }
+    function validAnalyticsReach(author,token) {
+      let d = incoming();
+      let key = getAfter(/databases/$(database)/documents/users/$(author)/analyticsViewerKeys/$(request.auth.uid)).data;
+      let marker = getAfter(/databases/$(database)/documents/posts/$(d.lastPostId)/dailyAnalyticsViewers/$(request.auth.uid)).data;
+      return isSignedIn() && token == key.token && marker.token == token &&
+        d.keys().hasOnly(['lastSeenAt','lastPostId','dayKey']) &&
+        d.lastSeenAt == request.time && isValidId(d.lastPostId) &&
+        currentAnalyticsDay(d.dayKey,request.time.date()) &&
+        analyticsPublicPost(d.lastPostId,author,request.auth.uid) &&
+        analyticsEventAdvanced(d.lastPostId,request.auth.uid,d.dayKey,request.time.date());
+    }
+    match /users/{author}/analyticsReach/{token} {
+      allow get,list: if isOwner(author);
+      allow create: if isSignedIn() && validAnalyticsReach(author,token);
+      allow update: if isSignedIn() && validAnalyticsReach(author,token) &&
+        incoming().lastSeenAt >= existing().lastSeenAt;
+    }
+    function validAnalyticsMarker(postId,viewer) {
+      let p = get(/databases/$(database)/documents/posts/$(postId)).data;
+      let d = incoming();
+      let reach = getAfter(/databases/$(database)/documents/users/$(p.authorId)/analyticsReach/$(d.token)).data;
+      return isOwner(viewer) && viewer != p.authorId && p.audience == 'public' &&
+        isValidMediaOnlyPost(p) && d.keys().hasOnly(['dayKey','dayStart','token']) &&
+        d.token is string && d.token.matches('^[0-9a-f-]{36}$') &&
+        currentAnalyticsDay(d.dayKey,d.dayStart) &&
+        !exists(/databases/$(database)/documents/users/$(p.authorId)/blockedUsers/$(viewer)) &&
+        !exists(/databases/$(database)/documents/users/$(viewer)/blockedUsers/$(p.authorId)) &&
+        analyticsDailyAdvanced(p.authorId,d.dayKey,d.dayStart,postId) &&
+        reach.lastSeenAt == request.time && reach.lastPostId == postId && reach.dayKey == d.dayKey;
+    }
+
     // 5. Posts + Likes + Comments
+    // Public posts are signed-in readable. Friends-only requires a canonical,
+    // mutually accepted relationship, and neither participant may be blocked.
+    function postAudience(p,uid) {
+      return p.authorId == uid || p.audience == 'public' ||
+        (p.audience == 'friends' && v2Friend(p.authorId,uid) &&
+          !exists(/databases/$(database)/documents/users/$(p.authorId)/blockedUsers/$(uid)) &&
+          !exists(/databases/$(database)/documents/users/$(uid)/blockedUsers/$(p.authorId)));
+    }
+    function canReadPost(postId) {
+      return isSignedIn() && postAudience(get(/databases/$(database)/documents/posts/$(postId)).data,request.auth.uid);
+    }
+    function decrementCount(n) {
+      return n > 0 ? n - 1 : 0;
+    }
+    function pairedPostLike(postId) {
+      let path = /databases/$(database)/documents/posts/$(postId)/likes/$(request.auth.uid);
+      return incoming().updatedAt == request.time &&
+        ((!exists(path) && existsAfter(path) && incoming().likesCount == existing().likesCount + 1) ||
+         (exists(path) && !existsAfter(path) && incoming().likesCount == decrementCount(existing().likesCount)));
+    }
+    function pairedPostComment(postId) {
+      let path = /databases/$(database)/documents/posts/$(postId)/comments/$(incoming().commentMutationId);
+      return incoming().updatedAt == request.time &&
+        ((!exists(path) && existsAfter(path) &&
+          getAfter(path).data.authorId == request.auth.uid && incoming().commentsCount == existing().commentsCount + 1) ||
+         (exists(path) && !existsAfter(path) &&
+          (get(path).data.authorId == request.auth.uid || existing().authorId == request.auth.uid) &&
+          incoming().commentsCount == decrementCount(existing().commentsCount)));
+    }
+    function likeCounterMoved(postId,adding) {
+      let path = /databases/$(database)/documents/posts/$(postId);
+      let before = get(path).data;
+      let after = getAfter(path).data;
+      return after.updatedAt == request.time &&
+        after.likesCount == (adding ? before.likesCount + 1 : decrementCount(before.likesCount));
+    }
+    function commentCounterMoved(postId,commentId,adding) {
+      let path = /databases/$(database)/documents/posts/$(postId);
+      let before = get(path).data;
+      let after = getAfter(path).data;
+      return after.updatedAt == request.time && after.commentMutationId == commentId &&
+        after.commentsCount == (adding ? before.commentsCount + 1 : decrementCount(before.commentsCount));
+    }
     match /posts/{postId} {
       allow get: if isSignedIn() && isValidId(postId) &&
         ((!exists(/databases/$(database)/documents/posts/$(postId)) && postId.matches('^daily_(sanvi|jordan)_[0-9]{4}_[0-9]{2}_[0-9]{2}$')) ||
-         existing().authorId == request.auth.uid || existing().audience in ['public', 'friends']);
-      allow list: if isSignedIn() &&
-        (resource.data.authorId == request.auth.uid || resource.data.audience in ['public', 'friends']);
+         postAudience(existing(),request.auth.uid));
+      allow list: if isSignedIn() && postAudience(resource.data,request.auth.uid);
       allow create: if isSignedIn() && isValidId(postId) &&
         incoming().authorId == request.auth.uid &&
         incoming().likesCount == 0 &&
-        incoming().commentsCount == 0 && incoming().get('shareCount',0) == 0 &&
+        incoming().commentsCount == 0 && incoming().get('shareCount',0) == 0 && incoming().get('viewCount',0)==0 &&
         isValidPost(incoming()) && isValidMediaOnlyPost(incoming()) &&
         isValidTs(incoming().createdAt) && isValidTs(incoming().updatedAt) &&
         incoming().keys().hasAll(['authorId', 'authorName', 'authorUsername', 'caption', 'mediaType', 'audience', 'likesCount', 'commentsCount', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['authorId', 'authorName', 'authorUsername', 'authorPhotoUrl', 'caption', 'mediaUrls', 'mediaType', 'location', 'audience', 'postType', 'category', 'botPost', 'botId', 'dailyKey', 'likesCount', 'commentsCount', 'shareCount', 'createdAt', 'updatedAt']);
+        incoming().keys().hasOnly(['authorId', 'authorName', 'authorUsername', 'authorPhotoUrl', 'caption', 'mediaUrls', 'mediaType', 'location', 'audience', 'postType', 'category', 'botPost', 'botId', 'dailyKey', 'likesCount', 'commentsCount', 'shareCount','viewCount','taggedUserIds', 'createdAt', 'updatedAt']);
       allow update: if isSignedIn() && isValidId(postId) &&
         isValidPost(incoming()) &&
         incoming().authorId == existing().authorId &&
         incoming().createdAt == existing().createdAt &&
         isValidTs(incoming().updatedAt) &&
         (
-          (existing().authorId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'location', 'audience', 'postType', 'category', 'likesCount', 'commentsCount', 'updatedAt'])) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'updatedAt'])) ||
+          (existing().authorId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'location', 'audience', 'postType', 'category','taggedUserIds', 'updatedAt'])) ||
+          (postAudience(existing(),request.auth.uid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) && pairedPostLike(postId)) ||
+          (postAudience(existing(),request.auth.uid) && isValidId(incoming().get('commentMutationId','')) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount','commentMutationId','updatedAt']) && pairedPostComment(postId)) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['viewCount','updatedAt']) && existing().audience=='public' && existing().authorId!=request.auth.uid && incoming().viewCount==existing().get('viewCount',0)+1 && !exists(/databases/$(database)/documents/posts/$(postId)/uniqueOpens/$(request.auth.uid)) && existsAfter(/databases/$(database)/documents/posts/$(postId)/uniqueOpens/$(request.auth.uid))) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['shareCount', 'updatedAt']) &&
-            existing().audience != 'private' && incoming().shareCount == existing().get('shareCount',0) + 1 &&
+            existing().audience != 'private' && postAudience(existing(),request.auth.uid) && incoming().shareCount == existing().get('shareCount',0) + 1 &&
             !exists(/databases/$(database)/documents/posts/$(postId)/shares/$(request.auth.uid)) &&
             existsAfter(/databases/$(database)/documents/posts/$(postId)/shares/$(request.auth.uid)))
         );
       allow delete: if isSignedIn() && isValidId(postId) && existing().authorId == request.auth.uid;
 
+      match /dailyAnalyticsViewers/{viewer} {
+        allow get: if isOwner(viewer);
+        allow create: if isOwner(viewer) && validAnalyticsMarker(postId,viewer);
+        allow update: if isOwner(viewer) && validAnalyticsMarker(postId,viewer) &&
+          incoming().dayStart > existing().dayStart;
+      }
+      match /uniqueOpens/{viewer} {
+        allow get: if isOwner(viewer);
+        allow create: if isOwner(viewer) && incoming().keys().hasOnly(['createdAt']) && incoming().createdAt==request.time &&
+          get(/databases/$(database)/documents/posts/$(postId)).data.audience=='public' &&
+          get(/databases/$(database)/documents/posts/$(postId)).data.authorId!=viewer &&
+          getAfter(/databases/$(database)/documents/posts/$(postId)).data.viewCount == get(/databases/$(database)/documents/posts/$(postId)).data.get('viewCount',0)+1;
+      }
       match /shares/{userId} {
         allow get: if isOwner(userId);
-        allow create: if isOwner(userId) && incoming().userId == userId &&
+        allow create: if isOwner(userId) && canReadPost(postId) && incoming().userId == userId &&
           incoming().keys().hasOnly(['userId','createdAt']) && incoming().createdAt == request.time &&
           get(/databases/$(database)/documents/posts/$(postId)).data.audience != 'private' &&
           getAfter(/databases/$(database)/documents/posts/$(postId)).data.shareCount ==
@@ -561,34 +748,35 @@ service cloud.firestore {
       }
 
       match /likes/{userId} {
-        allow get, list: if isSignedIn();
-        allow create: if isOwner(userId) && isValidId(userId) &&
+        allow get, list: if canReadPost(postId);
+        allow create: if isOwner(userId) && isValidId(userId) && canReadPost(postId) &&
           incoming().userId == userId && isValidTs(incoming().createdAt) &&
-          incoming().keys().hasOnly(['userId', 'createdAt']);
-        allow delete: if isOwner(userId) && isValidId(userId);
+          incoming().keys().hasOnly(['userId', 'createdAt']) && likeCounterMoved(postId,true);
+        allow delete: if isOwner(userId) && isValidId(userId) && canReadPost(postId) && likeCounterMoved(postId,false);
       }
 
       match /reactions/{userId} {
-        allow get, list: if isSignedIn();
-        allow create, update: if isOwner(userId) && isValidId(userId) &&
+        allow get, list: if canReadPost(postId);
+        allow create, update: if isOwner(userId) && isValidId(userId) && canReadPost(postId) &&
           incoming().userId == userId &&
           incoming().emoji in ['❤️', '😍', '😂', '🥹', '🔥', '👏', '💯', '✨'] &&
           isValidTs(incoming().createdAt) &&
           incoming().keys().hasOnly(['userId', 'emoji', 'actorName', 'createdAt']);
-        allow delete: if isOwner(userId) && isValidId(userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && canReadPost(postId);
       }
 
       match /comments/{commentId} {
-        allow get, list: if isSignedIn();
-        allow create: if isSignedIn() && isValidId(commentId) &&
+        allow get, list: if canReadPost(postId);
+        allow create: if canReadPost(postId) && isValidId(commentId) &&
           incoming().authorId == request.auth.uid &&
           isValidComment(incoming()) && isValidTs(incoming().createdAt) &&
           incoming().keys().hasAll(['authorId', 'authorName', 'text', 'createdAt']) &&
           incoming().keys().hasOnly(['authorId', 'authorName', 'authorPhotoUrl', 'text', 'botComment', 'botId', 'parentCommentId', 'likesCount', 'createdAt']) &&
-          incoming().get('likesCount',0) == 0;
-        allow delete: if isSignedIn() && isValidId(commentId) &&
-          (existing().authorId == request.auth.uid || get(/databases/$(database)/documents/posts/$(postId)).data.authorId == request.auth.uid);
-        allow update: if isSignedIn() && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) &&
+          incoming().get('likesCount',0) == 0 && commentCounterMoved(postId,commentId,true);
+        allow delete: if canReadPost(postId) && isValidId(commentId) &&
+          (existing().authorId == request.auth.uid || get(/databases/$(database)/documents/posts/$(postId)).data.authorId == request.auth.uid) &&
+          commentCounterMoved(postId,commentId,false);
+        allow update: if canReadPost(postId) && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) &&
           incoming().likesCount is int && incoming().likesCount >= 0 &&
           ((!exists(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)/likes/$(request.auth.uid)) &&
             existsAfter(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)/likes/$(request.auth.uid)) &&
@@ -597,12 +785,12 @@ service cloud.firestore {
             !existsAfter(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)/likes/$(request.auth.uid)) &&
             incoming().likesCount == existing().get('likesCount',0)-1));
         match /likes/{userId} {
-          allow get: if isOwner(userId);
-          allow create: if isOwner(userId) && incoming().userId == userId &&
+          allow get: if isOwner(userId) && canReadPost(postId);
+          allow create: if isOwner(userId) && canReadPost(postId) && incoming().userId == userId &&
             incoming().keys().hasOnly(['userId','createdAt']) && incoming().createdAt == request.time &&
             getAfter(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.likesCount ==
               get(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.get('likesCount',0)+1;
-          allow delete: if isOwner(userId) &&
+          allow delete: if isOwner(userId) && canReadPost(postId) &&
             getAfter(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.likesCount ==
               get(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.get('likesCount',0)-1;
         }

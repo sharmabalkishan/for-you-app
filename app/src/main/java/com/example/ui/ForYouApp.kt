@@ -100,6 +100,12 @@ import com.example.ui.screens.IndividualChatScreen
 import com.example.ui.screens.LiveGameScreen
 import com.example.ui.screens.NotificationsScreen
 import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.ProfileActions
+import com.example.ui.screens.ProfileAvatarScreen
+import com.example.ui.screens.ProfileShareScreen
+import com.example.ui.screens.ProfileConnectionsScreen
+import com.example.ui.screens.ProfileDashboardScreen
+import com.example.ui.screens.ProfileBannersScreen
 import com.example.ui.screens.ProfileSetupScreen
 import com.example.ui.screens.RequestsScreen
 import com.example.ui.screens.SearchScreen
@@ -131,6 +137,11 @@ sealed interface AppOverlay {
     data class StoryComposerV2(val repostId: String = "", val initialUri:String="", val initialVideo:Boolean=false, val textMode:Boolean=false, val autoSave:Boolean=false, val tone:Int=0,val allowReplies:Boolean=true) : AppOverlay
     data object Search : AppOverlay
     data object EditProfile : AppOverlay
+    data class ProfileAvatar(val uid:String):AppOverlay
+    data class ProfileShare(val uid:String):AppOverlay
+    data class ProfileConnections(val uid:String,val kind:String):AppOverlay
+    data object ProfileDashboard:AppOverlay
+    data object ProfileBanners:AppOverlay
     data object Settings : AppOverlay
     data object Notifications : AppOverlay
     data object ChatInbox : AppOverlay
@@ -156,6 +167,11 @@ private val overlayStackSaver = listSaver<SnapshotStateList<AppOverlay>, String>
             is AppOverlay.StoryComposerV2 -> j.put("kind","composer").put("id",route.repostId).put("uri",route.initialUri).put("video",route.initialVideo).put("textMode",route.textMode).put("autoSave",route.autoSave).put("tone",route.tone).put("allowReplies",route.allowReplies)
             AppOverlay.Search -> j.put("kind","search")
             AppOverlay.EditProfile -> j.put("kind","edit")
+            is AppOverlay.ProfileAvatar -> j.put("kind","avatar").put("id",route.uid)
+            is AppOverlay.ProfileShare -> j.put("kind","profileShare").put("id",route.uid)
+            is AppOverlay.ProfileConnections -> j.put("kind","connections").put("id",route.uid).put("list",route.kind)
+            AppOverlay.ProfileDashboard -> j.put("kind","dashboard")
+            AppOverlay.ProfileBanners -> j.put("kind","banners")
             AppOverlay.Settings -> j.put("kind","settings")
             AppOverlay.Notifications -> j.put("kind","notifications")
             AppOverlay.ChatInbox -> j.put("kind","chatInbox")
@@ -180,6 +196,11 @@ private val overlayStackSaver = listSaver<SnapshotStateList<AppOverlay>, String>
                 "composer" -> AppOverlay.StoryComposerV2(j.optString("id"),j.optString("uri"),j.optBoolean("video"),j.optBoolean("textMode"),j.optBoolean("autoSave"),j.optInt("tone"),j.optBoolean("allowReplies",true))
                 "search" -> AppOverlay.Search
                 "edit" -> AppOverlay.EditProfile
+                "avatar" -> AppOverlay.ProfileAvatar(j.getString("id"))
+                "profileShare" -> AppOverlay.ProfileShare(j.getString("id"))
+                "connections" -> AppOverlay.ProfileConnections(j.getString("id"),j.getString("list"))
+                "dashboard" -> AppOverlay.ProfileDashboard
+                "banners" -> AppOverlay.ProfileBanners
                 "settings" -> AppOverlay.Settings
                 "notifications" -> AppOverlay.Notifications
                 "chatInbox" -> AppOverlay.ChatInbox
@@ -478,6 +499,7 @@ private fun ForYouMainShell(
             backStack.add(AppOverlay.PostDetail(link.postId))
         }
         if(link.storyId.isNotBlank()) backStack.add(AppOverlay.StoryViewerV2(listOf(link.storyId),0))
+        if(link.profileUid.isNotBlank()){if(link.profileUid==me.userId){backStack.clear();currentTab=MainTab.PROFILE}else backStack.add(AppOverlay.FriendProfile(link.profileUid))}
         onConsumeDeepLink()
     }
 
@@ -503,6 +525,9 @@ private fun ForYouMainShell(
         }
     }
 
+    val openProfile:(String)->Unit={uid->if(uid==me.userId){backStack.clear();currentTab=MainTab.PROFILE}else push(AppOverlay.FriendProfile(uid))}
+    val profileActions=ProfileActions(onBack=pop,onEdit={push(AppOverlay.EditProfile)},onSettings={push(AppOverlay.Settings)},onCreate={push(AppOverlay.StoryCamera)},onPost={push(AppOverlay.PostDetail(it))},onAvatar={push(AppOverlay.ProfileAvatar(it))},onConnections={uid,kind->push(AppOverlay.ProfileConnections(uid,kind))},onShare={push(AppOverlay.ProfileShare(it))},onDashboard={push(AppOverlay.ProfileDashboard)},onBanners={push(AppOverlay.ProfileBanners)},onProfile=openProfile,onStory={items->push(AppOverlay.StoryViewerV2(items.map{it.id},0,items.map{it.authorId}))},onLegacyStory={items->push(AppOverlay.StoryViewer(items,0))})
+    val selectMainTab:(MainTab)->Unit={tab->if(tab==MainTab.CREATE)push(AppOverlay.StoryCamera)else{currentTab=tab;if(tab==MainTab.HOME){viewModel.refreshHome();scope.launch{homeListState.scrollToItem(0)}}}}
     val openDirectChat: (String, String) -> Unit = { targetUid, _ ->
         val friendUids = viewModel.friendUidsFrom(friendships)
         scope.launch {
@@ -604,11 +629,17 @@ private fun ForYouMainShell(
                         onBack = pop
                     )
 
+                    is AppOverlay.ProfileAvatar -> ProfileAvatarScreen(overlay.uid,me,viewModel,pop,{push(AppOverlay.EditProfile)},{push(AppOverlay.StoryCamera)})
+                    is AppOverlay.ProfileShare -> ProfileShareScreen(overlay.uid,me,viewModel,pop)
+                    is AppOverlay.ProfileConnections -> ProfileConnectionsScreen(overlay.uid,overlay.kind,me,viewModel,pop,openProfile)
+                    AppOverlay.ProfileDashboard -> ProfileDashboardScreen(me,viewModel,pop)
+                    AppOverlay.ProfileBanners -> ProfileBannersScreen(me,viewModel,pop)
                     is AppOverlay.Settings -> SettingsScreen(
                         viewModel = viewModel,
                         me = me,
                         onBack = pop,
-                        onLoggedOut = onSignedOut
+                        onLoggedOut = onSignedOut,
+                        onOpenPost={push(AppOverlay.PostDetail(it))}
                     )
 
                     is AppOverlay.Notifications -> NotificationsScreen(
@@ -687,7 +718,7 @@ private fun ForYouMainShell(
                         userId = overlay.userId,
                         me = me,
                         viewModel = viewModel,
-                        onBack = pop,
+                        actions = profileActions,
                         onMessage = openDirectChat,
                         onPlayGame = { targetUid, targetName ->
                             val friendUids = viewModel.friendUidsFrom(friendships)
@@ -730,7 +761,7 @@ private fun ForYouMainShell(
                         MainNavRail(
                             currentTab = currentTab,
                             pendingRequestsCount = pendingRequests,
-                            onSelectTab = { if (it == MainTab.CREATE) showFeedCreatePicker = true else currentTab = it }
+                            onSelectTab = selectMainTab
                         )
                     }
 
@@ -753,7 +784,7 @@ private fun ForYouMainShell(
                                     profilePhotoUrl = me.photoUrl,
                                     currentTab = currentTab,
                                     pendingRequestsCount = pendingRequests,
-                                    onSelectTab = { if (it == MainTab.CREATE) showFeedCreatePicker = true else currentTab = it }
+                                    onSelectTab = selectMainTab
                                 )
                             }
                         },
@@ -837,14 +868,7 @@ private fun ForYouMainShell(
                                             me = me
                                         )
 
-                                        MainTab.PROFILE -> ProfileScreen(
-                                            viewModel = viewModel,
-                                            me = me,
-                                            onEditProfile = { push(AppOverlay.EditProfile) },
-                                            onOpenSettings = { push(AppOverlay.Settings) },
-                                            onCreatePost = { push(AppOverlay.CreatePost) },
-                                            onOpenPost = { id -> push(AppOverlay.PostDetail(id)) }
-                                        )
+                                        MainTab.PROFILE -> ProfileScreen(viewModel,me,profileActions)
                                     }
                                 }
                             }

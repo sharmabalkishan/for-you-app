@@ -40,6 +40,10 @@
       {
         "source": "/story/**",
         "destination": "/story.html"
+      },
+      {
+        "source": "/profile/**",
+        "destination": "/profile.html"
       }
     ]
   }

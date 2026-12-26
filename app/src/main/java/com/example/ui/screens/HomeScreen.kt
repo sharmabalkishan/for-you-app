@@ -117,6 +117,13 @@ import com.example.ui.theme.SoftLovePrimaryPink
 import com.example.ui.theme.SoftLoveSecondaryText
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.core.ProfileAnalyticsPolicy
+import com.example.data.repository.ProfileAnalyticsRepository
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -147,18 +154,18 @@ fun HomeScreen(
     val savedIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
     val hiddenIds by viewModel.hiddenPostIdsState.collectAsStateWithLifecycle()
     val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
+    val feedFriends by viewModel.feedFriendIdsState.collectAsStateWithLifecycle()
     val directory by viewModel.directoryState.collectAsStateWithLifecycle()
     val blockedUsers by viewModel.blockedUsersState.collectAsStateWithLifecycle()
 
     var openedPost by remember { mutableStateOf<Post?>(null) }
 
-    LaunchedEffect(openPostId, postsState, friendships) {
+    LaunchedEffect(openPostId, postsState, feedFriends) {
         val requestedId = openPostId ?: return@LaunchedEffect
         val loadedPosts = (postsState as? UiState.Success)?.data ?: return@LaunchedEffect
-        val friendIds = viewModel.friendUidsFrom(friendships)
         val match = loadedPosts.firstOrNull { it.id == requestedId &&
             FeedMediaPolicy.hasSupportedMedia(it.mediaType, it.mediaUrls) &&
-            (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in friendIds)) }
+            (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in feedFriends)) }
         if (match != null) {
             openedPost = match
             onPostOpened()
@@ -257,12 +264,12 @@ fun HomeScreen(
     fun addStory() = storyPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
 
     var selectedHashtag by rememberSaveable { mutableStateOf<String?>(null) }
-    val filteredPosts = remember(postsState, hiddenIds, blockedUids, friendUids, me.userId, clipsOnly, selectedHashtag) {
+    val filteredPosts = remember(postsState, hiddenIds, blockedUids, feedFriends, me.userId, clipsOnly, selectedHashtag) {
         (postsState as? UiState.Success)?.data.orEmpty().filter { post ->
             FeedMediaPolicy.hasSupportedMedia(post.mediaType, post.mediaUrls) &&
                 post.id !in hiddenIds && post.authorId !in blockedUids &&
                 (post.authorId == me.userId || post.audience == "public" ||
-                    (post.audience == "friends" && post.authorId in friendUids)) &&
+                    (post.audience == "friends" && post.authorId in feedFriends)) &&
                 (!clipsOnly || post.mediaType == "video") && (selectedHashtag == null ||
                     Regex("#[\\p{L}\\p{N}_]+").findAll(post.caption).any { it.value.equals(selectedHashtag, true) })
         }.distinctBy { it.id }
@@ -280,6 +287,28 @@ fun HomeScreen(
     }
     val mediaObscured = openedPost != null || commentTargetPost != null || shareTargetPost != null ||
         deleteTargetPost != null || reportTargetPost != null || storyCaptionDialogUri != null
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val lifecycleState by lifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    val analytics = remember(viewModel) { ProfileAnalyticsRepository(viewModel.socialRepo.firestoreDb) }
+    val eligible = remember(filteredPosts, me.userId) {
+        filteredPosts.filter { it.audience == "public" && it.authorId != me.userId }.associateBy { it.id }
+    }
+    // Stay on a visible card for one second; don't record a quick fling or background app.
+    LaunchedEffect(listState, eligible, me.userId, mediaObscured, lifecycleState) {
+        if (mediaObscured || lifecycleState != Lifecycle.State.RESUMED) return@LaunchedEffect
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            layout.visibleItemsInfo.mapNotNull { item ->
+                (item.key as? String)?.takeIf { it in eligible &&
+                    ProfileAnalyticsPolicy.qualifies(item.offset, item.size, layout.viewportStartOffset, layout.viewportEndOffset) }
+            }.toSet()
+        }.distinctUntilChanged().collectLatest { visible ->
+            delay(ProfileAnalyticsPolicy.DWELL_MS)
+            if (lifecycle.currentState == Lifecycle.State.RESUMED) visible.forEach { id ->
+                eligible[id]?.let { analytics.record(me.userId, it) }
+            }
+        }
+    }
 
     PullToRefreshBox(
         isRefreshing = refreshing,
@@ -344,19 +373,6 @@ fun HomeScreen(
                         }
                     }
                     HorizontalDivider(color = Color(0xFFF0EDE9))
-                }
-            }
-            item(key = "feed_refresh") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (refreshing) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    TextButton(onClick = viewModel::refreshHome, enabled = !refreshing,
-                        modifier = Modifier.testTag("feed_refresh_button")) {
-                        Text(if (refreshing) "Refreshing…" else "Refresh")
-                    }
                 }
             }
             if (!clipsOnly && storyError != null) item(key = "story_error") {
@@ -1332,6 +1348,9 @@ internal fun PostShareSheet(post: Post, me: UserProfile, viewModel: MainViewMode
     val followRepo = remember(viewModel) { com.example.data.repository.FollowRepository(viewModel.socialRepo.firestoreDb) }
     val followingFlow = remember(me.userId) { followRepo.ids(me.userId, "following") }
     val follows by followingFlow.collectAsStateWithLifecycle(initialValue = null)
+    val profileRepo=remember(viewModel){com.example.data.repository.ProfileRepository(viewModel.socialRepo.firestoreDb)}
+    val repostFlow=remember(me.userId){profileRepo.repostIds(me.userId)}
+    val reposted by repostFlow.collectAsStateWithLifecycle(initialValue=null)
         var query by remember(post.id) { mutableStateOf("") }
         var sending by remember(post.id) { mutableStateOf(false) }
         val chats by viewModel.chatsState.collectAsStateWithLifecycle()
@@ -1367,6 +1386,7 @@ internal fun PostShareSheet(post: Post, me: UserProfile, viewModel: MainViewMode
                         }
                     }
                 }
+                if(post.audience=="public")TextButton(enabled=!sending&&reposted!=null,onClick={sending=true;scope.launch{profileRepo.toggleRepost(me.userId,post).onSuccess{viewModel.showToast(if(post.id in reposted.orEmpty())"Repost removed" else "Reposted to profile");onDismiss()}.onFailure{viewModel.showToast(it.message?:"Could not repost")};sending=false}}){Text(if(post.id in reposted.orEmpty())"Remove repost" else "Repost to profile")}
                 TextButton(onClick = {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("For You Post", url)); viewModel.showToast("Link copied")

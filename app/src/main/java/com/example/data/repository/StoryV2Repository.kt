@@ -46,6 +46,18 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
                 .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
         }
     }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeForProfile(viewer:String,author:String,isFriend:Boolean):Flow<List<StoryV2>> {
+        val base=active().whereEqualTo("authorId",author)
+        if(viewer==author)return base.orderBy("expiresAt",Query.Direction.DESCENDING).limit(60).liveStories()
+        val public=base.whereEqualTo("audience","public").orderBy("expiresAt",Query.Direction.DESCENDING).limit(20).liveStories()
+        if(!isFriend)return public
+        val friends=base.whereEqualTo("audience","followers").orderBy("expiresAt",Query.Direction.DESCENDING).limit(20).liveStories()
+        val close=db.collection("users").document(author).collection("closeFriends").document(viewer).snapshots().flatMapLatest{member->
+            if(member.exists())base.whereEqualTo("audience","close_friends").orderBy("expiresAt",Query.Direction.DESCENDING).limit(20).liveStories() else flowOf(emptyList())
+        }
+        return combine(public,friends,close){a,b,c->(a+b+c).distinctBy{it.id}.sortedByDescending{it.createdAt?.seconds?:0}}
+    }
     fun observeStory(id: String): Flow<StoryV2?> = stories.document(id).snapshots().map {
         if (it.exists()) it.toObject(StoryV2::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) else null
     }.catch { e -> if (e is CancellationException) throw e; emit(null) }
