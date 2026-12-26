@@ -154,18 +154,18 @@ fun HomeScreen(
     val savedIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
     val hiddenIds by viewModel.hiddenPostIdsState.collectAsStateWithLifecycle()
     val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
+    val feedFriends by viewModel.feedFriendIdsState.collectAsStateWithLifecycle()
     val directory by viewModel.directoryState.collectAsStateWithLifecycle()
     val blockedUsers by viewModel.blockedUsersState.collectAsStateWithLifecycle()
 
     var openedPost by remember { mutableStateOf<Post?>(null) }
 
-    LaunchedEffect(openPostId, postsState, friendships) {
+    LaunchedEffect(openPostId, postsState, feedFriends) {
         val requestedId = openPostId ?: return@LaunchedEffect
         val loadedPosts = (postsState as? UiState.Success)?.data ?: return@LaunchedEffect
-        val friendIds = viewModel.friendUidsFrom(friendships)
         val match = loadedPosts.firstOrNull { it.id == requestedId &&
             FeedMediaPolicy.hasSupportedMedia(it.mediaType, it.mediaUrls) &&
-            (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in friendIds)) }
+            (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in feedFriends)) }
         if (match != null) {
             openedPost = match
             onPostOpened()
@@ -264,12 +264,12 @@ fun HomeScreen(
     fun addStory() = storyPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
 
     var selectedHashtag by rememberSaveable { mutableStateOf<String?>(null) }
-    val filteredPosts = remember(postsState, hiddenIds, blockedUids, friendUids, me.userId, clipsOnly, selectedHashtag) {
+    val filteredPosts = remember(postsState, hiddenIds, blockedUids, feedFriends, me.userId, clipsOnly, selectedHashtag) {
         (postsState as? UiState.Success)?.data.orEmpty().filter { post ->
             FeedMediaPolicy.hasSupportedMedia(post.mediaType, post.mediaUrls) &&
                 post.id !in hiddenIds && post.authorId !in blockedUids &&
                 (post.authorId == me.userId || post.audience == "public" ||
-                    (post.audience == "friends" && post.authorId in friendUids)) &&
+                    (post.audience == "friends" && post.authorId in feedFriends)) &&
                 (!clipsOnly || post.mediaType == "video") && (selectedHashtag == null ||
                     Regex("#[\\p{L}\\p{N}_]+").findAll(post.caption).any { it.value.equals(selectedHashtag, true) })
         }.distinctBy { it.id }

@@ -43,6 +43,7 @@ fun PostDetailScreen(postId: String, me: UserProfile, viewModel: MainViewModel, 
     }
     val state by source.collectAsStateWithLifecycle(initialValue = UiState.Loading)
     val friends by viewModel.friendshipsState.collectAsStateWithLifecycle()
+    val feedFriends by viewModel.feedFriendIdsState.collectAsStateWithLifecycle()
     val blocked by viewModel.blockedUsersState.collectAsStateWithLifecycle()
     val saved by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
     val directory by viewModel.directoryState.collectAsStateWithLifecycle()
@@ -55,7 +56,7 @@ fun PostDetailScreen(postId: String, me: UserProfile, viewModel: MainViewModel, 
     val v2Stories by v2Source.collectAsStateWithLifecycle(initialValue = emptyList())
     val post = (state as? UiState.Success)?.data?.takeIf {
         it.authorId !in blocked.map { b -> b.blockedUid } &&
-        (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in friendIds))
+        (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in feedFriends))
     }
     val analytics = remember(viewModel){com.example.data.repository.ProfileAnalyticsRepository(viewModel.socialRepo.firestoreDb)}
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current

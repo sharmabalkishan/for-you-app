@@ -225,8 +225,7 @@ fun SettingsScreen(
     val feedState by viewModel.feedPostsState.collectAsStateWithLifecycle()
     val savedPostIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
     val likedPostIds by viewModel.likedPostIdsState.collectAsStateWithLifecycle()
-    val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
-    val friendIds = viewModel.friendUidsFrom(friendships)
+    val friendIds by viewModel.feedFriendIdsState.collectAsStateWithLifecycle()
     val availablePosts = (feedState as? UiState.Success)?.data.orEmpty().filter {
         it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in friendIds)
     }

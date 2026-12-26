@@ -62,7 +62,9 @@ class ProfileRepository(private val db:FirebaseFirestore){
     }
     fun observeTagged(uid:String,viewer:String):Flow<List<Post>>{
         val base=db.collection("posts").whereArrayContains("taggedUserIds",uid)
-        return combine(readPosts(base.whereEqualTo("audience","public")),readPosts(base.whereEqualTo("audience","friends")),readPosts(base.whereEqualTo("authorId",viewer))){a,b,c->(a+b+c).distinctBy{it.id}}
+        // Friends-only tagged media is already supplied by the verified friend-scoped feed.
+        // Never issue an unrestricted friends-only query from the profile tab.
+        return combine(readPosts(base.whereEqualTo("audience","public")),readPosts(base.whereEqualTo("authorId",viewer))){a,b->(a+b).distinctBy{it.id}}
     }
     fun repostIds(uid:String):Flow<Set<String>?> = user(uid).collection("reposts").snapshots().map{it.documents.map{d->d.id}.toSet() as Set<String>?}.catch{if(it is CancellationException)throw it;emit(null)}
     suspend fun toggleRepost(uid:String,post:Post):Result<Unit> = safe{

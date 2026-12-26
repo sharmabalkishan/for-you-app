@@ -95,7 +95,7 @@ class MainViewModel(
         _refreshing.value = true
         viewModelScope.launch {
             try {
-                socialRepo.refreshHome(currentUserId)
+                socialRepo.refreshHome(currentUserId, feedFriendIdsState.value)
                 (profileState.value as? UiState.Success)?.data?.let(::ensureDailyBotShayari)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { showToast("Could not refresh: check your connection.") }
@@ -116,16 +116,24 @@ class MainViewModel(
             socialRepo.observeFriendships(currentUserId).catch { Log.w("MainVM", "Friendships listener", it) }
         }.toSafeStateFlow("Friendships", emptyList())
 
+    val blockedUsersState: StateFlow<List<BlockedUser>> =
+        socialRepo.observeBlockedUsers(currentUserId).toSafeStateFlow("BlockedUsers", emptyList())
+
+    val feedFriendIdsState: StateFlow<Set<String>> =
+        combine(friendshipsState, friendRequestsState, blockedUsersState) { edges, requests, blocked ->
+            com.example.core.FeedAccessPolicy.verifiedFriends(currentUserId,edges,requests,blocked.map{it.blockedUid}.toSet())
+        }.distinctUntilChanged().toSafeStateFlow("FeedFriends", emptySet())
+
+    val myPostsState: StateFlow<List<Post>> =
+        refreshGeneration.flatMapLatest { socialRepo.observeMyPosts(currentUserId) }.toSafeStateFlow("MyPosts", emptyList())
+
     val feedPostsState: StateFlow<UiState<List<Post>>> =
         refreshGeneration.flatMapLatest {
-            combine(socialRepo.observePublicAndFriendsPosts(), socialRepo.observeMyPosts(currentUserId)) { shared, mine ->
-                (shared + mine).distinctBy { it.id }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            combine(socialRepo.observePublicPosts(), feedFriendIdsState.flatMapLatest { socialRepo.observeFriendsPosts(it) }, myPostsState) { publicPosts, friends, mine ->
+                (publicPosts + friends + mine).distinctBy { it.id }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
             }.map<List<Post>, UiState<List<Post>>> { UiState.Success(it) }
                 .catch { emit(UiState.Error(it.localizedMessage ?: "Could not load posts")) }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
-
-    val myPostsState: StateFlow<List<Post>> =
-        socialRepo.observeMyPosts(currentUserId).toSafeStateFlow("MyPosts", emptyList())
 
     private val _storyError = MutableStateFlow<String?>(null)
     val storyError = _storyError.asStateFlow()
@@ -145,8 +153,7 @@ class MainViewModel(
         refreshGeneration.flatMapLatest { socialRepo.observeSavedPostIds(currentUserId) }.toSafeStateFlow("SavedPosts", emptySet())
 
     val likedPostIdsState: StateFlow<Set<String>> =
-        combine(feedPostsState, friendshipsState) { state, friends ->
-            val uids = friendUidsFrom(friends)
+        combine(feedPostsState, feedFriendIdsState) { state, uids ->
             (state as? UiState.Success)?.data.orEmpty().filter {
                 it.authorId == currentUserId || it.audience == "public" || (it.audience == "friends" && it.authorId in uids)
             }.map { it.id }.toSet()
@@ -165,9 +172,6 @@ class MainViewModel(
 
     val incomingCallsState: StateFlow<List<CallSession>> =
         callRepo.observeIncomingCalls(currentUserId).toSafeStateFlow("IncomingCalls", emptyList())
-
-    val blockedUsersState: StateFlow<List<BlockedUser>> =
-        socialRepo.observeBlockedUsers(currentUserId).toSafeStateFlow("BlockedUsers", emptyList())
 
     val favoriteMemesState: StateFlow<List<FavoriteMeme>> =
         socialRepo.observeFavoriteMemes(currentUserId).toSafeStateFlow("FavoriteMemes", emptyList())

@@ -82,9 +82,10 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
         val older=oldStories.filter{it.expiresAtMillis>fresh}
         when{valid.isNotEmpty()->actions.onStory(valid);older.isNotEmpty()->actions.onLegacyStory(older);storyState is UiState.Loading->vm.showToast("Loading stories. Try again in a moment.");else->actions.onAvatar(uid)}
     }
+    val feedFriends by vm.feedFriendIdsState.collectAsStateWithLifecycle()
     fun canSee(post:Post):Boolean=post.authorId !in blockedIds&&FeedMediaPolicy.hasSupportedMedia(post.mediaType,post.mediaUrls)&&
-        (post.authorId==me.userId||post.audience=="public"||(post.audience=="friends"&&post.authorId in friends))
-    val authoredFlow=remember(uid,me.userId,friends){repo.observeProfilePosts(me.userId,uid,uid in friends)}
+        (post.authorId==me.userId||post.audience=="public"||(post.audience=="friends"&&post.authorId in feedFriends))
+    val authoredFlow=remember(uid,me.userId,feedFriends){repo.observeProfilePosts(me.userId,uid,uid in feedFriends)}
     val directPosts by authoredFlow.collectAsStateWithLifecycle(initialValue=emptyList())
     val authored=(source+directPosts).filter{it.authorId==uid&&canSee(it)}.distinctBy{it.id}.sortedByDescending{it.createdAt?.seconds?:0}
     val repostFlow=remember(uid){repo.observeReposts(uid)}

@@ -23,6 +23,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
@@ -464,14 +465,26 @@ class SocialRepository(
 
     // --- Posts, Likes, Comments, Saved/Hidden ---
 
-    fun observePublicAndFriendsPosts(): Flow<List<Post>> =
-        db.collection("posts")
-            .whereIn("audience", listOf("public", "friends"))
-            .snapshots()
-            .map { snap ->
+    fun observePublicPosts(): Flow<List<Post>> =
+        db.collection("posts").whereEqualTo("audience","public").snapshots().map { snap ->
+            snap.toObjects(Post::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+
+    private fun friendPostQuery(author: String): Query =
+        db.collection("posts").whereEqualTo("audience","friends").whereEqualTo("authorId",author)
+
+    // Query each verified author separately so a revoked/blocked relationship
+    // cannot cause every friend's feed (or the public feed) to disappear.
+    fun observeFriendsPosts(authors: Set<String>): Flow<List<Post>> =
+        if(authors.isEmpty()) flowOf(emptyList()) else combine(authors.sorted().map { uid ->
+            friendPostQuery(uid).snapshots().map { snap ->
                 snap.toObjects(Post::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            }.catch { error ->
+                if(error is CancellationException) throw error
+                if((error as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) emit(emptyList())
+                else throw error
             }
+        }) { groups -> groups.flatMap { it } }
 
     fun observeMyPosts(userId: String): Flow<List<Post>> =
         db.collection("posts")
@@ -560,6 +573,7 @@ class SocialRepository(
         db.collection("posts").document(postId).collection("likes")
             .snapshots()
             .map { snap -> snap.documents.map { it.id }.toSet() }
+            .catch { if(it is CancellationException) throw it; emit(emptySet()) }
 
     suspend fun toggleLike(post: Post, me: UserProfile, currentlyLiked: Boolean): Result<Boolean> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
@@ -628,6 +642,7 @@ class SocialRepository(
             .map { snap -> snap.documents.mapNotNull { doc ->
                 (doc.getString("emoji")?.let { doc.id to it })
             }.toMap() }
+            .catch { if(it is CancellationException) throw it; emit(emptyMap()) }
 
     suspend fun reactToPost(post: Post, me: UserProfile, emoji: String?): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
@@ -715,7 +730,7 @@ class SocialRepository(
                 check(pd.getString("authorId") == uid || cd.getString("authorId") == uid)
                 tx.delete(comment)
                 tx.update(post, mapOf("commentsCount" to ((pd.getLong("commentsCount") ?: 0L) - 1L).coerceAtLeast(0L),
-                    "updatedAt" to FieldValue.serverTimestamp()))
+                    "commentMutationId" to commentId, "updatedAt" to FieldValue.serverTimestamp()))
                 Unit
             }.await()
             Result.success(Unit)
@@ -731,7 +746,7 @@ class SocialRepository(
             .snapshots()
             .map { snap ->
                 snap.toObjects(PostComment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }
+            }.catch { if(it is CancellationException) throw it; emit(emptyList()) }
 
     suspend fun addComment(
         post: Post,
@@ -744,8 +759,8 @@ class SocialRepository(
         if (clean.isBlank()) return Result.failure(IllegalArgumentException("Comment cannot be empty."))
         return try {
             val postRef = db.collection("posts").document(post.id)
-            val batch = db.batch()
-            batch.set(postRef.collection("comments").document(),
+            val commentRef = postRef.collection("comments").document()
+            PostCommentWrites.create(db, postRef, commentRef,
                 mapOf(
                     "authorId" to uid,
                     "authorName" to me.fullName.take(80),
@@ -757,8 +772,6 @@ class SocialRepository(
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
-            batch.update(postRef, mapOf("commentsCount" to FieldValue.increment(1L), "updatedAt" to FieldValue.serverTimestamp()))
-            batch.commit().await()
             if (post.authorId != uid) {
                 sendNotification(
                     recipientId = post.authorId,
@@ -789,13 +802,14 @@ class SocialRepository(
         return combine(postIds.map { postId ->
             db.collection("posts").document(postId).collection("likes").document(userId)
                 .snapshots().map { if (it.exists()) postId else null }
+                .catch { if(it is CancellationException) throw it; emit(null) }
         }) { values -> values.filterNotNull().toSet() }
     }
 
-    suspend fun refreshHome(userId: String) {
+    suspend fun refreshHome(userId: String, friendAuthors: Set<String>) {
         kotlinx.coroutines.coroutineScope {
             val queries = listOf(
-                db.collection("posts").whereIn("audience", listOf("public", "friends")),
+                db.collection("posts").whereEqualTo("audience", "public"),
                 db.collection("posts").whereEqualTo("authorId", userId),
                 db.collection("stories").whereIn("audience", listOf("public", "friends")),
                 db.collection("friendships").whereArrayContains("participantUids", userId),
@@ -804,6 +818,11 @@ class SocialRepository(
                 db.collection("users").document(userId).collection("hiddenPosts")
             )
             queries.map { query -> async { query.get(Source.SERVER).await() } }.forEach { it.await() }
+            // Revocation can race the already-observed friend state. Do not fail the public refresh.
+            for (author in friendAuthors.sorted()) {
+                try { friendPostQuery(author).get(Source.SERVER).await() }
+                catch (e: FirebaseFirestoreException) { if(e.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) throw e }
+            }
         }
     }
 
