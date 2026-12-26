@@ -1328,3 +1328,21 @@ test("New follower-only stories and highlights use paired follows without wideni
   await assertFails(b.doc("storyHighlightsV2/follow_highlight").get());
   await assertSucceeds(a.doc("storiesV2/follow_story").get());
 });
+
+test("Follower-only story DM payload allows authorized cards and rejects forged or unrelated fields",async()=>{
+  const data=v2Story(ALICE,"followers_only");
+  const a=testEnv.authenticatedContext(ALICE).firestore(),b=testEnv.authenticatedContext(BOB).firestore();
+  const ac=[ALICE,CHARLIE].sort().join("_"),ab=[ALICE,BOB].sort().join("_");
+  await testEnv.withSecurityRulesDisabled(async ctx=>{
+    const db=ctx.firestore();
+    await db.doc("storiesV2/follow_share").set(data);
+    await db.doc("users/"+BOB+"/following/"+ALICE).set({createdAt:pastTs()});
+    await db.doc("users/"+ALICE+"/followers/"+BOB).set({createdAt:pastTs()});
+    for(const [id,peer] of [[ab,BOB],[ac,CHARLIE]])await db.doc("chats/"+id).set({participantUids:[ALICE,peer],theme:"Soft Love",status:"active",createdAt:pastTs(),updatedAt:pastTs()});
+  });
+  const card=(id,sender,receiver,type="story_share")=>({messageId:id,senderId:sender,receiverId:receiver,participantUids:[sender,receiver],type,text:"Hello",createdAt:pastTs(),deliveredBy:[sender],readBy:[sender],storyShare:{storyId:"follow_share",storyAuthorId:ALICE,storyAuthorName:"",storyExpiresAt:data.expiresAt,audience:"followers_only"}});
+  await assertSucceeds(a.doc("chats/"+ab+"/messages/authorized").set(card("authorized",ALICE,BOB)));
+  await assertSucceeds(b.doc("chats/"+ab+"/messages/reply").set(card("reply",BOB,ALICE,"story_reply")));
+  await assertFails(a.doc("chats/"+ac+"/messages/unauthorized").set(card("unauthorized",ALICE,CHARLIE)));
+  await assertFails(a.doc("chats/"+ab+"/messages/bad").set({...card("bad",ALICE,BOB),mediaUrl:"https://example.com/private"}));
+});

@@ -887,10 +887,10 @@ service cloud.firestore {
     }
     function v2Audience(s,uid) {
       return s.authorId == uid || s.audience == 'public' ||
-        (s.audience == 'followers_only' && v2Follower(s.authorId,uid)) ||
         (s.audience == 'followers' && v2Friend(s.authorId,uid)) ||
         (s.audience == 'close_friends' && v2Friend(s.authorId,uid) &&
-         exists(/databases/$(database)/documents/users/$(s.authorId)/closeFriends/$(uid)));
+         exists(/databases/$(database)/documents/users/$(s.authorId)/closeFriends/$(uid))) ||
+        (s.audience == 'followers_only' && v2Follower(s.authorId,uid));
     }
     function v2Live(s) {
       return s.state == 'active' && s.expiresAt is timestamp && s.expiresAt > request.time;
@@ -1094,16 +1094,24 @@ service cloud.firestore {
         isValidId(s.storyId) && isValidId(s.storyAuthorId) && s.storyAuthorName == '' &&
         s.storyExpiresAt is timestamp && s.audience in ['public','followers','followers_only','close_friends'];
     }
-    function canCreateStoryMessage(chatId,messageId,m) {
+    // Story messages have a narrower wire format than generic media/chat messages.
+    // Validate the actual payload without evaluating unrelated optional fields;
+    // the general validator + audience checks exceeded Firestore's expression limit.
+    function validStoryChatMessage(m) {
+      return m.keys().hasAll(['messageId','senderId','receiverId','participantUids','type','text','storyShare','createdAt']) &&
+        m.keys().hasOnly(['messageId','senderId','receiverId','participantUids','type','text','storyShare','createdAt','deliveredBy','readBy']) &&
+        isValidId(m.senderId) && isValidId(m.receiverId) && isValidId(m.messageId) &&
+        m.participantUids is list && m.participantUids.size()==2 &&
+        m.text is string && m.text.size()<=2000 &&
+        validStoryMessage(m.storyShare) && isValidTs(m.createdAt) &&
+        (!('deliveredBy' in m) || (m.deliveredBy is list && m.deliveredBy.size()<=2 && m.participantUids.hasAll(m.deliveredBy))) &&
+        (!('readBy' in m) || (m.readBy is list && m.readBy.size()<=2 && m.participantUids.hasAll(m.readBy)));
+    }
+    function canCreateStoryMessage(messageId,m) {
       let s = get(/databases/$(database)/documents/storiesV2/$(m.storyShare.storyId)).data;
-      let chat = getAfter(/databases/$(database)/documents/chats/$(chatId)).data;
-      return m.messageId == messageId && m.senderId == request.auth.uid &&
-        m.receiverId != m.senderId && m.receiverId in chat.participantUids && m.senderId in chat.participantUids &&
-        m.participantUids.toSet() == chat.participantUids.toSet() &&
-        v2Live(s) && v2Audience(s,m.senderId) &&
-        !exists(/databases/$(database)/documents/users/$(s.authorId)/blockedUsers/$(m.senderId)) &&
+      return m.messageId == messageId && v2CanRead(s,m.senderId) &&
         s.authorId == m.storyShare.storyAuthorId && s.expiresAt == m.storyShare.storyExpiresAt && s.audience == m.storyShare.audience &&
-        ((m.type == 'story_reply' && m.receiverId == s.authorId && (!('allowReplies' in s) || s.allowReplies == true)) ||
+        ((m.type == 'story_reply' && m.receiverId == s.authorId && s.get('allowReplies',true)==true) ||
          (m.type == 'story_share' && s.allowShare == true && v2CanRead(s,m.receiverId)));
     }
 
@@ -1193,14 +1201,18 @@ service cloud.firestore {
           request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantUids;
         allow list: if isSignedIn() &&
           request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantUids;
-        allow create: if isSignedIn() && isValidId(messageId) &&
+        allow create: if isSignedIn() && incoming().type in ['story_reply','story_share'] &&
+          incoming().senderId==request.auth.uid && validStoryChatMessage(incoming()) &&
+          canSendInChat(chatId,incoming()) &&
+          !exists(/databases/$(database)/documents/users/$(incoming().receiverId)/blockedUsers/$(request.auth.uid)) &&
+          canCreateStoryMessage(messageId,incoming());
+        allow create: if isSignedIn() && !(incoming().type in ['story_reply','story_share']) && isValidId(messageId) &&
           incoming().senderId == request.auth.uid &&
           request.auth.uid in incoming().participantUids &&
           canSendInChat(chatId,incoming()) &&
           (!('receiverId' in incoming()) || incoming().receiverId == '' || !exists(/databases/$(database)/documents/users/$(incoming().receiverId)/blockedUsers/$(request.auth.uid))) &&
           isValidChatMessage(incoming()) &&
           (incoming().type != 'shared_post' || canCreateSharedPost(chatId, messageId, incoming())) &&
-          (!(incoming().type in ['story_reply','story_share']) || canCreateStoryMessage(chatId,messageId,incoming())) &&
           isValidTs(incoming().createdAt) &&
           incoming().keys().hasAll(['senderId', 'participantUids', 'type', 'text', 'createdAt']) &&
           incoming().keys().hasOnly(['senderId', 'receiverId', 'participantUids', 'type', 'text', 'mediaUrl', 'clientMessageId', 'mediaSizeBytes', 'durationSeconds', 'lat', 'lng', 'locationLabel', 'gameType', 'gameSessionId', 'gameStatus', 'deliveredBy', 'readBy', 'replyToMessageId', 'replyToText', 'edited', 'deleted', 'createdAt', 'sharedPost', 'storyShare', 'messageId']);
