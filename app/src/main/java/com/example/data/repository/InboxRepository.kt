@@ -19,6 +19,10 @@ class InboxRepository(private val db: FirebaseFirestore) {
         db.collection("users").document(uid).collection("inboxPreferences").snapshots()
             .map { it.toObjects(InboxPreference::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE).associateBy { p -> p.id } }
 
+    suspend fun refresh(uid:String){
+        db.collection("users").document(uid).collection("inboxPreferences").get(Source.SERVER).await()
+    }
+
     suspend fun preference(uid: String, chatId: String, fields: Map<String, Any>) {
         db.collection("users").document(uid).collection("inboxPreferences").document(chatId)
             .set(fields, SetOptions.merge()).await()
@@ -35,7 +39,7 @@ class InboxRepository(private val db: FirebaseFirestore) {
 
     fun notes(uid: String, friends: Set<String>): Flow<List<InboxNote>> =
         combine((listOf(uid) + friends.sorted().take(24)).distinct().map(::note)) { values ->
-            values.filterNotNull().distinctBy { it.id }
+            values.filterNotNull().distinctBy { it.id }.sortedByDescending{it.createdAt?.toDate()?.time?:0L}
         }
 
     suspend fun publish(uid: String, text: String, track: String, artist: String, audience:String="friends") {

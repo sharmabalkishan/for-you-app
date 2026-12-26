@@ -1446,3 +1446,54 @@ test("Managed video posts require paired upload draft, exact ID and atomic delet
   const del=a.batch();del.delete(post);del.update(marker,{state:"deleting"});await assertSucceeds(del.commit());
   await assertSucceeds(marker.delete());
 });
+
+test("Declined requests preserve history, stay private and cannot receive more pending messages",async()=>{
+  const a=testEnv.authenticatedContext(ALICE).firestore(),b=testEnv.authenticatedContext(BOB).firestore();
+  const id=[ALICE,BOB].sort().join("_");
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const ts=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
+  const chat=a.doc("chats/"+id),msg=(text)=>({senderId:ALICE,receiverId:BOB,participantUids:[ALICE,BOB],type:"text",text,createdAt:ts});
+  await assertSucceeds(chat.set({participantUids:[ALICE,BOB],theme:"Soft Love",status:"request",requestedBy:ALICE,lastMessage:"",lastSenderId:"",createdAt:ts,updatedAt:ts}));
+  const batch=a.batch();batch.set(chat.collection("messages").doc("first"),msg("Hello"));
+  batch.update(chat,{lastMessage:"Hello",lastMessageType:"text",lastMessageTypeAt:ts,lastSenderId:ALICE,unreadBy:[BOB],unreadCounts:{[BOB]:1},updatedAt:ts});
+  await assertSucceeds(batch.commit());
+  await assertFails(chat.update({lastMessageType:"arbitrary",lastMessageTypeAt:ts,updatedAt:ts}));
+  const path="users/"+BOB+"/inboxPreferences/"+id;
+  await assertFails(a.doc(path).set({declinedRequest:true}));
+  await assertFails(a.doc("users/"+ALICE+"/inboxPreferences/"+id).set({declinedRequest:true}));
+  await assertSucceeds(b.doc(path).set({declinedRequest:true}));
+  await assertFails(a.doc(path).get());
+  await assertSucceeds(b.doc("chats/"+id+"/messages/first").get());
+  await assertFails(chat.collection("messages").doc("second").set(msg("No spam")));
+  await assertSucceeds(b.doc(path).update({declinedRequest:false}));
+  await assertSucceeds(chat.collection("messages").doc("second").set(msg("Restored")));
+  await assertSucceeds(b.doc(path).update({declinedRequest:true}));
+  const accept=b.batch();accept.update(b.doc("chats/"+id),{status:"active",updatedAt:ts});
+  accept.set(b.doc(path),{declinedRequest:false,general:false},{merge:true});
+  await assertSucceeds(accept.commit());
+  await assertSucceeds(chat.collection("messages").doc("third").set(msg("Accepted")));
+});
+
+test("Atomic retry on one stable message ID leaves one unread increment and typed preview",async()=>{
+  const a=testEnv.authenticatedContext(ALICE).firestore();
+  const id=[ALICE,BOB].sort().join("_");
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const fb=firebase.default||firebase,ts=fb.firestore.FieldValue.serverTimestamp();
+  const chat=a.doc("chats/"+id),message=chat.collection("messages").doc("stable_retry");
+  await assertSucceeds(chat.set({participantUids:[ALICE,BOB],theme:"Soft Love",status:"request",requestedBy:ALICE,
+    lastMessage:"",lastSenderId:"",unreadBy:[],unreadCounts:{[ALICE]:0,[BOB]:0},createdAt:ts,updatedAt:ts}));
+  const send=()=>a.runTransaction(async tx=>{
+    const current=await tx.get(chat);const previous=await tx.get(message);
+    if(previous.exists)return false;
+    if(!current.exists)throw Error("missing chat");
+    tx.set(message,{senderId:ALICE,receiverId:BOB,participantUids:[ALICE,BOB],type:"text",text:"hello",clientMessageId:"stable_retry",createdAt:ts});
+    tx.update(chat,{lastMessage:"hello",lastMessageType:"text",lastMessageTypeAt:ts,lastSenderId:ALICE,unreadBy:fb.firestore.FieldValue.arrayUnion(BOB),["unreadCounts."+BOB]:fb.firestore.FieldValue.increment(1),updatedAt:ts});
+    return true;
+  });
+  const eq=require("node:assert/strict").equal;
+  eq(await assertSucceeds(send()),true);
+  eq(await assertSucceeds(send()),false);
+  const data=(await assertSucceeds(chat.get())).data();
+  eq(data.unreadCounts[BOB],1);eq(data.lastMessageType,"text");
+  eq((await assertSucceeds(chat.collection("messages").get())).size,1);
+});

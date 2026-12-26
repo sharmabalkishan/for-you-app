@@ -503,11 +503,10 @@ private fun ForYouMainShell(
         onConsumeDeepLink()
     }
 
-    val unreadMessages = remember(chats, me.userId) {
-        chats.filter { it.status == "active" }.sumOf { chat ->
-            val count = chat.unreadCounts[me.userId]?.toInt() ?: 0
-            if (count > 0) count else if (me.userId in chat.unreadBy) 1 else 0
-        }
+    val inboxPreferences by viewModel.inboxPreferencesState.collectAsStateWithLifecycle()
+    val inboxBlocked by viewModel.blockedUsersState.collectAsStateWithLifecycle()
+    val unreadMessages=remember(chats,inboxPreferences,inboxBlocked,me.userId){
+        com.example.data.model.InboxPolicy.counts(chats,me.userId,inboxPreferences,inboxBlocked.map{it.blockedUid}.toSet()).total
     }
     val unreadNotifications = remember(notifications) {
         notifications.count { !it.read }

@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.testTag
 import com.example.data.model.*
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.InboxTheme as T
@@ -50,9 +51,10 @@ internal fun InboxSearchBar(query:String, change:(String)->Unit) {
     OutlinedTextField(value=query,onValueChange=change,singleLine=true,
         placeholder={Text("Find a conversation",color=T.Secondary)},
         leadingIcon={Icon(Icons.Filled.Search,null,tint=T.Secondary)},
+        trailingIcon={if(query.isNotBlank())IconButton(onClick={change("")}){Icon(Icons.Filled.Close,"Clear search",tint=T.Secondary)}},
         shape=RoundedCornerShape(28.dp),
         colors=OutlinedTextFieldDefaults.colors(focusedContainerColor=T.Pill,unfocusedContainerColor=T.Pill,focusedBorderColor=Color.Transparent,unfocusedBorderColor=Color.Transparent,focusedTextColor=T.Primary,unfocusedTextColor=T.Primary),
-        modifier=Modifier.fillMaxWidth().padding(horizontal=T.Gutter,vertical=4.dp))
+        modifier=Modifier.fillMaxWidth().padding(horizontal=T.Gutter,vertical=4.dp).testTag("inbox_search"))
 }
 
 @Composable
@@ -120,7 +122,7 @@ internal fun InboxFilterChips(folder:String,filter:String,primaryUnread:Long,req
                 Row(Modifier.padding(horizontal=13.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
                     if(value=="Primary"&&primaryUnread>0)Box(Modifier.size(7.dp).clip(CircleShape).background(T.Alert))
                     Text(value,color=T.Primary,fontWeight=if(folder==value)FontWeight.SemiBold else FontWeight.Normal)
-                    if(value=="Primary"&&primaryUnread>0)Text(primaryUnread.coerceAtMost(99).toString(),color=T.Secondary)
+                    if(value=="Primary"&&primaryUnread>0)Text(if(primaryUnread>99)"99+" else primaryUnread.toString(),color=T.Secondary)
                     if(value=="Requests"&&requests>0)Text(requests.toString(),color=T.Secondary)
                 }
             }
@@ -152,7 +154,7 @@ internal fun ConversationRow(chat:ChatThread,peer:DirectoryEntry?,uid:String,pre
             IconButton(onClick={menu=true},modifier=Modifier.size(32.dp)){Icon(Icons.Filled.MoreVert,"Conversation options",tint=T.Secondary)}
         }
         DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
-            listOf(if(pref.pinned)"Unpin" else "Pin",if(uid in chat.mutedBy)"Unmute" else "Mute","Mark unread",if(pref.general)"Move to Primary" else "Move to General","Remove from inbox").forEach{action->DropdownMenuItem(text={Text(action)},onClick={menu=false;onAction(action)})}
+            listOf(if(pref.pinned)"Unpin" else "Pin",if(uid in chat.mutedBy)"Unmute" else "Mute",if(unread>0)"Mark read" else "Mark unread",if(pref.general)"Move to Primary" else "Move to General","Remove from inbox").forEach{action->DropdownMenuItem(text={Text(action)},onClick={menu=false;onAction(action)})}
         }
     }
 }

@@ -243,6 +243,8 @@ service cloud.firestore {
         data.theme in ['Soft Love', 'Pink', 'Purple', 'Blue', 'Dark', 'Classic', 'Rose Gold', 'Lavender Dream', 'Peach Blossom', 'Sage Garden', 'Midnight Love', 'Cherry Blossom', 'Ocean Kiss', 'Butter Cream', 'Mocha Heart', 'Cotton Candy', 'Aurora'] &&
         data.status in ['active', 'request'] &&
         isOptString(data, 'lastMessage', 500) &&
+        (!('lastMessageType' in data) || (data.lastMessageType in ['text','photo','video','gif','location','meme','game_invite','shared_post','story_reply','story_share'] &&
+          'lastMessageTypeAt' in data && isValidTs(data.lastMessageTypeAt))) &&
         isOptString(data, 'lastSenderId', 128) &&
         isOptString(data, 'requestedBy', 128) &&
         (!('unreadBy' in data) || (data.unreadBy is list && data.unreadBy.size() <= 2)) &&
@@ -1188,9 +1190,11 @@ service cloud.firestore {
       allow get, list, delete: if isOwner(uid);
       allow create, update: if isOwner(uid) && isValidId(chatId) &&
         uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantUids &&
-        incoming().keys().hasOnly(['pinned','general','markedUnread','hiddenAt']) &&
+        incoming().keys().hasOnly(['pinned','general','markedUnread','hiddenAt','declinedRequest']) &&
         isOptBool(incoming(),'pinned') && isOptBool(incoming(),'general') &&
-        isOptBool(incoming(),'markedUnread') &&
+        isOptBool(incoming(),'markedUnread') && isOptBool(incoming(),'declinedRequest') &&
+        (!incoming().get('declinedRequest',false) ||
+          get(/databases/$(database)/documents/chats/$(chatId)).data.get('requestedBy','') != uid) &&
         (!('hiddenAt' in incoming()) || isValidTs(incoming().hiddenAt));
     }
     function validInboxNoteDraft(data) {
@@ -1231,11 +1235,17 @@ service cloud.firestore {
           after.diff(before).affectedKeys().hasOnly([request.auth.uid]) &&
           request.auth.uid in after && after[request.auth.uid] == request.time);
     }
+    function requestDeclined(chatId,receiver) {
+      let preference = /databases/$(database)/documents/users/$(receiver)/inboxPreferences/$(chatId);
+      return existsAfter(preference) && getAfter(preference).data.get('declinedRequest',false)==true;
+    }
     function canSendInChat(chatId,data) {
       let chat = getAfter(/databases/$(database)/documents/chats/$(chatId)).data;
+      let peer = chat.participantUids[0] == request.auth.uid ? chat.participantUids[1] : chat.participantUids[0];
       return data.participantUids.toSet() == chat.participantUids.toSet() &&
         request.auth.uid in chat.participantUids &&
-        (chat.status == 'active' || (chat.status == 'request' && chat.requestedBy == request.auth.uid)) &&
+        (chat.status == 'active' || (chat.status == 'request' && chat.requestedBy == request.auth.uid &&
+          !requestDeclined(chatId,peer))) &&
         (!('receiverId' in data) || (data.receiverId in chat.participantUids && data.receiverId != request.auth.uid));
     }
 
@@ -1252,15 +1262,17 @@ service cloud.firestore {
          (incoming().status == 'active' && v2Friend(incoming().participantUids[0],incoming().participantUids[1]))) &&
         isValidTs(incoming().createdAt) && isValidTs(incoming().updatedAt) &&
         incoming().keys().hasAll(['participantUids', 'theme', 'status', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['participantUids', 'lastMessage', 'lastSenderId', 'theme', 'status', 'requestedBy', 'unreadBy', 'unreadCounts', 'mutedBy', 'createdAt', 'updatedAt']);
+        incoming().keys().hasOnly(['participantUids', 'lastMessage', 'lastMessageType', 'lastMessageTypeAt', 'lastSenderId', 'theme', 'status', 'requestedBy', 'unreadBy', 'unreadCounts', 'mutedBy', 'createdAt', 'updatedAt']);
       allow update: if isSignedIn() && isValidId(chatId) &&
         isValidChat(incoming()) &&
         request.auth.uid in existing().participantUids &&
         incoming().participantUids == existing().participantUids &&
         incoming().createdAt == existing().createdAt &&
         isValidTs(incoming().updatedAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderId', 'theme', 'status', 'unreadBy', 'unreadCounts', 'mutedBy', 'updatedAt', 'readAt']) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastMessageType', 'lastMessageTypeAt', 'lastSenderId', 'theme', 'status', 'unreadBy', 'unreadCounts', 'mutedBy', 'updatedAt', 'readAt']) &&
         validOwnReadReceipt() &&
+        (!incoming().diff(existing()).affectedKeys().hasAny(['lastMessageType','lastMessageTypeAt']) ||
+          (incoming().lastMessageTypeAt == request.time && incoming().updatedAt == request.time)) &&
         (incoming().status == existing().status ||
          (existing().status == 'request' && incoming().status == 'active' &&
           existing().requestedBy != request.auth.uid));

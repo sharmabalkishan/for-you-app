@@ -223,7 +223,9 @@ data class ChatThread(
     val mutedBy: List<String> = emptyList(),
     val readAt: Map<String, Timestamp> = emptyMap(),
     @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val lastMessageType: String = "",
+    val lastMessageTypeAt: Timestamp? = null
 )
 
 @Keep

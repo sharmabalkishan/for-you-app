@@ -13,6 +13,8 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Source
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +43,11 @@ class ChatRepository(
                     .sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
             }
 
+    suspend fun refreshInbox(uid:String){
+        require(requireUserId()==uid)
+        db.collection("chats").whereArrayContains("participantUids",uid).get(Source.SERVER).await()
+    }
+
     fun observeChat(chatId: String): Flow<ChatThread?> =
         db.collection("chats").document(chatId)
             .snapshots()
@@ -52,17 +59,13 @@ class ChatRepository(
      * Streams messages for a chat with client-side chronological ordering (avoids composite index lag)
      * and configurable pagination window (returns the latest [pageLimit] messages).
      */
-    fun observeMessages(chatId: String, userId: String, pageLimit: Int = 50): Flow<List<ChatMessage>> =
-        db.collection("chats").document(chatId).collection("messages")
-            // The parent chat document is the membership authority. Older message
-            // documents may not contain participantUids, so filtering on that
-            // field would silently hide legacy messages from realtime listeners.
-            .snapshots()
-            .map { snap ->
-                val all = snap.toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    .sortedBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
-                if (all.size > pageLimit) all.takeLast(pageLimit) else all
-            }
+    fun observeMessageHistory(chatId:String):Flow<List<ChatMessage>> =
+        db.collection("chats").document(chatId).collection("messages").snapshots()
+            .map{snap->snap.toObjects(ChatMessage::class.java,DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedBy{it.createdAt?.toDate()?.time?:Long.MAX_VALUE}}
+
+    fun observeMessages(chatId:String,userId:String,pageLimit:Int=50):Flow<List<ChatMessage>> =
+        observeMessageHistory(chatId).map{it.takeLast(pageLimit.coerceAtLeast(1))}
 
     fun observeMessageCount(chatId: String, userId: String): Flow<Int> =
         db.collection("chats").document(chatId).collection("messages")
@@ -71,6 +74,7 @@ class ChatRepository(
 
     suspend fun ensureChat(otherUid: String, isFriend: Boolean): Result<String> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if(uid==otherUid||!com.example.core.PostLinks.validId(otherUid))return Result.failure(IllegalArgumentException("Invalid chat recipient"))
         val chatId = pairDocId(uid, otherUid)
         return try {
             val ref = db.collection("chats").document(chatId)
@@ -153,8 +157,6 @@ class ChatRepository(
             if (replyToMessageId.isNotBlank()) payload["replyToMessageId"] = replyToMessageId.take(128)
             if (replyToText.isNotBlank()) payload["replyToText"] = replyToText.take(240)
 
-            msgRef.set(payload).await()
-
             val preview = when (type) {
                 "photo" -> "Sent a photo"
                 "video" -> "Shared a video"
@@ -164,20 +166,30 @@ class ChatRepository(
                 "game_invite" -> "Game invite: $text"
                 else -> text.take(120)
             }
-            chatRef.update(
-                mapOf(
-                    "lastMessage" to preview,
-                    "lastSenderId" to uid,
-                    "unreadBy" to listOf(otherUid),
+            // Stable message ID + atomic message/preview/counter: a retry can't double-increment unread.
+            val committed=db.runTransaction{tx->
+                val thread=tx.get(chatRef)
+                val previous=tx.get(msgRef)
+                val members=thread.get("participantUids") as? List<*>
+                check(members?.toSet()==setOf(uid,otherUid)&&uid!=otherUid){"Chat is unavailable"}
+                if(previous.exists()){
+                    check(previous.getString("senderId")==uid&&previous.getString("receiverId")==otherUid){"Message ID already used"}
+                    return@runTransaction false
+                }
+                tx.set(msgRef,payload)
+                tx.update(chatRef,mapOf(
+                    "lastMessage" to preview,"lastMessageType" to type,"lastMessageTypeAt" to FieldValue.serverTimestamp(),"lastSenderId" to uid,
+                    "unreadBy" to FieldValue.arrayUnion(otherUid),
                     "unreadCounts.$otherUid" to FieldValue.increment(1L),
                     "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+                ))
+                true
+            }.await()
 
-            // Push delivery is best-effort: a relay outage must never fail or undo a sent message.
+            // Push delivery is best-effort and only attempted for a new committed message.
             try {
-                sendPushNotification(chatId, msgRef.id)
-            } catch (_: Exception) {
+                if(committed)sendPushNotification(chatId, msgRef.id)
+            } catch (e: CancellationException){throw e} catch (_: Exception) {
                 // The Firestore message remains sent; push can be retried independently.
             }
             Result.success(Unit)
@@ -202,7 +214,7 @@ class ChatRepository(
                 "postId" to post.id, "authorId" to post.authorId,
                 "authorHandle" to (if (publicPreview) "@${post.authorUsername}" else ""),
                 "authorAvatarUrl" to (if (publicPreview) post.authorPhotoUrl.takeIf { it.length <= 250_000 }.orEmpty() else ""),
-                "thumbnailUrl" to (if (publicPreview && post.mediaType != "video") post.mediaUrls.firstOrNull()?.takeIf { it.length <= 250_000 }.orEmpty() else ""),
+                "thumbnailUrl" to (if(publicPreview) (if(post.mediaType=="video")post.thumbnailUrl else post.mediaUrls.firstOrNull().orEmpty()).takeIf{it.length<=250_000&&com.example.core.FeedMediaPolicy.validReference(it,"image")}.orEmpty() else ""),
                 "captionPreview" to (if (publicPreview) post.caption.take(240) else ""),
                 "mediaType" to if (post.mediaType == "video") "video" else "image"
             )
@@ -214,8 +226,8 @@ class ChatRepository(
             val preview = if(post.mediaType == "video") {
                 if(publicPreview && post.authorUsername.isNotBlank()) "Sent a clip by @"+post.authorUsername.take(60) else "Sent a clip"
             } else "Shared a post"
-            batch.update(chatRef, mapOf("lastMessage" to preview, "lastSenderId" to uid,
-                "unreadBy" to listOf(otherUid), "unreadCounts.$otherUid" to FieldValue.increment(1L),
+            batch.update(chatRef, mapOf("lastMessage" to preview, "lastMessageType" to "shared_post", "lastMessageTypeAt" to FieldValue.serverTimestamp(), "lastSenderId" to uid,
+                "unreadBy" to FieldValue.arrayUnion(otherUid), "unreadCounts.$otherUid" to FieldValue.increment(1L),
                 "updatedAt" to FieldValue.serverTimestamp()))
             batch.commit().await()
             try { sendPushNotification(chatId, message.id) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
@@ -237,8 +249,8 @@ class ChatRepository(
             batch.set(message,mapOf("messageId" to message.id,"senderId" to uid,"receiverId" to otherUid,
                 "participantUids" to listOf(uid,otherUid),"type" to type,"text" to note.take(2000),"storyShare" to metadata,
                 "deliveredBy" to listOf(uid),"readBy" to listOf(uid),"createdAt" to FieldValue.serverTimestamp()))
-            batch.update(chatRef,mapOf("lastMessage" to if(reply) "Replied to your story" else "Shared a story","lastSenderId" to uid,
-                "unreadBy" to listOf(otherUid),"unreadCounts.$otherUid" to FieldValue.increment(1L),"updatedAt" to FieldValue.serverTimestamp()))
+            batch.update(chatRef,mapOf("lastMessage" to if(reply) "Replied to your story" else "Shared a story","lastMessageType" to type,"lastMessageTypeAt" to FieldValue.serverTimestamp(),"lastSenderId" to uid,
+                "unreadBy" to FieldValue.arrayUnion(otherUid),"unreadCounts.$otherUid" to FieldValue.increment(1L),"updatedAt" to FieldValue.serverTimestamp()))
             batch.commit().await()
             try{sendPushNotification(chatId,message.id)}catch(e:CancellationException){throw e}catch(_:Exception){}
             Result.success(Unit)
@@ -281,7 +293,17 @@ class ChatRepository(
                 "unreadBy" to FieldValue.arrayRemove(uid), "unreadCounts.$uid" to 0L
             )
             if (shareReadReceipt) updates["readAt.$uid"] = FieldValue.serverTimestamp()
-            db.collection("chats").document(chat.id).update(updates).await()
+            val ref=db.collection("chats").document(chat.id)
+            db.runTransaction{tx->
+                val latest=tx.get(ref)
+                // A newer incoming message must not be cleared by an older read snapshot.
+                val raw=latest.get("unreadCounts") as? Map<*,*>
+                val current=(raw?.get(uid) as? Number)?.toLong()?:0L
+                if(latest.getTimestamp("updatedAt")==chat.updatedAt&&current==(chat.unreadCounts[uid]?:0L)){
+                    tx.update(ref,updates)
+                }
+                Unit
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -433,9 +455,17 @@ class ChatRepository(
     suspend fun acceptMessageRequest(chatId: String): Result<Unit> {
         try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         return try {
-            db.collection("chats").document(chatId).update(
-                mapOf("status" to "active", "updatedAt" to FieldValue.serverTimestamp())
-            ).await()
+            val uid=requireUserId()
+            val ref=db.collection("chats").document(chatId)
+            val pref=db.collection("users").document(uid).collection("inboxPreferences").document(chatId)
+            db.runTransaction{tx->
+                val current=tx.get(ref)
+                if(current.getString("status")=="active")return@runTransaction Unit
+                check(current.getString("status")=="request"&&current.getString("requestedBy")!=uid){"Only the recipient may accept a request"}
+                tx.update(ref,mapOf("status" to "active","updatedAt" to FieldValue.serverTimestamp()))
+                tx.set(pref,mapOf("declinedRequest" to false,"general" to false),SetOptions.merge())
+                Unit
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

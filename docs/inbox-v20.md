@@ -1,0 +1,18 @@
+# For You Inbox (V20)
+
+Builds on the existing For You inbox without recreating another app or changing production.
+
+- Shared inbox preference StateFlow used by Inbox and Home badges; optimistic pin/folder/mark/unmark/hide changes survive route navigation and roll back on failed Firestore write. Pending request badges exclude declined, blocked, hidden and empty placeholder threads.
+- Primary/General, Requests (Pending + Declined), search, typed media filter and existing pin/mute actions; standalone recipient search, pull-to-refresh, and visible retry.
+- Declined requests are a private recipient preference, not deleted chat/message history. Once these rules are deployed, the sender cannot create more messages in a declined pending conversation. Receiver can restore or accept; accept atomically moves to active and clears declined/general preferences. Request preview is read-only and does not send read receipts or load remote attachment media until accepted. Profile/direct-chat paths use the same preview; existing incoming-call route is unchanged.
+- Existing 24-hour notes use verified friends/mutual follows, prioritize recent contacts within the existing 24-peer listener limit, hide expired/blocked/revoked items, and recheck a note before sending a private reply. Reply retry uses a stable ID. Music remains a text tag; location remains off; no music catalog or live location collection.
+- Normal message send uses a single Firestore transaction for message, thread preview and unread increment; retry with the same client ID doesn't duplicate the count. Typed preview includes a server timestamp to handle older clients updating a thread without metadata. Legacy previews still display. Read acknowledgement checks the current snapshot to avoid clearing a newer message. Chat history uses one listener instead of separate message/count listeners, retaining legacy-message access. Shared video post cards can use a valid public cover; restricted media is not copied.
+- Existing server security still does not enforce every possible counter update or all historical clients' retry idempotency. This is a scoped client transaction and decline/metadata rules addition, not a wholesale chat schema/security migration. No paid APIs, no bot logic changes, no APK release or live Firebase deployment. Apply compatible rule diff before distributing this version; older clients remain able to write original fields. Real device multi-account testing is required.
+
+## QA
+1. From two accounts: create a pending request by sending a real message (empty chat opening is hidden from receiver), read preview without seen receipt, decline, verify sender cannot send more pending messages, restore and send, decline/accept into Primary. No chat history removed.
+2. Pin, mute, move folder, mark unread/read, hide, reconnect and check consistent home/Inbox badge. Fail writes to test rollback. Incoming message during read should stay unread until viewed.
+3. Open request from profile and deep link; verify read-only preview before accepting. Verify normal chat navigation, voice calling, existing bot access and message histories still open.
+4. Retry stable normal text and note reply message IDs, check exactly one message and unread increment. Verify clip/post/story preview type, older client preview and media filtering. Old messages lacking participantUids remain readable.
+5. Post/edit/delete a 24-hour note, verify friends/mutual visibility, blocked/expired notes, reply revalidation, story-ring avatar routing. Music tag is metadata only. No live location enabled.
+6. Pull refresh on/offline; use real phones for gestures, push delivery and UI. Source checks don't prove live push, device behavior or a production deployment.

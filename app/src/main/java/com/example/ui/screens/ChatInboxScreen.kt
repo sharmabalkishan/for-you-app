@@ -6,6 +6,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -26,6 +30,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatInboxScreen(
     viewModel:MainViewModel, me:UserProfile, onBack:()->Unit,
@@ -35,22 +40,28 @@ fun ChatInboxScreen(
 ){
     BackHandler{onBack()}
     val scope=rememberCoroutineScope()
-    val repo=remember(viewModel){InboxRepository(viewModel.socialRepo.firestoreDb)}
+    val repo=viewModel.inboxRepo
     val chats by viewModel.chatsState.collectAsStateWithLifecycle()
     val directory by viewModel.directoryState.collectAsStateWithLifecycle()
     val blocked by viewModel.blockedUsersState.collectAsStateWithLifecycle()
-    val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
+    val friends by viewModel.feedFriendIdsState.collectAsStateWithLifecycle()
     val legacyStories by viewModel.storiesState.collectAsStateWithLifecycle()
     val following by viewModel.followingIdsState.collectAsStateWithLifecycle()
     val followers by viewModel.followerIdsState.collectAsStateWithLifecycle()
     val mutual=following.orEmpty().intersect(followers.orEmpty())
-    val friends=remember(friendships,me.userId){viewModel.friendUidsFrom(friendships)}
     val blockedIds=remember(blocked){blocked.map{it.blockedUid}.toSet()}
     val peers=remember(directory){directory.associateBy{it.userId}}
-    val prefFlow=remember(repo,me.userId){repo.preferences(me.userId).catch{e->if(e is CancellationException)throw e;viewModel.showToast("Inbox preferences unavailable. Existing chats are safe.");emit(emptyMap())}}
-    val preferences by prefFlow.collectAsStateWithLifecycle(initialValue=emptyMap())
-    val notePeers=(friends+mutual)-blockedIds
-    val noteFlow=remember(repo,me.userId,notePeers){repo.notes(me.userId,notePeers)}
+    val preferences by viewModel.inboxPreferencesState.collectAsStateWithLifecycle()
+    val pendingPrefs by viewModel.inboxPendingState.collectAsStateWithLifecycle()
+    val inboxError by viewModel.inboxError.collectAsStateWithLifecycle()
+    val refreshing by viewModel.inboxRefreshing.collectAsStateWithLifecycle()
+    val generation by viewModel.inboxRefreshGeneration.collectAsStateWithLifecycle()
+    val eligibleNotePeers=(friends+mutual)-blockedIds
+    val notePeers=remember(eligibleNotePeers,chats,me.userId){
+        val recent=chats.mapNotNull{InboxPolicy.other(it,me.userId)}.filter{it in eligibleNotePeers}
+        (recent+eligibleNotePeers.sorted()).distinct().take(24).toSet()
+    }
+    val noteFlow=remember(repo,me.userId,notePeers,generation){repo.notes(me.userId,notePeers)}
     val notes by noteFlow.collectAsStateWithLifecycle(initialValue=emptyList())
     val storyFlow=remember(viewModel,me.userId,friends,following){viewModel.storyV2Repo.observeTray(me.userId,friends,following.orEmpty())}
     val stories by storyFlow.collectAsStateWithLifecycle(initialValue=emptyList())
@@ -75,31 +86,45 @@ fun ChatInboxScreen(
     var noteEdit by remember{mutableStateOf(false)}
     var replyNote by remember{mutableStateOf<InboxNote?>(null)}
     var map by remember{mutableStateOf(false)}
-    var compose by remember{mutableStateOf(false)}
+    var compose by rememberSaveable{mutableStateOf(false)}
+    var composeQuery by rememberSaveable{mutableStateOf("")}
     var message by remember{mutableStateOf("")}
+    var replyClientId by remember{mutableStateOf("")}
     var pendingRemove by remember{mutableStateOf<ChatThread?>(null)}
-    val optimistic=remember{mutableStateMapOf<String,InboxPreference>()}
+    var requestPreviewId by rememberSaveable{mutableStateOf<String?>(null)}
+    var showDeclined by rememberSaveable{mutableStateOf(false)}
     val busy=remember{mutableStateMapOf<String,Boolean>()}
     var noteBusy by remember{mutableStateOf(false)}
     var connecting by remember{mutableStateOf(false)}
-    LaunchedEffect(preferences){
-        optimistic.keys.toList().forEach{id->if(preferences[id]==optimistic[id])optimistic.remove(id)}
-    }
-    fun pref(chat:ChatThread)=optimistic[chat.id]?:preferences[chat.id]?:InboxPreference(id=chat.id)
+    fun pref(chat:ChatThread)=preferences[chat.id]?:InboxPreference(id=chat.id)
+    fun isBusy(chat:ChatThread)=busy[chat.id]==true||chat.id in pendingPrefs
     fun update(chat:ChatThread,next:InboxPreference,field:Map<String,Any>){
-        if(busy[chat.id]==true)return
-        optimistic[chat.id]=next;busy[chat.id]=true
-        scope.launch{
-            try{repo.preference(me.userId,chat.id,field);delay(1400);if(optimistic[chat.id]==next)optimistic.remove(chat.id)}
-            catch(e:CancellationException){throw e}
-            catch(e:Exception){optimistic.remove(chat.id);viewModel.showToast("Inbox update failed. Retry.")}
-            finally{busy.remove(chat.id)}
-        }
+        if(isBusy(chat))return
+        viewModel.changeInboxPreference(chat.id,next,field)
     }
-    fun other(chat:ChatThread)=chat.participantUids.firstOrNull{it!=me.userId}.orEmpty()
+    fun other(chat:ChatThread)=InboxPolicy.other(chat,me.userId).orEmpty()
     fun open(chat:ChatThread){
-        if(pref(chat).markedUnread)update(chat,pref(chat).copy(markedUnread=false),mapOf("markedUnread" to false))
+        if(InboxPolicy.incoming(chat,me.userId)){requestPreviewId=chat.id;return}
+        viewModel.clearManualUnread(chat.id)
         onOpenDirectChat(chat.id,other(chat))
+    }
+    fun accept(chat:ChatThread){
+        if(isBusy(chat))return
+        busy[chat.id]=true
+        scope.launch{try{
+            viewModel.chatRepo.acceptMessageRequest(chat.id).onSuccess{
+                requestPreviewId=null;folder="Primary";showDeclined=false;filter="All";viewModel.showToast("Request accepted")
+                onOpenDirectChat(chat.id,other(chat))
+            }.onFailure{viewModel.showToast("Could not accept request. Retry.")}
+        }finally{busy.remove(chat.id)}}
+    }
+    fun block(chat:ChatThread){
+        if(isBusy(chat))return
+        busy[chat.id]=true
+        val uid=other(chat)
+        scope.launch{try{viewModel.socialRepo.blockUser(uid,peers[uid]?.fullName.orEmpty())
+            .onSuccess{requestPreviewId=null;viewModel.showToast("User blocked")}
+            .onFailure{viewModel.showToast("Block failed")}}finally{busy.remove(chat.id)}}
     }
     fun avatar(uid:String,fallback:()->Unit){
         val now=System.currentTimeMillis()
@@ -114,32 +139,56 @@ fun ChatInboxScreen(
     }
     fun connect(uid:String, noteReply:String=""){
         if(uid==me.userId){onOpenProfile(uid);return}
-        if(connecting)return
+        if(uid in blockedIds||uid.isBlank()||connecting)return
+        if(noteReply.isNotBlank()){
+            val previous=replyNote
+            val latest=notes.firstOrNull{it.id==uid&&it.createdAt==previous?.createdAt&&it.active(System.currentTimeMillis())}
+            if(latest==null|| (latest.audience=="friends"&&uid !in friends)||(latest.audience=="mutual_followers"&&uid !in mutual)){
+                viewModel.showToast("This note is no longer available.");replyNote=null;return
+            }
+        }
         connecting=true
         scope.launch{
             try{viewModel.chatRepo.ensureChat(uid,uid in friends).onSuccess{id->
                 if(noteReply.isNotBlank()){
-                    viewModel.chatRepo.sendMessage(id,uid,"text",noteReply).onSuccess{replyNote=null;message="";viewModel.showToast("Reply sent")}.onFailure{viewModel.showToast("Reply failed. Retry.")}
-                }else{compose=false;onOpenDirectChat(id,uid)}
+                    viewModel.chatRepo.sendMessage(id,uid,"text",noteReply,clientMessageId=replyClientId).onSuccess{replyNote=null;message="";replyClientId="";viewModel.showToast("Reply sent")}.onFailure{viewModel.showToast("Reply failed. Retry.")}
+                }else{compose=false;val existing=chats.firstOrNull{it.id==id}
+                    if(existing!=null&&InboxPolicy.incoming(existing,me.userId))requestPreviewId=id else onOpenDirectChat(id,uid)}
             }.onFailure{viewModel.showToast(it.message?:"Could not open chat")}}finally{connecting=false}
         }
     }
-    val allowed=chats.filter{other(it).isNotBlank()&&other(it) !in blockedIds&&InboxPolicy.visible(it,pref(it))}
-    val requests=allowed.filter{it.status=="request"&&it.requestedBy!=me.userId}
-    val active=allowed.filter{it.status=="active"||(it.status=="request"&&it.requestedBy==me.userId)}
+    val allowed=chats.filter{InboxPolicy.allowed(it,me.userId,pref(it),blockedIds)}
+    val declined=allowed.filter{InboxPolicy.declined(it,me.userId,pref(it))}
+    val requests=allowed.filter{InboxPolicy.incoming(it,me.userId)&&!InboxPolicy.declined(it,me.userId,pref(it))}
+    val active=allowed.filter{InboxPolicy.active(it,me.userId)}
     val primary=active.filter{!pref(it).general}
-    val unread=primary.sumOf{InboxPolicy.unread(it,me.userId,pref(it))}
-    val selected=(when(folder){"Requests"->requests;"General"->active.filter{pref(it).general};else->primary}).filter{chat->
+    val counts=InboxPolicy.counts(chats,me.userId,preferences,blockedIds)
+    val selected=(when(folder){"Requests"->if(showDeclined)declined else requests;"General"->active.filter{pref(it).general};else->primary}).filter{chat->
         val user=peers[other(chat)]
-        (query.isBlank()||user?.fullName?.contains(query,true)==true||user?.username?.contains(query,true)==true||chat.lastMessage.contains(query,true))&&
-        when(filter){"Unread"->InboxPolicy.unread(chat,me.userId,pref(chat))>0;"Pinned"->pref(chat).pinned;"Close friends"->other(chat) in closeFriends;"Media"->listOf("photo","video","GIF","post","story","reel","meme").any{chat.lastMessage.contains(it,true)};else->true}
+        InboxPolicy.matches(chat,user,query)&&
+        when(filter){"Unread"->InboxPolicy.unread(chat,me.userId,pref(chat))>0;"Pinned"->pref(chat).pinned;"Close friends"->other(chat) in closeFriends;"Media"->InboxPolicy.hasMedia(chat);else->true}
     }.sortedWith(compareByDescending<ChatThread>{pref(it).pinned}.thenByDescending{it.updatedAt?.toDate()?.time?:0})
-    Column(Modifier.fillMaxSize().background(T.Background).windowInsetsPadding(WindowInsets.safeDrawing)){
-        InboxHeader(me.username,onBack,{compose=true},onOpenSettings)
+    val preview=allowed.firstOrNull{it.id==requestPreviewId&&InboxPolicy.incoming(it,me.userId)}
+    if(preview!=null){
+        InboxRequestPreview(preview,peers[other(preview)],me.userId,viewModel.chatRepo,pref(preview).declinedRequest,isBusy(preview),
+            onBack={requestPreviewId=null},onAccept={accept(preview)},onDecline={pendingRemove=preview},onRestore={update(preview,pref(preview).copy(declinedRequest=false),mapOf("declinedRequest" to false));requestPreviewId=null;showDeclined=false},
+            onBlock={block(preview)})
+    }else if(compose){
+        InboxComposeScreen(directory.filter{it.userId!=me.userId&&it.userId !in blockedIds},composeQuery,{composeQuery=it},connecting,{compose=false},{connect(it)})
+    }else Column(Modifier.fillMaxSize().background(T.Background).windowInsetsPadding(WindowInsets.safeDrawing)){
+        InboxHeader(me.username,onBack,{composeQuery="";compose=true},onOpenSettings)
         InboxSearchBar(query){query=it}
-        NotesAndMapTray(me,notes.filter{it.active(clock)&&it.id !in blockedIds&&(it.id==me.userId||(it.audience=="friends"&&it.id in friends)||(it.audience=="mutual_followers"&&it.id in mutual))},peers,activeAuthors,seenAuthors,{noteEdit=true},{replyNote=it;message=""},{uid->avatar(uid){if(uid==me.userId)onOpenProfile(uid) else connect(uid)}},{map=true})
-        InboxFilterChips(folder,filter,unread,requests.size,{folder=it;filter="All"},{filter=it})
-        LazyColumn(Modifier.weight(1f).fillMaxWidth()){
+        NotesAndMapTray(me,notes.filter{it.active(clock)&&it.id !in blockedIds&&(it.id==me.userId||(it.audience=="friends"&&it.id in friends)||(it.audience=="mutual_followers"&&it.id in mutual))},peers,activeAuthors,seenAuthors,{noteEdit=true},{replyNote=it;message="";replyClientId="note_"+java.util.UUID.randomUUID().toString()},{uid->avatar(uid){if(uid==me.userId)onOpenProfile(uid) else connect(uid)}},{map=true})
+        InboxFilterChips(folder,filter,counts.primary,counts.requests,{folder=it;filter="All";showDeclined=false},{filter=it})
+        if(inboxError!=null)Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
+            Text(inboxError.orEmpty(),Modifier.weight(1f),color=T.Secondary);TextButton(onClick=viewModel::refreshInbox,enabled=!refreshing){Text("Retry")}
+        }
+        if(folder=="Requests")Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            FilterChip(selected=!showDeclined,onClick={showDeclined=false},label={Text("Pending (${requests.size})")})
+            FilterChip(selected=showDeclined,onClick={showDeclined=true},label={Text("Declined (${declined.size})")})
+        }
+        PullToRefreshBox(isRefreshing=refreshing,onRefresh=viewModel::refreshInbox,modifier=Modifier.weight(1f).fillMaxWidth()){
+        LazyColumn(Modifier.fillMaxSize()){
             if(folder=="Primary"&&filter=="All"){
                 items(AiCompanions.ALL.filter{query.isBlank()||it.name.contains(query,true)},key={"ai_"+it.id}){bot->
                     Row(Modifier.fillMaxWidth().clickable{onOpenAiChat(bot.id)}.padding(horizontal=16.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
@@ -148,19 +197,21 @@ fun ChatInboxScreen(
                     }
                 }
             }
-            if(selected.isEmpty())item{Text(if(folder=="Requests")"No pending requests" else "No matching conversations",Modifier.padding(24.dp),color=T.Secondary)}
+            if(selected.isEmpty())item{Text(if(folder=="Requests")if(showDeclined)"No declined requests" else "No pending requests" else "No matching conversations",Modifier.padding(24.dp),color=T.Secondary)}
             items(selected,key={it.id}){chat->
                 val uid=other(chat);val user=peers[uid]
                 if(folder=="Requests"){
                     Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp)){
-                        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                        Row(Modifier.fillMaxWidth().clickable{requestPreviewId=chat.id},verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
                             StoryAvatar(user?.fullName?:"User",user?.photoUrl.orEmpty(),uid in activeAuthors,uid in seenAuthors,onClick={avatar(uid){onOpenProfile(uid)}})
                             Column(Modifier.weight(1f)){Text(user?.fullName?:"User",color=T.Primary);Text(chat.lastMessage,color=T.Secondary,maxLines=2)}
+                            Text("View",color=T.Accent)
                         }
                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                            TextButton(enabled=busy[chat.id]!=true,onClick={busy[chat.id]=true;scope.launch{try{viewModel.chatRepo.acceptMessageRequest(chat.id).onSuccess{viewModel.showToast("Request accepted")}.onFailure{viewModel.showToast("Could not accept request")}}finally{busy.remove(chat.id)}}}){Text("Accept",color=T.Accent)}
-                            TextButton(onClick={pendingRemove=chat}){Text("Decline",color=T.Secondary)}
-                            TextButton(onClick={scope.launch{viewModel.socialRepo.blockUser(uid,user?.fullName.orEmpty()).onSuccess{viewModel.showToast("User blocked")}.onFailure{viewModel.showToast("Block failed")}}}){Text("Block",color=T.Secondary)}
+                            TextButton(enabled=!isBusy(chat),onClick={accept(chat)}){Text("Accept",color=T.Accent)}
+                            if(showDeclined)TextButton(enabled=!isBusy(chat),onClick={update(chat,pref(chat).copy(declinedRequest=false),mapOf("declinedRequest" to false))}){Text("Restore",color=T.Secondary)}
+                            else TextButton(enabled=!isBusy(chat),onClick={pendingRemove=chat}){Text("Decline",color=T.Secondary)}
+                            TextButton(enabled=!isBusy(chat),onClick={block(chat)}){Text("Block",color=T.Secondary)}
                         }
                     }
                 }else ConversationRow(chat,user,me.userId,pref(chat),uid in activeAuthors,uid in seenAuthors,{open(chat)},{avatar(uid){open(chat)}}){action->
@@ -168,14 +219,16 @@ fun ChatInboxScreen(
                     when(action){
                         "Pin","Unpin"->update(chat,p.copy(pinned=!p.pinned),mapOf("pinned" to !p.pinned))
                         "Mark unread"->update(chat,p.copy(markedUnread=true),mapOf("markedUnread" to true))
+                        "Mark read"->{viewModel.clearManualUnread(chat.id);scope.launch{viewModel.chatRepo.markChatRead(chat,false).onFailure{viewModel.showToast("Could not mark read")}}}
                         "Move to Primary","Move to General"->update(chat,p.copy(general=!p.general),mapOf("general" to !p.general))
-                        "Mute","Unmute"->scope.launch{viewModel.chatRepo.toggleMuteChat(chat).onFailure{viewModel.showToast("Mute update failed")}}
+                        "Mute","Unmute"->if(!isBusy(chat)){busy[chat.id]=true;scope.launch{try{viewModel.chatRepo.toggleMuteChat(chat).onFailure{viewModel.showToast("Mute update failed")}}finally{busy.remove(chat.id)}}}
                         "Remove from inbox"->pendingRemove=chat
                     }
                 }
             }
         }
-        InboxBottomNav(active.sumOf{InboxPolicy.unread(it,me.userId,pref(it))},me,onNavigate)
+        }
+        InboxBottomNav(counts.total.toLong(),me,onNavigate)
     }
     if(noteEdit){
         val existing=notes.firstOrNull{it.id==me.userId&&it.active(clock)}
@@ -194,6 +247,14 @@ fun ChatInboxScreen(
     }
     replyNote?.let{note->AlertDialog(onDismissRequest={if(!connecting)replyNote=null},title={Text("Reply to "+(peers[note.id]?.fullName?:"note"))},text={Column{Text(note.text);OutlinedTextField(message,{message=it.take(1000)},label={Text("Private reply")})}},confirmButton={TextButton(enabled=message.isNotBlank()&&!connecting&&note.active(clock),onClick={connect(note.id,"Reply to note: "+message)}){Text("Send")}},dismissButton={TextButton(enabled=!connecting,onClick={replyNote=null}){Text("Cancel")}})}
     if(map)AlertDialog(onDismissRequest={map=false},title={Text("Friends map · Location off")},text={Text("For You does not collect or share your location in the inbox. Live friend locations are not enabled in this build.")},confirmButton={TextButton(onClick={map=false}){Text("Close")}})
-    if(compose)AlertDialog(onDismissRequest={compose=false},title={Text("New message")},text={LazyColumn(Modifier.heightIn(max=340.dp)){items(directory.filter{it.userId!=me.userId&&it.userId !in blockedIds}.filter{query.isBlank()||it.fullName.contains(query,true)||it.username.contains(query,true)}.take(60),key={it.userId}){u->Row(Modifier.fillMaxWidth().clickable{connect(u.userId)}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){UserAvatar(u.fullName,u.photoUrl,size=44.dp);Text(u.fullName)}}}},confirmButton={TextButton(onClick={compose=false}){Text("Close")}})
-    pendingRemove?.let{chat->AlertDialog(onDismissRequest={pendingRemove=null},title={Text(if(chat.status=="request")"Decline request?" else "Remove from your inbox?")},text={Text("The conversation will be hidden from your inbox, not deleted from either account. A new message may make it visible again.")},confirmButton={TextButton(onClick={pendingRemove=null;val stamp=Timestamp.now();update(chat,pref(chat).copy(hiddenAt=stamp),mapOf("hiddenAt" to FieldValue.serverTimestamp()))}){Text("Remove")}},dismissButton={TextButton(onClick={pendingRemove=null}){Text("Cancel")}})}
+    pendingRemove?.let{chat->
+        val request=InboxPolicy.incoming(chat,me.userId)
+        AlertDialog(onDismissRequest={pendingRemove=null},title={Text(if(request)"Decline message request?" else "Remove from your inbox?")},
+            text={Text(if(request)"The messages stay saved privately. This sender cannot send more pending messages unless you restore or accept the request." else "The conversation will be hidden from your inbox, not deleted from either account. A new message may make it visible again.")},
+            confirmButton={TextButton(onClick={
+                pendingRemove=null
+                if(request){update(chat,pref(chat).copy(declinedRequest=true,markedUnread=false),mapOf("declinedRequest" to true,"markedUnread" to false));requestPreviewId=null;showDeclined=false}
+                else{val stamp=Timestamp.now();update(chat,pref(chat).copy(hiddenAt=stamp,markedUnread=false),mapOf("hiddenAt" to FieldValue.serverTimestamp(),"markedUnread" to false))}
+            },enabled=!isBusy(chat)){Text(if(request)"Decline" else "Remove")}},dismissButton={TextButton(onClick={pendingRemove=null}){Text("Cancel")}})
+    }
 }
