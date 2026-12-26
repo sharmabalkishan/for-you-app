@@ -199,15 +199,53 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
             }
         }.await()
     }
-    private val highlights=db.collection("storyHighlightsV2")
-    suspend fun saveHighlight(story: StoryV2) {
-        val ref=highlights.document(story.id)
+    private val archives=db.collection("storyArchiveV2")
+    fun observeArchive(uid:String):Flow<List<StoryArchiveEntry>> =
+        archives.whereEqualTo("authorId",uid).limit(100).snapshots()
+            .map { it.toObjects(StoryArchiveEntry::class.java) }
+    suspend fun saveArchive(storyId:String) {
+        val story=stories.document(storyId).get(Source.SERVER).await().toObject(StoryV2::class.java)
+            ?: error("Story unavailable")
+        check(story.isActive()){"Story expired"}
+        val created=story.createdAt ?: error("Story unavailable")
+        val ref=archives.document(storyId)
         val existing=ref.get(Source.SERVER).await()
         if(existing.getString("state")=="active")return
         if(!existing.exists())ref.set(mapOf("authorId" to story.authorId,"authorName" to story.authorName,
-            "mediaType" to story.mediaType,"audience" to story.audience,"state" to "draft","createdAt" to FieldValue.serverTimestamp())).await()
-        com.example.core.StoryMediaClient.createHighlight(story.id)
+            "mediaType" to story.mediaType,"audience" to story.audience,"state" to "draft",
+            "originalCreatedAt" to created,"expiresAt" to Timestamp(created.seconds+30L*86400L,created.nanoseconds),
+            "createdAt" to FieldValue.serverTimestamp())).await()
+        com.example.core.StoryMediaClient.createArchive(storyId)
         ref.update("state","active").await()
+    }
+    suspend fun deleteArchive(id:String) {
+        com.example.core.StoryMediaClient.deleteArchive(id)
+        archives.document(id).delete().await()
+    }
+    private val highlights=db.collection("storyHighlightsV2")
+    suspend fun saveHighlight(story: StoryV2, album:String="Highlights") {
+        val ref=highlights.document(story.id)
+        val existing=ref.get(Source.SERVER).await()
+        if(existing.getString("state")=="active"){renameHighlight(story.id,album);return}
+        if(!existing.exists())ref.set(mapOf("authorId" to story.authorId,"authorName" to story.authorName,
+            "mediaType" to story.mediaType,"audience" to story.audience,"state" to "draft","createdAt" to FieldValue.serverTimestamp(),"album" to album.trim().take(40))).await()
+        com.example.core.StoryMediaClient.createHighlight(story.id)
+        ref.update(mapOf("state" to "active","album" to album.trim().take(40))).await()
+    }
+    suspend fun highlightFromArchive(item:StoryArchiveEntry,album:String) {
+        check(item.available()){"Archive expired"}
+        val ref=highlights.document(item.id)
+        val existing=ref.get(Source.SERVER).await()
+        if(existing.getString("state")=="active"){renameHighlight(item.id,album);return}
+        if(!existing.exists())ref.set(mapOf("authorId" to item.authorId,"authorName" to item.authorName,
+            "mediaType" to item.mediaType,"audience" to item.audience,"state" to "draft",
+            "createdAt" to FieldValue.serverTimestamp(),"album" to album.trim().take(40))).await()
+        com.example.core.StoryMediaClient.highlightFromArchive(item.id)
+        ref.update(mapOf("state" to "active","album" to album.trim().take(40))).await()
+    }
+    suspend fun renameHighlight(id:String,album:String) {
+        require(album.isNotBlank()&&album.trim().length<=40)
+        highlights.document(id).update("album",album.trim()).await()
     }
     fun observeHighlights(uid:String,author:String,isFriend:Boolean,isFollowing:Boolean=false):Flow<List<StoryHighlight>> {
         fun listen(query:Query)=query.snapshots().map{it.toObjects(StoryHighlight::class.java)}.catch{e->if(e is CancellationException)throw e;emit(emptyList())}

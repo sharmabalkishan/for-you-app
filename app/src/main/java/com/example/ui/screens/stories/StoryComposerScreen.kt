@@ -80,6 +80,8 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
     var interactiveJson by rememberSaveable{mutableStateOf("")}
     val interactive=remember(interactiveJson){decodeStorySticker(interactiveJson)}
     var sendConfirm by remember{mutableStateOf(false)}
+    val archivePrefs=remember(me.userId){ctx.getSharedPreferences("story_archive_preferences",android.content.Context.MODE_PRIVATE)}
+    var archiveEnabled by rememberSaveable(me.userId){mutableStateOf(archivePrefs.getBoolean(me.userId,false))}
     var saved by remember{mutableStateOf("")}
     var layerJson by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     fun deserialize(raw:String):StoryOverlay {val j=JSONObject(raw);return StoryOverlay(j.getString("text"),j.getDouble("x").toFloat(),j.getDouble("y").toFloat(),j.getDouble("scale").toFloat(),j.getDouble("angle").toFloat(),j.getInt("color"),j.getBoolean("pill"),j.optInt("font"),j.optInt("alignment",1))}
@@ -144,7 +146,9 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
                 val id=draft.ifBlank { UUID.randomUUID().toString().also { draft=it } }
                 repo.createDraft(id,me,result.type,if(fill) "cover" else "contain",audience,share,reshare,result.width,result.height,result.seconds,mentions.toList(),repostId,allowReplies,interactive)
                 stage="Uploading story";StoryMediaClient.upload(id,result){progress=it}
-                stage="Publishing";repo.publish(id);draft="";if(autoSave){try{StoryCameraMedia.saveToGallery(ctx,result)}catch(e:CancellationException){throw e}catch(_:Exception){android.widget.Toast.makeText(ctx,"Story published; local save failed",android.widget.Toast.LENGTH_SHORT).show()}};if(sendAfter)onPublishedForShare(id)else onPublished()
+                stage="Publishing";repo.publish(id);draft="";
+                if(archiveEnabled){stage="Saving private archive";try{repo.saveArchive(id)}catch(e:CancellationException){throw e}catch(_:Exception){android.widget.Toast.makeText(ctx,"Story published; archive not saved. Retry from story options.",android.widget.Toast.LENGTH_LONG).show()}}
+                if(autoSave){try{StoryCameraMedia.saveToGallery(ctx,result)}catch(e:CancellationException){throw e}catch(_:Exception){android.widget.Toast.makeText(ctx,"Story published; local save failed",android.widget.Toast.LENGTH_SHORT).show()}};if(sendAfter)onPublishedForShare(id)else onPublished()
             } catch(e:CancellationException){throw e} catch(e:Exception){error=e.message?.take(180) ?: "Upload failed. Retry."}
             finally {prepared?.clear();busy=false}
         }
@@ -223,6 +227,7 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
         TextButton(onClick={mentionDialog=true},enabled=!busy){Text("Mention friends (${mentions.size})")}
         Row(verticalAlignment=Alignment.CenterVertically){Text("Allow sharing",Modifier.weight(1f));Switch(share,{share=it;draft=""},enabled=!busy)}
         Row(verticalAlignment=Alignment.CenterVertically){Text("Allow resharing",Modifier.weight(1f));Switch(reshare,{reshare=it;draft=""},enabled=!busy)}
+        Row(verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text("Save private story archive");Text("Keep a private media copy for 30 days",style=MaterialTheme.typography.bodySmall)};Switch(archiveEnabled,{archiveEnabled=it;archivePrefs.edit().putBoolean(me.userId,it).apply()},enabled=!busy)}
         if(saved.isNotBlank())Text(saved,color=MaterialTheme.colorScheme.primary)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
             Button(onClick={publish(audience)},enabled=!busy,modifier=Modifier.weight(1f)){Text("Your Story")}

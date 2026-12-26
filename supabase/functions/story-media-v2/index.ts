@@ -8,12 +8,12 @@ const storage = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABA
 const response = (status: number, data: unknown) => Response.json(data, {status,headers:{"Cache-Control":"no-store"}});
 const idValid = (id: string) => /^[A-Za-z0-9_-]{1,128}$/.test(id);
 
-async function cleanupExpired(limit: number): Promise<number> {
+async function cleanupExpired(limit: number, prefix="story", days=1): Promise<number> {
   const store=storage.from(bucket);
-  const {data,error}=await store.list("story",{limit,sortBy:{column:"created_at",order:"asc"}});
+  const {data,error}=await store.list(prefix,{limit,sortBy:{column:"created_at",order:"asc"}});
   if(error)throw error;
   // Object creation follows draft creation: waiting 24h+5m never removes an active story.
-  const stale=(data??[]).filter(x=>Number.isFinite(Date.parse(x.created_at))&&Date.now()-Date.parse(x.created_at)>24*3600000+300000).map(x=>"story/"+x.name);
+  const stale=(data??[]).filter(x=>Number.isFinite(Date.parse(x.created_at))&&Date.now()-Date.parse(x.created_at)>days*24*3600000+300000).map(x=>prefix+"/"+x.name);
   if(stale.length){const result=await store.remove(stale);if(result.error)throw result.error}
   return stale.length;
 }
@@ -32,7 +32,8 @@ Deno.serve(async (req) => {
       if(!sameToken(token??"",secret))return response(401,{error:"authentication"});
       // Bounded batches prevent a large expired backlog from exceeding free-tier runtime limits.
       let removed=0;for(let i=0;i<4;i++){const count=await cleanupExpired(100);removed+=count;if(count<100)break}
-      return response(200,{removed});
+      let archivesRemoved=0;for(let i=0;i<2;i++){const count=await cleanupExpired(100,"archive",30);archivesRemoved+=count;if(count<100)break}
+      return response(200,{removed,archivesRemoved});
     }
     if(!token) return response(401,{error:"authentication"});
     let uid: string;
@@ -46,16 +47,49 @@ Deno.serve(async (req) => {
     if(appCheck) headers["X-Firebase-AppCheck"]=appCheck;
     const root="https://firestore.googleapis.com/v1/projects/"+project+"/databases/(default)/documents/";
     const highlightAction=action==="highlight_read"||action==="highlight_delete";
-    const doc=await fetch(root+(highlightAction?"storyHighlightsV2/":"storiesV2/")+id,{headers});
+    const archiveAction=["archive_read","archive_delete","highlight_from_archive"].includes(action??"");
+    const doc=await fetch(root+(highlightAction?"storyHighlightsV2/":archiveAction?"storyArchiveV2/":"storiesV2/")+id,{headers});
     if(!doc.ok) return response(doc.status===404?404:403,{error:"unavailable"});
     const f=(await doc.json()).fields??{};
     const author=f.authorId?.stringValue??""; const state=f.state?.stringValue;
     if(!idValid(author)) return response(404,{error:"unavailable"});
     const ext=part==="media"&&f.mediaType?.stringValue==="video"?"mp4":"jpg";
-    const prefix=highlightAction?"highlight/":"story/";
+    const prefix=highlightAction?"highlight/":archiveAction?"archive/":"story/";
     const path=prefix+author+"."+id+"."+part+"."+ext;
     const store=storage.from(bucket);
-    if(action==="highlight_create"){
+    if(action==="archive_create"){
+      if(author!==uid||state!=="active"||Date.parse(f.expiresAt?.timestampValue??"")<=Date.now())return response(403,{error:"owner and active story required"});
+      const draft=await fetch(root+"storyArchiveV2/"+id,{headers});
+      if(!draft.ok)return response(403,{error:"archive draft required"});
+      const fields=(await draft.json()).fields??{};
+      if(fields.authorId?.stringValue!==uid||fields.state?.stringValue!=="draft")return response(403,{error:"archive draft required"});
+      // Bounded retention and an advisory per-account capacity check protect the free storage pool.
+      await cleanupExpired(20,"archive",30).catch(()=>0);
+      const {data,error}=await store.list("archive",{limit:100,search:author+"."});
+      if(error)return response(503,{error:"archive unavailable"});
+      const other=(data??[]).filter(x=>x.name.startsWith(author+".")&&!x.name.startsWith(author+"."+id+"."));
+      if(other.length>=40)return response(409,{error:"archive full"});
+      for(const item of ["media","thumbnail"]){
+        const suffix=author+"."+id+"."+item+"."+(item==="media"&&f.mediaType?.stringValue==="video"?"mp4":"jpg");
+        const target="archive/"+suffix;
+        await store.remove([target]);
+        const {error}=await store.copy("story/"+suffix,target);
+        if(error)return response(503,{error:"archive copy failed"});
+      }
+      return response(200,{ok:true});
+    }
+    if(action==="archive_read"){
+      const left=Date.parse(f.expiresAt?.timestampValue??"")-Date.now();
+      if(author!==uid||state!=="active"||!Number.isFinite(left)||left<1000)return response(403,{error:"unavailable"});
+      const {data,error}=await store.createSignedUrl(path,Math.min(60,Math.floor(left/1000)));
+      return error||!data?response(404,{error:"unavailable"}):response(200,{url:data.signedUrl});
+    }
+    if(action==="archive_delete"){
+      if(author!==uid)return response(403,{error:"owner required"});
+      const {error}=await store.remove(["archive/"+author+"."+id+".media.jpg","archive/"+author+"."+id+".media.mp4","archive/"+author+"."+id+".thumbnail.jpg"]);
+      return response(error?503:200,{ok:!error});
+    }
+    if(action==="highlight_create"||action==="highlight_from_archive"){
       if(author!==uid||state!=="active"||Date.parse(f.expiresAt?.timestampValue??"")<=Date.now()) return response(403,{error:"owner and active story required"});
       const draft=await fetch(root+"storyHighlightsV2/"+id,{headers});
       if(!draft.ok)return response(403,{error:"highlight draft required"});
@@ -66,7 +100,7 @@ Deno.serve(async (req) => {
         const target="highlight/"+suffix;
         // Draft-only replacement allows safe retry; active highlights cannot be overwritten.
         await store.remove([target]);
-        const {error}=await store.copy("story/"+suffix,target);
+        const {error}=await store.copy((action==="highlight_from_archive"?"archive/":"story/")+suffix,target);
         if(error)return response(503,{error:"highlight copy failed"});
       }
       return response(200,{ok:true});

@@ -1346,3 +1346,47 @@ test("Follower-only story DM payload allows authorized cards and rejects forged 
   await assertFails(a.doc("chats/"+ac+"/messages/unauthorized").set(card("unauthorized",ALICE,CHARLIE)));
   await assertFails(a.doc("chats/"+ab+"/messages/bad").set({...card("bad",ALICE,BOB),mediaUrl:"https://example.com/private"}));
 });
+
+
+test("Story archive strictly owner-only, exact expiry, immutable audience, and highlight from expired source",async()=>{
+  const original=await seedV2("followers");
+  const a=testEnv.authenticatedContext(ALICE).firestore(),b=testEnv.authenticatedContext(BOB).firestore(),c=testEnv.authenticatedContext(CHARLIE).firestore();
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const fb=firebase.default||firebase;const ts=fb.firestore.FieldValue.serverTimestamp();
+  const ref=a.doc("storyArchiveV2/story_1");const source=(await a.doc("storiesV2/story_1").get()).data();
+  const exact=new fb.firestore.Timestamp(source.createdAt.seconds+30*86400,source.createdAt.nanoseconds);
+  const draft={authorId:ALICE,authorName:source.authorName,mediaType:source.mediaType,audience:source.audience,state:"draft",originalCreatedAt:source.createdAt,expiresAt:exact,createdAt:ts};
+  await assertFails(b.doc("storyArchiveV2/story_1").set(draft));
+  await assertFails(ref.set({...draft,audience:"public"}));
+  await assertFails(ref.set({...draft,expiresAt:new Date(exact.toMillis()+10000)}));
+  await assertSucceeds(ref.set(draft));await assertFails(b.doc("storyArchiveV2/story_1").get());
+  await assertFails(ref.update({state:"active",audience:"public"}));
+  await assertSucceeds(ref.update({state:"active"}));
+  await assertSucceeds(a.collection("storyArchiveV2").where("authorId","==",ALICE).limit(100).get());
+  await assertFails(b.collection("storyArchiveV2").where("authorId","==",ALICE).get());
+  await assertFails(b.doc("storyArchiveV2/story_1").get());
+  await assertFails(b.doc("storyArchiveV2/story_1").delete());
+  await testEnv.withSecurityRulesDisabled(async ctx=>ctx.firestore().doc("storiesV2/story_1").update({expiresAt:pastTs()}));
+  await assertFails(b.doc("storiesV2/story_1").get());
+  const hl=a.doc("storyHighlightsV2/story_1");
+  const hd={authorId:ALICE,authorName:source.authorName,mediaType:source.mediaType,audience:source.audience,state:"draft",createdAt:ts,album:"Travel"};
+  await assertFails(hl.set({...hd,audience:"public"}));
+  await assertSucceeds(hl.set(hd));await assertSucceeds(hl.update({state:"active"}));
+  await assertFails(b.doc("storyHighlightsV2/story_1").update({album:"Forged"}));
+  await assertFails(hl.update({audience:"public"}));await assertFails(hl.update({album:"x".repeat(41)}));
+  await assertSucceeds(hl.update({album:"Memories"}));
+  await assertSucceeds(b.doc("storyHighlightsV2/story_1").get());
+  await assertFails(c.doc("storyHighlightsV2/story_1").get());
+  await assertSucceeds(ref.delete());
+  await assertSucceeds(b.doc("storyHighlightsV2/story_1").get());
+});
+
+test("Expired or forged archive cannot create a Highlight",async()=>{
+  const a=testEnv.authenticatedContext(ALICE).firestore();
+  await testEnv.withSecurityRulesDisabled(async ctx=>{
+    await ctx.firestore().doc("storyArchiveV2/expired_archive").set({authorId:ALICE,authorName:"Alice",mediaType:"image",audience:"public",state:"active",originalCreatedAt:pastTs(),createdAt:pastTs(),expiresAt:pastTs()});
+  });
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const ts=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
+  await assertFails(a.doc("storyHighlightsV2/expired_archive").set({authorId:ALICE,authorName:"Alice",mediaType:"image",audience:"public",state:"draft",createdAt:ts,album:"Old"}));
+});

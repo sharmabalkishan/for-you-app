@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.screens.stories.StoryArchiveContent
+
 import android.content.Intent
 import android.net.Uri
 
@@ -235,7 +237,7 @@ fun SettingsScreen(
     var page by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf("")}
     BackHandler{if(page.isNotBlank())page="" else onBack()}
     if(page.isNotBlank()){
-        val title=when(page){"saved"->"Saved posts";"liked"->"Liked posts";"help"->"Help and support";"about"->"About For You";else->"Log out"}
+        val title=when(page){"saved"->"Saved posts";"liked"->"Liked posts";"archive"->"Story archive";"help"->"Help and support";"about"->"About For You";else->"Log out"}
         ProfilePage(title,{page=""}){
             when(page){
                 "saved","liked"->{
@@ -245,6 +247,7 @@ fun SettingsScreen(
                         items(list.size){i->ProfileMediaTile(list[i]){onOpenPost(list[i].id)}}
                     }
                 }
+                "archive"->StoryArchiveContent(viewModel.storyV2Repo,me.userId)
                 "help"->Text("Use Report in a post or chat to flag an issue. Voice greeting playback needs English (India) speech data installed in Android settings.",Modifier.padding(20.dp))
                 "about"->Text("For You · Social networking and private messaging. Version ${com.example.BuildConfig.VERSION_NAME}.",Modifier.padding(20.dp))
                 else->Column(Modifier.padding(20.dp)){Text("Your profile, posts, and chats remain saved.");TextButton(onClick={signOutUser(credentialManager,scope){onLoggedOut()}}){Text("Log out")};TextButton(onClick={page=""}){Text("Cancel")}}
@@ -282,6 +285,10 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             SettingsCard("App Updates") { AppUpdatePanel() }
+
+            SettingsCard("Your Stories") {
+                TextButton(onClick={page="archive"},modifier=Modifier.fillMaxWidth()){Text("Story archive")}
+            }
 
             SettingsCard("Your Posts") {
                 Row(

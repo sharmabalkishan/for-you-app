@@ -226,6 +226,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
                             Box{IconButton(onClick={menu=true}){Icon(Icons.Filled.MoreVert,"Story options",tint=Color.White)};DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
                         if(s.authorId==me.userId){
                             DropdownMenuItem(text={Text("Delete story")},onClick={menu=false;confirmDelete=true})
+                            DropdownMenuItem(text={Text("Save to private archive")},onClick={menu=false;scope.launch{try{repo.saveArchive(s.id);notice="Saved privately for 30 days"}catch(e:CancellationException){throw e}catch(_:Exception){notice="Could not save archive. Check capacity and retry."}}})
                             DropdownMenuItem(text={Text("Add to highlights")},onClick={menu=false;scope.launch{try{repo.saveHighlight(s);notice="Saved to profile highlights"}catch(e:CancellationException){throw e}catch(_:Exception){notice="Could not save highlight. Retry."}}})
                             DropdownMenuItem(text={Text("Save to device")},onClick={menu=false;scope.launch{
                                 try{check(Build.VERSION.SDK_INT>=29){"Save requires Android 10 or newer"};withContext(Dispatchers.IO){
@@ -276,7 +277,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
             }
             if(stickerSheet && s.interactiveSticker!=null)StoryStickerInteractionSheet(s,me,vm,repo,onDismiss={stickerSheet=false})
             if(commentsSheet)StoryCommentsSheet(s,me,vm,repo,onDismiss={commentsSheet=false},onProfile=onOpenProfile)
-            if(confirmDelete) AlertDialog(onDismissRequest={confirmDelete=false},title={Text("Delete story?")},text={Text("This story and its shared previews will become unavailable.")},confirmButton={TextButton(onClick={confirmDelete=false;scope.launch{try{try{StoryMediaClient.delete(s.id)}catch(e:CancellationException){throw e}catch(_:Exception){};repo.delete(s.id);onClose()}catch(e:CancellationException){throw e}catch(_:Exception){notice="Delete failed"}}}){Text("Delete")}},dismissButton={TextButton(onClick={confirmDelete=false}){Text("Cancel")}})
+            if(confirmDelete) AlertDialog(onDismissRequest={confirmDelete=false},title={Text("Delete story?")},text={Text("This story and its shared previews will become unavailable. Any saved archive or highlight copy is managed separately.")},confirmButton={TextButton(onClick={confirmDelete=false;scope.launch{try{try{StoryMediaClient.delete(s.id)}catch(e:CancellationException){throw e}catch(_:Exception){};repo.delete(s.id);onClose()}catch(e:CancellationException){throw e}catch(_:Exception){notice="Delete failed"}}}){Text("Delete")}},dismissButton={TextButton(onClick={confirmDelete=false}){Text("Cancel")}})
             if(shareSheet)StoryShareSheet(s,me,vm,repo,onDismiss={shareSheet=false},onExternal={external(false)},onCopy={external(true)})
             if(insights)StoryInsights(s,repo){insights=false}
         }

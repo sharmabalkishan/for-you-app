@@ -92,7 +92,8 @@ data class StoryHighlight(
     val mediaType:String="image",
     val audience:String="followers",
     val state:String="draft",
-    @ServerTimestamp val createdAt:Timestamp?=null
+    @ServerTimestamp val createdAt:Timestamp?=null,
+    val album:String=""
 )
 
 @Keep
@@ -129,3 +130,20 @@ data class StoryStickerResponse(
     val sliderValue:Int=0,
     @ServerTimestamp val createdAt:Timestamp?=null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class StoryArchiveEntry(
+    @DocumentId val id:String="",
+    val authorId:String="",
+    val authorName:String="",
+    val mediaType:String="image",
+    val audience:String="followers",
+    val state:String="draft",
+    val originalCreatedAt:Timestamp?=null,
+    val expiresAt:Timestamp?=null,
+    @ServerTimestamp val createdAt:Timestamp?=null
+) {
+    fun available(now:Long=System.currentTimeMillis()) =
+        state=="active" && (expiresAt?.toDate()?.time?:0)>now
+}
