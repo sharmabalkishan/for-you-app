@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import com.example.ui.screens.stories.StoryArchiveContent
+import com.example.ui.screens.stories.StoryAudienceSettingsContent
 
 import android.content.Intent
 import android.net.Uri
@@ -237,7 +238,7 @@ fun SettingsScreen(
     var page by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf("")}
     BackHandler{if(page.isNotBlank())page="" else onBack()}
     if(page.isNotBlank()){
-        val title=when(page){"saved"->"Saved posts";"liked"->"Liked posts";"archive"->"Story archive";"help"->"Help and support";"about"->"About For You";else->"Log out"}
+        val title=when(page){"saved"->"Saved posts";"liked"->"Liked posts";"archive"->"Story archive";"close_friends"->"Close friends";"muted_stories"->"Muted stories";"clip_storage"->"Video upload storage";"help"->"Help and support";"about"->"About For You";else->"Log out"}
         ProfilePage(title,{page=""}){
             when(page){
                 "saved","liked"->{
@@ -248,6 +249,8 @@ fun SettingsScreen(
                     }
                 }
                 "archive"->StoryArchiveContent(viewModel.storyV2Repo,me.userId)
+                "close_friends","muted_stories"->StoryAudienceSettingsContent(viewModel,me.userId,page=="muted_stories")
+                "clip_storage"->ManagedVideoStorageContent(viewModel,me.userId)
                 "help"->Text("Use Report in a post or chat to flag an issue. Voice greeting playback needs English (India) speech data installed in Android settings.",Modifier.padding(20.dp))
                 "about"->Text("For You · Social networking and private messaging. Version ${com.example.BuildConfig.VERSION_NAME}.",Modifier.padding(20.dp))
                 else->Column(Modifier.padding(20.dp)){Text("Your profile, posts, and chats remain saved.");TextButton(onClick={signOutUser(credentialManager,scope){onLoggedOut()}}){Text("Log out")};TextButton(onClick={page=""}){Text("Cancel")}}
@@ -288,9 +291,12 @@ fun SettingsScreen(
 
             SettingsCard("Your Stories") {
                 TextButton(onClick={page="archive"},modifier=Modifier.fillMaxWidth()){Text("Story archive")}
+                TextButton(onClick={page="close_friends"},modifier=Modifier.fillMaxWidth()){Text("Close friends")}
+                TextButton(onClick={page="muted_stories"},modifier=Modifier.fillMaxWidth()){Text("Muted stories")}
             }
 
             SettingsCard("Your Posts") {
+                TextButton(onClick={page="clip_storage"},modifier=Modifier.fillMaxWidth()){Text("Video upload storage")}
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -428,7 +434,7 @@ fun SettingsScreen(
 
             SettingsCard("Backend & Notifications Status") {
                 Text(
-                    text = "Real-time 1:1 chat, typing indicators, read receipts, partner games, and Shayari posts run directly on Cloud Firestore with Firebase Authentication. FCM token registration is active; enable Firebase Storage (for large videos) and Cloud Functions (for background push delivery) in Firebase Console if needed.",
+                    text = "Real-time 1:1 chat, typing indicators, read receipts, partner games, and Shayari posts run directly on Cloud Firestore with Firebase Authentication. Existing Firebase authentication and Firestore are used. Private video/story media and push delivery use the existing free-tier relay where configured; no paid services are required by these settings.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SoftLoveSecondaryText
                 )

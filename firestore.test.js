@@ -1431,6 +1431,8 @@ test("Managed video posts require paired upload draft, exact ID and atomic delet
   await assertFails(b.doc("postVideoUploads/"+id).set(draft));
   await assertSucceeds(marker.set(draft));
   await assertFails(b.doc("postVideoUploads/"+id).get());
+  await assertSucceeds(a.collection("postVideoUploads").where("authorId","==",ALICE).limit(100).get());
+  await assertFails(b.collection("postVideoUploads").where("authorId","==",ALICE).get());
   await assertFails(post.set(data));await assertFails(marker.update({state:"active"}));
   const pair=a.batch();pair.set(post,data);pair.update(marker,{state:"active"});
   await assertSucceeds(pair.commit());await assertSucceeds(a.doc("posts/"+id).get());

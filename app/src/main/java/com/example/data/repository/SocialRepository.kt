@@ -570,10 +570,13 @@ class SocialRepository(
             createPost(me,caption,listOf(com.example.core.PostVideoReference.of(id)),"video",location,audience,postType,category,tags,id)
         }catch(e:CancellationException){throw e}catch(e:Exception){Result.failure(e)}
     }
+    fun observeManagedVideoUploads(uid:String):Flow<List<com.example.data.model.ManagedVideoUpload>> =
+        db.collection("postVideoUploads").whereEqualTo("authorId",uid).limit(100).snapshots()
+            .map{it.toObjects(com.example.data.model.ManagedVideoUpload::class.java)}
     suspend fun abandonManagedVideo(id:String) {
         val marker=db.collection("postVideoUploads").document(id)
         val data=marker.get(com.google.firebase.firestore.Source.SERVER).await()
-        if(data.exists()&&data.getString("state")=="draft"){
+        if(data.exists()&&data.getString("state") in setOf("draft","deleting")){
             com.example.core.StoryMediaClient.removePostVideo(id)
             marker.delete().await()
         }
