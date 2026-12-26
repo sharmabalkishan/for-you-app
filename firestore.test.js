@@ -848,6 +848,8 @@ test("V2 exact draft expiry and media dimensions",async()=>{
   const draft=v2Story();delete draft.expiresAt;draft.state="draft";draft.createdAt=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
   const ref=alice.doc("storiesV2/draft1");
   await assertFails(alice.doc("storiesV2/bad").set({...draft,width:721}));
+  await assertFails(alice.doc("storiesV2/badReply").set({...draft,allowReplies:"false"}));
+  await assertSucceeds(alice.doc("storiesV2/privateReply").set({...draft,allowReplies:false}));
   await assertSucceeds(ref.set(draft));
   const snap=await ref.get();const created=snap.data().createdAt;
   await assertFails(ref.update({state:"active",expiresAt:new Date(created.toMillis()+172800000)}));
@@ -996,4 +998,20 @@ test("Post shares and comment likes require matched per-user markers", async () 
   batch=b.batch();batch.delete(marker);batch.update(c,{likesCount:0});await assertSucceeds(batch.commit());
   await assertFails(c.delete());
   await assertSucceeds(a.doc("posts/p1/comments/c1").delete());
+});
+
+
+test("Story V2 opt-out blocks DM replies while legacy and sharing remain compatible",async()=>{
+  const data=await seedV2("followers");
+  const bob=testEnv.authenticatedContext(BOB).firestore();
+  const id=[ALICE,BOB].sort().join("_");
+  await testEnv.withSecurityRulesDisabled(async c=>{
+    const db=c.firestore();
+    await db.doc("chats/"+id).set({participantUids:[ALICE,BOB],theme:"Soft Love",status:"active",createdAt:pastTs(),updatedAt:pastTs()});
+    await db.doc("storiesV2/story_1").update({allowReplies:false});
+  });
+  const msg=(mid)=>({messageId:mid,senderId:BOB,receiverId:ALICE,participantUids:[BOB,ALICE],type:"story_reply",text:"Hello",createdAt:pastTs(),storyShare:{storyId:"story_1",storyAuthorId:ALICE,storyAuthorName:"",storyExpiresAt:data.expiresAt,audience:"followers"}});
+  await assertFails(bob.doc("chats/"+id+"/messages/blocked").set(msg("blocked")));
+  await testEnv.withSecurityRulesDisabled(async c=>c.firestore().doc("storiesV2/story_1").update({allowReplies:true}));
+  await assertSucceeds(bob.doc("chats/"+id+"/messages/enabled").set(msg("enabled")));
 });
