@@ -62,6 +62,8 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.example.core.FeedEngagement
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.runtime.SideEffect
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -103,6 +105,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.DiscoveryPolicy
 import com.example.core.FeedMediaPolicy
 import com.example.core.FeedViewportPolicy
 import com.example.core.VisibleFeedItem
@@ -169,10 +172,10 @@ fun HomeScreen(
 
     var openedPost by remember { mutableStateOf<Post?>(null) }
 
-    LaunchedEffect(openPostId, postsState, feedFriends) {
+    LaunchedEffect(openPostId, postsState, feedFriends, hiddenIds, blockedUsers) {
         val requestedId = openPostId ?: return@LaunchedEffect
         val loadedPosts = (postsState as? UiState.Success)?.data ?: return@LaunchedEffect
-        val match = loadedPosts.firstOrNull { it.id == requestedId &&
+        val match = loadedPosts.firstOrNull { it.id == requestedId && it.id !in hiddenIds && blockedUsers.none{b->b.blockedUid==it.authorId} &&
             FeedMediaPolicy.hasSupportedMedia(it.mediaType, it.mediaUrls) &&
             (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in feedFriends)) }
         if (match != null) {
@@ -276,15 +279,27 @@ fun HomeScreen(
     fun addStory() = storyPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
 
     var selectedHashtag by rememberSaveable { mutableStateOf<String?>(null) }
-    val filteredPosts = remember(postsState, hiddenIds, blockedUids, feedFriends, me.userId, clipsOnly, selectedHashtag) {
-        (postsState as? UiState.Success)?.data.orEmpty().filter { post ->
-            FeedMediaPolicy.hasSupportedMedia(post.mediaType, post.mediaUrls) &&
-                post.id !in hiddenIds && post.authorId !in blockedUids &&
-                (post.authorId == me.userId || post.audience == "public" ||
-                    (post.audience == "friends" && post.authorId in feedFriends)) &&
-                (!clipsOnly || post.mediaType == "video") && (selectedHashtag == null ||
-                    Regex("#[\\p{L}\\p{N}_]+").findAll(post.caption).any { it.value.equals(selectedHashtag, true) })
-        }.distinctBy { it.id }
+    var clipModeName by rememberSaveable(me.userId){mutableStateOf(DiscoveryPolicy.ClipMode.FOR_YOU.name)}
+    val clipMode=DiscoveryPolicy.ClipMode.valueOf(clipModeName)
+    val privateAuthors=remember(directory){directory.filter{it.privateProfile}.map{it.userId}.toSet()}
+    val knownAuthors=remember(directory){directory.map{it.userId}.toSet()}
+    val eligiblePosts=remember(postsState,hiddenIds,blockedUids,feedFriends,me.userId,clipsOnly,selectedHashtag,clipMode,followingIds,privateAuthors,knownAuthors){
+        val all=(postsState as? UiState.Success)?.data.orEmpty()
+        val visible=if(clipsOnly)DiscoveryPolicy.clips(all,clipMode,me.userId,feedFriends,hiddenIds,blockedUids,privateAuthors,followingIds.orEmpty())
+            .filter{clipMode!=DiscoveryPolicy.ClipMode.FOR_YOU||it.authorId in knownAuthors}
+            else all.filter{DiscoveryPolicy.visible(it,me.userId,feedFriends,hiddenIds,blockedUids)}
+        visible.filter{post->selectedHashtag?.let{DiscoveryPolicy.normalized(it) in DiscoveryPolicy.hashtags(post.caption)}?:true}.distinctBy{it.id}
+    }
+    val clipIds=remember(eligiblePosts){eligiblePosts.map{it.id}.toSet()}
+    val clipRanking=remember(clipIds,refreshGeneration,clipMode,followingIds,clipsOnly){
+        if(clipsOnly&&clipMode==DiscoveryPolicy.ClipMode.FOR_YOU)DiscoveryPolicy.ranked(DiscoveryPolicy.recent(eligiblePosts).take(500),followingIds.orEmpty(),System.currentTimeMillis())
+        else eligiblePosts
+    }
+    var stableClipIds by remember(me.userId,clipMode,refreshGeneration,selectedHashtag,clipsOnly){mutableStateOf(emptyList<String>())}
+    val orderedClipIds=if(clipsOnly)DiscoveryPolicy.ordered(stableClipIds,clipRanking)else emptyList()
+    SideEffect{if(clipsOnly&&stableClipIds!=orderedClipIds)stableClipIds=orderedClipIds}
+    val filteredPosts=remember(eligiblePosts,orderedClipIds,clipsOnly){
+        if(!clipsOnly)eligiblePosts else {val index=eligiblePosts.associateBy{it.id};orderedClipIds.mapNotNull{index[it]}}
     }
     val videoPostIds = remember(filteredPosts) { filteredPosts.filter { it.mediaType == "video" }.map { it.id }.toSet() }
     val primaryVideoId by remember(listState, videoPostIds) {
@@ -322,10 +337,26 @@ fun HomeScreen(
         }
     }
 
+    Column(Modifier.fillMaxSize().background(Color.White)){
+    if(clipsOnly){
+        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically){
+            listOf(DiscoveryPolicy.ClipMode.FOR_YOU to "For You",DiscoveryPolicy.ClipMode.FOLLOWING to "Following",DiscoveryPolicy.ClipMode.RECENT to "Recent").forEach{(mode,label)->
+                FilterChip(selected=clipMode==mode,onClick={
+                    if(clipMode!=mode){clipModeName=mode.name;selectedHashtag=null;scope.launch{listState.scrollToItem(0)}}
+                },label={Text(label)},modifier=Modifier.testTag("clips_mode_"+mode.name.lowercase()))
+            }
+        }
+        selectedHashtag?.let{tag->
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+                Text(tag,modifier=Modifier.weight(1f),fontWeight=FontWeight.SemiBold)
+                TextButton(onClick={selectedHashtag=null;scope.launch{listState.scrollToItem(0)}}){Text("Clear")}
+            }
+        }
+    }
     PullToRefreshBox(
         isRefreshing = refreshing,
-        onRefresh = viewModel::refreshHome,
-        modifier = Modifier.fillMaxSize().background(Color.White),
+        onRefresh = if(clipsOnly)viewModel::refreshDiscovery else viewModel::refreshHome,
+        modifier = Modifier.weight(1f).fillMaxWidth().background(Color.White),
         contentAlignment = Alignment.TopCenter
     ) {
     Box(
@@ -392,7 +423,7 @@ fun HomeScreen(
                 TextButton(onClick = viewModel::refreshHome) { Text(storyError.orEmpty()) }
             }
 
-            selectedHashtag?.let { tag -> item(key = "hashtag_filter") {
+            if(!clipsOnly)selectedHashtag?.let { tag -> item(key = "hashtag_filter") {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(tag, modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold)
                     TextButton(onClick = { selectedHashtag = null }) { Text("Clear") }
@@ -419,7 +450,7 @@ fun HomeScreen(
                             title = "Could not load feed",
                             subtitle = state.message,
                             actionLabel = "Retry",
-                            onAction = viewModel::refreshHome
+                            onAction = if(clipsOnly)viewModel::refreshDiscovery else viewModel::refreshHome
                         )
                     }
                 }
@@ -429,9 +460,13 @@ fun HomeScreen(
                         item {
                             EmptyStateCard(
                                 title = if (clipsOnly) "No clips yet" else "No posts yet",
-                                subtitle = if (clipsOnly) "Shared videos will appear here." else "Create a post or add friends to see their latest moments.",
-                                actionLabel = "Create First Post",
-                                onAction = onCreatePost
+                                subtitle = if(!clipsOnly)"Create a post or connect with people to see their latest moments."
+                                    else if(clipMode==DiscoveryPolicy.ClipMode.FOLLOWING&&followingIds==null)"Following is syncing. Refresh to retry."
+                                    else if(clipMode==DiscoveryPolicy.ClipMode.FOLLOWING)"Clips from accounts you follow will appear here when you have access."
+                                    else if(clipMode==DiscoveryPolicy.ClipMode.FOR_YOU)"New public clips from discoverable profiles will appear here."
+                                    else "Shared videos will appear here.",
+                                actionLabel = if(clipsOnly&&clipMode!=DiscoveryPolicy.ClipMode.RECENT)"Refresh clips" else "Create First Post",
+                                onAction = if(clipsOnly&&clipMode!=DiscoveryPolicy.ClipMode.RECENT)viewModel::refreshDiscovery else onCreatePost
                             )
                         }
                     } else {
@@ -441,14 +476,14 @@ fun HomeScreen(
                                 viewer = me,
                                 isSaved = post.id in savedIds,
                                 viewModel = viewModel,
-                                autoPlayVideo = !mediaObscured && lifecycleState == Lifecycle.State.RESUMED && primaryVideoId == post.id,
+                                autoPlayVideo = !mediaObscured && lifecycleState == Lifecycle.State.RESUMED && primaryVideoId == post.id && (!clipsOnly||!listState.isScrollInProgress),
                                 cardModifier = if(clipsOnly) Modifier.fillParentMaxHeight() else Modifier,
                                 clipPage = clipsOnly,
                                 onPostTapped = { openedPost = post },
                                 onOpenComments = { commentTargetPost = post },
                                 onOpenProfile = { onOpenProfile(post.authorId) },
                                 onMention = { handle -> directory.firstOrNull { it.username.equals(handle, true) }?.let { onOpenProfile(it.userId) } ?: viewModel.showToast("Profile unavailable") },
-                                onHashtag = { selectedHashtag = it },
+                                onHashtag = { selectedHashtag = it;if(clipsOnly)scope.launch{listState.scrollToItem(0)} },
                                 hasActiveStory = post.authorId in activeStoryAuthors,
                                 isFollowing = post.authorId in followingIds.orEmpty(),
                                 authorEntry = directory.firstOrNull { it.userId == post.authorId },
@@ -475,6 +510,7 @@ fun HomeScreen(
     }
 
     } // pull-to-refresh container
+    } // feed or clip controls
 
     // Story caption confirm dialog
     if (storyCaptionDialogUri != null) {

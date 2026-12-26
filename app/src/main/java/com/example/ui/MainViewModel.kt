@@ -82,10 +82,9 @@ class MainViewModel(
     val profileState: StateFlow<UiState<UserProfile?>> =
         socialRepo.observeProfile(currentUserId).toSafeUiState("profile")
 
-    val directoryState: StateFlow<List<DirectoryEntry>> =
-        socialRepo.observeDirectory().toSafeStateFlow("Directory", emptyList())
-
     private val refreshGeneration = MutableStateFlow(0)
+    val directoryState: StateFlow<List<DirectoryEntry>> =
+        refreshGeneration.flatMapLatest { socialRepo.observeDirectory() }.toSafeStateFlow("Directory", emptyList())
     val feedRefreshGeneration = refreshGeneration.asStateFlow()
     private val _refreshing = MutableStateFlow(false)
     val refreshing = _refreshing.asStateFlow()
@@ -106,6 +105,22 @@ class MainViewModel(
         }
     }
 
+    /** Discovery refresh never invokes the bot's daily-post hook. */
+    fun refreshDiscovery() {
+        if (_refreshing.value) return
+        _refreshing.value = true
+        viewModelScope.launch {
+            try {
+                socialRepo.refreshDiscovery(currentUserId, feedFriendIdsState.value)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { showToast("Could not refresh discovery: check your connection.") }
+            finally {
+                refreshGeneration.value += 1
+                _refreshing.value = false
+            }
+        }
+    }
+
     val friendRequestsState: StateFlow<List<FriendRequest>> =
         refreshGeneration.flatMapLatest {
             socialRepo.observeFriendRequests(currentUserId).catch { Log.w("MainVM", "Requests listener", it) }
@@ -117,7 +132,7 @@ class MainViewModel(
         }.toSafeStateFlow("Friendships", emptyList())
 
     val blockedUsersState: StateFlow<List<BlockedUser>> =
-        socialRepo.observeBlockedUsers(currentUserId).toSafeStateFlow("BlockedUsers", emptyList())
+        refreshGeneration.flatMapLatest { socialRepo.observeBlockedUsers(currentUserId) }.toSafeStateFlow("BlockedUsers", emptyList())
 
     val feedFriendIdsState: StateFlow<Set<String>> =
         combine(friendshipsState, friendRequestsState, blockedUsersState) { edges, requests, blocked ->

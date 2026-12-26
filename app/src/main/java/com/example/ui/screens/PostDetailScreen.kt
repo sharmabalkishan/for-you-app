@@ -53,6 +53,7 @@ fun PostDetailScreen(postId: String, me: UserProfile, viewModel: MainViewModel, 
     val v2Source = remember(me.userId, feedFriends, following) { viewModel.storyV2Repo.observeTray(me.userId, feedFriends, following.orEmpty()) }
     val v2Stories by v2Source.collectAsStateWithLifecycle(initialValue = emptyList())
     val post = (state as? UiState.Success)?.data?.takeIf {
+        com.example.core.FeedMediaPolicy.hasSupportedMedia(it.mediaType,it.mediaUrls) &&
         it.authorId !in blocked.map { b -> b.blockedUid } &&
         (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in feedFriends))
     }

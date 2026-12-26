@@ -1,54 +1,36 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.DiscoveryPolicy
+import com.example.data.model.Post
+import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.ui.MainViewModel
 import com.example.ui.components.EmptyStateCard
@@ -57,191 +39,148 @@ import com.example.ui.theme.SoftLoveBackground
 import com.example.ui.theme.SoftLoveBorder
 import com.example.ui.theme.SoftLoveDarkText
 import com.example.ui.theme.SoftLoveDeepPink
-import com.example.ui.theme.SoftLoveLightPink
 import com.example.ui.theme.SoftLoveSecondaryText
-import kotlinx.coroutines.launch
 
+private enum class DiscoveryTab(val label:String){EXPLORE("Explore"),PEOPLE("People"),TOPICS("Topics"),CLIPS("Clips"),CODE("Friend code")}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SearchScreen(
     viewModel: MainViewModel,
     me: UserProfile,
     onBack: () -> Unit,
     onOpenProfile: (String) -> Unit,
+    onOpenPost: (String) -> Unit,
     embedded: Boolean = false,
     onOpenFriends: (() -> Unit)? = null,
     onOpenRequests: (() -> Unit)? = null
 ) {
     BackHandler(enabled = !embedded) { onBack() }
-    val scope = rememberCoroutineScope()
     val directory by viewModel.directoryState.collectAsStateWithLifecycle()
-    val requests by viewModel.friendRequestsState.collectAsStateWithLifecycle()
-    val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
+    val postsState by viewModel.feedPostsState.collectAsStateWithLifecycle()
+    val following by viewModel.followingIdsState.collectAsStateWithLifecycle()
+    val friends by viewModel.feedFriendIdsState.collectAsStateWithLifecycle()
+    val hidden by viewModel.hiddenPostIdsState.collectAsStateWithLifecycle()
     val blocked by viewModel.blockedUsersState.collectAsStateWithLifecycle()
-
-    var query by remember { mutableStateOf("") }
-    var selectedTab by remember { mutableIntStateOf(0) } // 0=All, 1=People, 2=Friend Code
-
-    val friendUids = remember(friendships) { viewModel.friendUidsFrom(friendships) }
-    val blockedUids = remember(blocked) { blocked.map { it.blockedUid }.toSet() }
-
-    val results = remember(directory, query, selectedTab, blockedUids, me.userId) {
-        val q = query.trim().lowercase()
-        directory.filter { entry ->
-            entry.userId != me.userId && entry.userId !in blockedUids && when {
-                q.isBlank() -> selectedTab != 2
-                selectedTab == 2 -> entry.friendCode.lowercase().contains(q)
-                selectedTab == 1 -> entry.fullNameLower.contains(q) || entry.usernameLower.contains(q) || entry.fullName.lowercase().contains(q)
-                else -> entry.fullName.lowercase().contains(q) ||
-                    entry.username.lowercase().contains(q) ||
-                    entry.friendCode.lowercase().contains(q)
-            }
-        }
+    val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
+    val generation by viewModel.feedRefreshGeneration.collectAsStateWithLifecycle()
+    var query by rememberSaveable(me.userId) { mutableStateOf("") }
+    var tabName by rememberSaveable(me.userId,embedded) { mutableStateOf(if(embedded)DiscoveryTab.EXPLORE.name else DiscoveryTab.PEOPLE.name) }
+    val tab=DiscoveryTab.valueOf(tabName)
+    var topic by rememberSaveable(me.userId){mutableStateOf<String?>(null)}
+    val blockedIds=remember(blocked){blocked.map{it.blockedUid}.toSet()}
+    val privateAuthors=remember(directory){directory.filter{it.privateProfile}.map{it.userId}.toSet()}
+    val knownAuthors=remember(directory){directory.map{it.userId}.toSet()}
+    val publicPosts=remember(postsState,knownAuthors,privateAuthors,hidden,blockedIds,friends,me.userId){
+        (postsState as? UiState.Success)?.data.orEmpty().filter{
+            it.authorId in knownAuthors&&DiscoveryPolicy.discoverable(it,me.userId,friends,hidden,blockedIds,privateAuthors)
+        }.distinctBy{it.id}
     }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(SoftLoveBackground)
-            .then(if (embedded) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
-    ) {
-        Surface(color = Color.White, shadowElevation = 2.dp) {
-            Column {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (!embedded) IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = SoftLoveDarkText)
-                    }
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = { Text("Search by name, username or Friend Code") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = SoftLoveDeepPink) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(18.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = SoftLoveDeepPink,
-                            unfocusedBorderColor = SoftLoveBorder,
-                            focusedContainerColor = SoftLoveBackground,
-                            unfocusedContainerColor = SoftLoveBackground
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 8.dp)
-                            .testTag("search_input")
-                    )
-                }
-                if (onOpenFriends != null || onOpenRequests != null) Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    onOpenFriends?.let { action -> OutlinedButton(onClick = action, modifier = Modifier.weight(1f)) { Text("Friends") } }
-                    onOpenRequests?.let { action -> OutlinedButton(onClick = action, modifier = Modifier.weight(1f)) { Text("Requests") } }
-                }
-                PrimaryTabRow(
-                    selectedTabIndex = selectedTab,
-                    containerColor = Color.White,
-                    contentColor = SoftLoveDeepPink
-                ) {
-                    listOf("All", "People", "Friend Code").forEachIndexed { idx, label ->
-                        Tab(
-                            selected = selectedTab == idx,
-                            onClick = { selectedTab = idx },
-                            text = { Text(label, fontWeight = if (selectedTab == idx) FontWeight.Bold else FontWeight.Medium) }
-                        )
-                    }
-                }
+    val matched=remember(publicPosts,query,topic,tab){
+        publicPosts.filter{(tab!=DiscoveryTab.CLIPS||it.mediaType=="video")&&
+            (topic?.let{tag->tag in DiscoveryPolicy.hashtags(it.caption)}?:DiscoveryPolicy.matches(it,query))}
+    }
+    val ids=remember(matched){matched.map{it.id}.toSet()}
+    // Engagement updates don't move tiles while a person is scrolling; refreshing or a new query can reorder.
+    val candidates=remember(ids,generation,query,tab,following){
+        DiscoveryPolicy.ranked(DiscoveryPolicy.recent(matched).take(500),following.orEmpty(),System.currentTimeMillis())
+    }
+    var order by remember(generation,query,tab,topic){mutableStateOf(emptyList<String>())}
+    val rankedIds=DiscoveryPolicy.ordered(order,candidates)
+    SideEffect{if(order!=rankedIds)order=rankedIds}
+    val ranked=remember(matched,rankedIds){val index=matched.associateBy{it.id};rankedIds.mapNotNull{index[it]}}
+    val people=remember(directory,query,tab,blockedIds,me.userId){DiscoveryPolicy.people(directory,me.userId,blockedIds,query,tab==DiscoveryTab.CODE)}
+    val topics=remember(publicPosts,query){DiscoveryPolicy.topics(publicPosts,query)}
+    val scrollKey=remember(tab,topic,query){tab.name+topic.orEmpty()+query}
+    Column(Modifier.fillMaxSize().background(Color(0xFFFFFBFC)).then(if(embedded)Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing))){
+        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+            if(!embedded)IconButton(onClick=onBack){Icon(Icons.AutoMirrored.Filled.ArrowBack,"Back")}
+            OutlinedTextField(value=query,onValueChange={
+                query=it.take(100);topic=null
+                if(tab!=DiscoveryTab.CODE&&query.startsWith("@"))tabName=DiscoveryTab.PEOPLE.name
+                else if(tab!=DiscoveryTab.CODE&&query.startsWith("#"))tabName=DiscoveryTab.TOPICS.name
+            },placeholder={Text(if(tab==DiscoveryTab.CODE)"Enter exact friend code" else "Find people, clips or #topics")},
+                leadingIcon={Icon(Icons.Filled.Search,null)},
+                trailingIcon={if(query.isNotBlank())IconButton(onClick={query="";topic=null}){Icon(Icons.Filled.Close,"Clear search")}},
+                singleLine=true,shape=RoundedCornerShape(16.dp),modifier=Modifier.weight(1f).testTag("search_input"))
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=12.dp,vertical=2.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            DiscoveryTab.entries.forEach{choice->
+                FilterChip(selected=tab==choice,onClick={tabName=choice.name;topic=null;if(choice==DiscoveryTab.CODE)query=""},label={Text(choice.label)},modifier=Modifier.testTag("discover_"+choice.name.lowercase()))
             }
         }
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (results.isEmpty()) {
-                item {
-                    EmptyStateCard(
-                        title = "No matching people yet",
-                        subtitle = "Try another name, username, or exact Friend Code like FY-ABC123."
-                    )
-                }
-            } else {
-                items(results, key = { it.userId }) { entry ->
-                    val isFriend = entry.userId in friendUids
-                    val sentPending = requests.firstOrNull { it.fromUid == me.userId && it.toUid == entry.userId && it.status == "pending" }
-                    val receivedPending = requests.firstOrNull { it.toUid == me.userId && it.fromUid == entry.userId && it.status == "pending" }
-
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenProfile(entry.userId) },
-                        shape = RoundedCornerShape(18.dp),
-                        color = Color.White,
-                        border = BorderStroke(1.dp, SoftLoveBorder)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            UserAvatar(name = entry.fullName, photoUrl = entry.photoUrl, size = 48.dp)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(entry.fullName, style = MaterialTheme.typography.titleMedium, color = SoftLoveDarkText)
-                                Text("@${entry.username}", style = MaterialTheme.typography.bodySmall, color = SoftLoveSecondaryText)
-                                Text(entry.friendCode, style = MaterialTheme.typography.labelSmall, color = SoftLoveDeepPink)
-                            }
-                            when {
-                                isFriend -> {
-                                    OutlinedButton(onClick = { onOpenProfile(entry.userId) }, shape = RoundedCornerShape(12.dp)) {
-                                        Text("Friends", color = SoftLoveDeepPink)
+        if(onOpenFriends!=null||onOpenRequests!=null){
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                onOpenFriends?.let{TextButton(onClick=it){Text("Friends")}}
+                onOpenRequests?.let{TextButton(onClick=it){Text("Requests")}}
+            }
+        }
+        HorizontalDivider(color=SoftLoveBorder)
+        PullToRefreshBox(isRefreshing=refreshing,onRefresh=viewModel::refreshDiscovery,modifier=Modifier.weight(1f).fillMaxWidth()){
+            key(scrollKey){
+                LazyVerticalGrid(columns=GridCells.Fixed(2),modifier=Modifier.fillMaxSize().testTag("discovery_results"),
+                    contentPadding=PaddingValues(12.dp),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                    when(tab){
+                        DiscoveryTab.PEOPLE,DiscoveryTab.CODE->{
+                            if(people.isEmpty())item(span={GridItemSpan(2)}){EmptyStateCard(
+                                title=if(tab==DiscoveryTab.CODE&&query.isBlank())"Enter a friend code" else "No matching people",
+                                subtitle=if(tab==DiscoveryTab.CODE)"Use the exact code to open the account." else "Try a different name or handle.",
+                                actionLabel="Retry",onAction=viewModel::refreshDiscovery)}
+                            items(people,key={it.userId},span={GridItemSpan(2)}){entry->
+                                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White)
+                                    .clickable{onOpenProfile(entry.userId)}.padding(11.dp),verticalAlignment=Alignment.CenterVertically){
+                                    UserAvatar(entry.fullName,entry.photoUrl,size=46.dp)
+                                    Spacer(Modifier.width(11.dp))
+                                    Column(Modifier.weight(1f)){
+                                        Text(entry.fullName,fontWeight=FontWeight.SemiBold,color=SoftLoveDarkText,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                        Text("@"+entry.username,color=SoftLoveSecondaryText,style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                        if(entry.privateProfile)Text("Private account",style=MaterialTheme.typography.labelSmall,color=SoftLoveSecondaryText)
                                     }
+                                    ProfileFollowButton(viewModel,me.userId,entry,compact=true)
                                 }
-                                receivedPending != null -> {
-                                    Button(
-                                        onClick = {
-                                            scope.launch {
-                                                viewModel.socialRepo.respondFriendRequest(receivedPending, accept = true, me = me)
-                                                    .onSuccess { viewModel.showToast("Friend request accepted!") }
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = SoftLoveDeepPink)
-                                    ) { Text("Accept") }
-                                }
-                                sentPending != null -> {
-                                    OutlinedButton(
-                                        onClick = {
-                                            scope.launch {
-                                                viewModel.socialRepo.cancelFriendRequest(sentPending.id)
-                                                    .onSuccess { viewModel.showToast("Request cancelled.") }
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.outlinedButtonColors(containerColor = SoftLoveLightPink)
-                                    ) { Text("Sent", color = SoftLoveDarkText) }
-                                }
-                                else -> {
-                                    Button(
-                                        onClick = {
-                                            scope.launch {
-                                                viewModel.socialRepo.sendFriendRequest(me, entry)
-                                                    .onSuccess { viewModel.showToast("Friend request sent!") }
-                                                    .onFailure { viewModel.showToast(it.localizedMessage ?: "Could not send request.") }
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = SoftLoveDeepPink)
-                                    ) { Text("Add Friend") }
+                            }
+                        }
+                        else->when(val state=postsState){
+                            is UiState.Loading->item(span={GridItemSpan(2)}){Box(Modifier.fillMaxWidth().padding(40.dp),contentAlignment=Alignment.Center){CircularProgressIndicator(color=SoftLoveDeepPink)}}
+                            is UiState.Error->item(span={GridItemSpan(2)}){EmptyStateCard(title="Could not load discovery",subtitle="Check your connection and try again.",actionLabel="Retry",onAction=viewModel::refreshDiscovery)}
+                            is UiState.Success->{
+                                if(tab==DiscoveryTab.TOPICS){
+                                    if(topics.isEmpty())item(span={GridItemSpan(2)}){EmptyStateCard(title="No matching topics",subtitle="Try another hashtag.",actionLabel="Retry",onAction=viewModel::refreshDiscovery)}
+                                    items(topics,key={it.tag},span={GridItemSpan(2)}){tag->
+                                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color.White).clickable{
+                                            query=tag.tag;topic=tag.tag;tabName=DiscoveryTab.EXPLORE.name
+                                        }.padding(14.dp),verticalAlignment=Alignment.CenterVertically){
+                                            Text(tag.tag,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f),color=SoftLoveDarkText)
+                                            Text("${tag.count} posts",style=MaterialTheme.typography.bodySmall,color=SoftLoveSecondaryText)
+                                        }
+                                    }
+                                }else{
+                                    if(query.isBlank()&&topics.isNotEmpty())item(span={GridItemSpan(2)}){
+                                        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                            topics.take(8).forEach{tag->SuggestionChip(onClick={query=tag.tag;topic=tag.tag},label={Text(tag.tag)})}
+                                        }
+                                    }
+                                    if(ranked.isEmpty())item(span={GridItemSpan(2)}){EmptyStateCard(
+                                        title=if(directory.isEmpty())"Waiting for profile directory" else "No matching public media",
+                                        subtitle=if(directory.isEmpty())"Refresh to load discoverable profiles." else "Try another search or check back later.",
+                                        actionLabel="Retry",onAction=viewModel::refreshDiscovery)}
+                                    items(ranked,key={it.id}){post->DiscoveryTile(post){onOpenPost(post.id)}}
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable private fun DiscoveryTile(post:Post,onOpen:()->Unit){
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White)){
+        ProfileMediaTile(post,onOpen=onOpen)
+        Column(Modifier.fillMaxWidth().clickable(onClick=onOpen).padding(horizontal=9.dp,vertical=7.dp)){
+            Text("@"+post.authorUsername,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis,color=SoftLoveDarkText,style=MaterialTheme.typography.labelMedium)
+            if(post.caption.isNotBlank())Text(post.caption,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall,color=SoftLoveSecondaryText)
         }
     }
 }

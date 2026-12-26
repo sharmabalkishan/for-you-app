@@ -879,6 +879,27 @@ class SocialRepository(
         }
     }
 
+    /** Force fresh snapshots for discovery, without writing data or refreshing unrelated bot jobs. */
+    suspend fun refreshDiscovery(userId:String,friendAuthors:Set<String>) {
+        require(requireUserId()==userId)
+        kotlinx.coroutines.coroutineScope {
+            val privateUser=db.collection("users").document(userId)
+            val queries=listOf(
+                db.collection("posts").whereEqualTo("audience","public"),
+                db.collection("posts").whereEqualTo("authorId",userId),
+                db.collection("directory"),
+                privateUser.collection("hiddenPosts"),
+                privateUser.collection("blockedUsers"),
+                privateUser.collection("following")
+            )
+            queries.map{query->async{query.get(Source.SERVER).await()}}.forEach{it.await()}
+            for(author in friendAuthors.sorted()){
+                try{friendPostQuery(author).get(Source.SERVER).await()}
+                catch(e:FirebaseFirestoreException){if(e.code!=FirebaseFirestoreException.Code.PERMISSION_DENIED)throw e}
+            }
+        }
+    }
+
     fun observeHiddenPostIds(userId: String): Flow<Set<String>> =
         db.collection("users").document(userId).collection("hiddenPosts")
             .snapshots()

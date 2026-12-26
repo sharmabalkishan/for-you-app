@@ -614,6 +614,7 @@ private fun ForYouMainShell(
                         viewModel = viewModel,
                         me = me,
                         onBack = pop,
+                        onOpenPost = { push(AppOverlay.PostDetail(it)) },
                         onOpenProfile = { targetUid ->
                             if (targetUid == me.userId) {
                                 backStack.clear()
@@ -842,6 +843,7 @@ private fun ForYouMainShell(
                                         MainTab.SEARCH -> SearchScreen(
                                             viewModel = viewModel, me = me, onBack = { currentTab = MainTab.HOME },
                                             onOpenProfile = { uid -> push(AppOverlay.FriendProfile(uid)) },
+                                            onOpenPost = { push(AppOverlay.PostDetail(it)) },
                                             embedded = true,
                                             onOpenFriends = { currentTab = MainTab.FRIENDS },
                                             onOpenRequests = { currentTab = MainTab.REQUESTS }
