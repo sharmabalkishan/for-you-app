@@ -18,8 +18,8 @@ android {
     applicationId = "com.aistudio.foryou.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 10
-    versionName = "1.4.2"
+    versionCode = 11
+    versionName = "1.4.3"
     val shareBase = (System.getenv("SHARE_BASE_URL") ?: "https://for-you-f6027.web.app").trimEnd('/')
     val shareUri = URI(shareBase)
     require(shareUri.scheme == "https" && shareUri.host != null && shareUri.port == -1 &&
