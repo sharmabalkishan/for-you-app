@@ -228,23 +228,39 @@ class SocialRepository(
             showOnline?.let { updates["showOnline"] = it }
             showLastSeen?.let { updates["showLastSeen"] = it }
             showReadReceipts?.let { updates["showReadReceipts"] = it }
-            db.collection("users").document(uid).update(updates).await()
-            privateProfile?.let {
-                db.collection("directory").document(uid).update(
-                    mapOf("privateProfile" to it, "updatedAt" to FieldValue.serverTimestamp())
-                ).await()
+            val user = db.collection("users").document(uid)
+            val directory = db.collection("directory").document(uid)
+            val presence = db.collection("userPresence").document(uid)
+            if (privateProfile == null && showOnline == null && showLastSeen == null) {
+                user.update(updates).await()
+                return Result.success(Unit)
             }
-            if (showOnline != null || showLastSeen != null) {
-                val presenceUpdates = mutableMapOf<String, Any>(
-                    "userId" to uid,
-                    "online" to true,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                showOnline?.let { presenceUpdates["showOnline"] = it }
-                showLastSeen?.let { presenceUpdates["showLastSeen"] = it }
-                db.collection("userPresence").document(uid)
-                    .set(presenceUpdates, SetOptions.merge()).await()
-            }
+            db.runTransaction { tx ->
+                val before = tx.get(user)
+                check(before.exists())
+                val presenceBefore = if (showOnline != null || showLastSeen != null) tx.get(presence) else null
+                tx.update(user, updates)
+                val directoryPatch = mutableMapOf<String, Any>()
+                privateProfile?.let { directoryPatch["privateProfile"] = it }
+                if (showOnline != null) directoryPatch["online"] = showOnline
+                if (showLastSeen == false) directoryPatch["lastSeenAt"] = FieldValue.delete()
+                if (directoryPatch.isNotEmpty()) {
+                    directoryPatch["updatedAt"] = FieldValue.serverTimestamp()
+                    tx.update(directory, directoryPatch)
+                }
+                if (presenceBefore != null) {
+                    val effectiveOnline = showOnline ?: before.getBoolean("showOnline") ?: true
+                    val effectiveLastSeen = showLastSeen ?: before.getBoolean("showLastSeen") ?: true
+                    val payload = mutableMapOf<String, Any>(
+                        "userId" to uid, "online" to (effectiveOnline && (showOnline == true || (presenceBefore.getBoolean("online") ?: false))),
+                        "showOnline" to effectiveOnline, "showLastSeen" to effectiveLastSeen,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (!effectiveLastSeen) payload["lastSeenAt"] = FieldValue.delete()
+                    tx.set(presence, payload, SetOptions.merge())
+                }
+                Unit
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -257,32 +273,32 @@ class SocialRepository(
     suspend fun setOnlinePresence(online: Boolean, showOnline: Boolean = true, showLastSeen: Boolean = true): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.success(Unit)
         return try {
-            db.collection("directory").document(uid).update(
-                mapOf(
-                    "online" to (online && showOnline),
-                    "lastSeenAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            db.collection("userPresence").document(uid).set(
-                mapOf(
-                    "userId" to uid,
-                    "online" to online,
-                    "showOnline" to showOnline,
-                    "showLastSeen" to showLastSeen,
-                    "lastSeenAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ).let { base ->
-                    if (!online) base + mapOf("typingInChatId" to "", "typingUntilMillis" to 0L)
-                    else base
-                },
-                SetOptions.merge()
-            ).await()
+            val user = db.collection("users").document(uid)
+            val directory = db.collection("directory").document(uid)
+            val presence = db.collection("userPresence").document(uid)
+            // Read preferences inside the transaction so a concurrent privacy change cannot be overwritten.
+            db.runTransaction { tx ->
+                val profile = tx.get(user)
+                if (!profile.exists()) return@runTransaction Unit
+                val visibleOnline = profile.getBoolean("showOnline") ?: showOnline
+                val visibleLastSeen = profile.getBoolean("showLastSeen") ?: showLastSeen
+                val visible = online && visibleOnline
+                val lastSeen = if (visibleLastSeen) FieldValue.serverTimestamp() else FieldValue.delete()
+                tx.update(directory, mapOf("online" to visible, "lastSeenAt" to lastSeen,
+                    "updatedAt" to FieldValue.serverTimestamp()))
+                val payload = mutableMapOf<String, Any>("userId" to uid, "online" to visible,
+                    "showOnline" to visibleOnline, "showLastSeen" to visibleLastSeen,
+                    "lastSeenAt" to lastSeen, "updatedAt" to FieldValue.serverTimestamp())
+                if (!online) { payload["typingInChatId"] = ""; payload["typingUntilMillis"] = 0L }
+                tx.set(presence, payload, SetOptions.merge())
+                Unit
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            Result.success(Unit)
+        } catch (e: Exception) {
+            android.util.Log.w("Presence", "Presence sync deferred", e)
+            Result.failure(e)
         }
     }
 
@@ -290,19 +306,17 @@ class SocialRepository(
         val uid = auth.currentUser?.uid ?: return
         try {
             val active = !chatId.isNullOrBlank()
-            db.collection("userPresence").document(uid).set(
-                mapOf(
-                    "userId" to uid,
-                    "online" to true,
-                    "typingInChatId" to (chatId ?: ""),
+            // Typing must never publish an online flag or last-seen timestamp.
+            // The lifecycle presence writer owns those fields.
+            db.collection("userPresence").document(uid).update(
+                mapOf("typingInChatId" to (chatId ?: ""),
                     "typingUntilMillis" to if (active) System.currentTimeMillis() + 5_500L else 0L,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ),
-                SetOptions.merge()
+                    "updatedAt" to FieldValue.serverTimestamp())
             ).await()
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            android.util.Log.d("Presence", "Typing sync deferred", e)
         }
     }
 
@@ -668,17 +682,8 @@ class SocialRepository(
             }.await()
 
             if (nowLiked && post.authorId != uid) {
-                try {
-                    sendNotification(
-                        recipientId = post.authorId,
-                        actor = me,
-                        type = "like",
-                        message = "${me.fullName} liked your post",
-                        targetId = post.id
-                    )
-                } catch (_: Exception) {
-                    // Best-effort notification; like is already atomically persisted
-                }
+                ActivityNotificationWriter.emit(db, post.authorId, uid, "post_like", post.id,
+                    actorName = me.fullName, actorPhoto = me.photoUrl)
             }
             Result.success(nowLiked)
         } catch (e: CancellationException) {
@@ -752,7 +757,7 @@ class SocialRepository(
         return try {
             val comment = db.collection("posts").document(postId).collection("comments").document(commentId)
             val marker = comment.collection("likes").document(uid)
-            db.runTransaction { tx ->
+            val recipient = db.runTransaction { tx ->
                 val previous = tx.get(marker).exists()
                 val commentData = tx.get(comment)
                 check(commentData.exists())
@@ -762,8 +767,9 @@ class SocialRepository(
                     else tx.delete(marker)
                     tx.update(comment, "likesCount", (count + if (liked) 1L else -1L).coerceAtLeast(0L))
                 }
-                Unit
+                if (liked && !previous) commentData.getString("authorId") else null
             }.await()
+            recipient?.let { ActivityNotificationWriter.emit(db, it, uid, "comment_like", postId, commentId) }
             Result.success(Unit)
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, "posts/$postId/comments/$commentId/likes")
@@ -825,14 +831,18 @@ class SocialRepository(
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
-            if (post.authorId != uid) {
-                sendNotification(
-                    recipientId = post.authorId,
-                    actor = me,
-                    type = "comment",
-                    message = "${me.fullName} commented on your post",
-                    targetId = post.id
-                )
+            // The reply's actual parent is checked by rules; a failed notification must not fail the comment.
+            val parentAuthor = if (com.example.core.PostLinks.validId(parentCommentId)) {
+                try { postRef.collection("comments").document(parentCommentId).get().await().getString("authorId") }
+                catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            } else null
+            if (parentAuthor != null && parentAuthor != uid) {
+                ActivityNotificationWriter.emit(db, parentAuthor, uid, "comment_reply", post.id, commentRef.id,
+                    me.fullName, me.photoUrl)
+            }
+            if (post.authorId != uid && post.authorId != parentAuthor) {
+                ActivityNotificationWriter.emit(db, post.authorId, uid, "post_comment", post.id, commentRef.id,
+                    me.fullName, me.photoUrl)
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1043,6 +1053,11 @@ class SocialRepository(
                 snap.toObjects(AppNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             }
 
+    suspend fun refreshNotifications(userId: String) {
+        db.collection("users").document(userId).collection("notifications")
+            .orderBy("createdAt", Query.Direction.DESCENDING).get(Source.SERVER).await()
+    }
+
     suspend fun sendNotification(
         recipientId: String,
         actor: UserProfile,
@@ -1089,12 +1104,13 @@ class SocialRepository(
     suspend fun markAllNotificationsRead(notifications: List<AppNotification>): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         return try {
-            val batch = db.batch()
-            notifications.filter { !it.read }.forEach {
-                val ref = db.collection("users").document(uid).collection("notifications").document(it.id)
-                batch.update(ref, "read", true)
+            notifications.filter { !it.read && it.recipientId == uid }.distinctBy { it.id }.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { item ->
+                    batch.update(db.collection("users").document(uid).collection("notifications").document(item.id), "read", true)
+                }
+                batch.commit().await()
             }
-            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1107,11 +1123,13 @@ class SocialRepository(
     suspend fun clearAllNotifications(notifications: List<AppNotification>): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         return try {
-            val batch = db.batch()
-            notifications.forEach {
-                batch.delete(db.collection("users").document(uid).collection("notifications").document(it.id))
+            notifications.filter { it.recipientId == uid }.distinctBy { it.id }.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { item ->
+                    batch.delete(db.collection("users").document(uid).collection("notifications").document(item.id))
+                }
+                batch.commit().await()
             }
-            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

@@ -1,7 +1,7 @@
 name: For You profile source checks (no APK upload)
 on:
   push:
-    branches: [feat/for-you-instagram-profile-parity, feat/for-you-feed-engagement-v14, feat/for-you-story-viewer-v15, feat/for-you-social-interactions-v16, feat/for-you-story-archive-v17, feat/for-you-reels-editor-v18, feat/for-you-discovery-v19, feat/for-you-inbox-v20]
+    branches: [feat/for-you-instagram-profile-parity, feat/for-you-feed-engagement-v14, feat/for-you-story-viewer-v15, feat/for-you-social-interactions-v16, feat/for-you-story-archive-v17, feat/for-you-reels-editor-v18, feat/for-you-discovery-v19, feat/for-you-inbox-v20, feat/for-you-activity-v21]
   workflow_dispatch:
 permissions:
   contents: read
@@ -47,3 +47,4 @@ jobs:
         with:
           deno-version: v2.x
       - run: deno check supabase/functions/story-media-v2/index.ts
+      - run: deno check supabase/functions/send-chat-push/index.ts

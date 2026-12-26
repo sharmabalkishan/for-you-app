@@ -58,10 +58,20 @@ class ForYouMessagingService : FirebaseMessagingService() {
             return
         }
 
+        val uid = Firebase.auth.currentUser?.uid ?: return
+        if (data["type"] != "chat_message") return
+        if (!data["recipientId"].isNullOrBlank() && data["recipientId"] != uid) return
+        if (!getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("enabled_$uid", true)) return
+        if (!androidx.core.app.NotificationManagerCompat.from(this).areNotificationsEnabled()) return
+        if (Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED) return
         val chatId = data["chatId"].orEmpty()
         val otherUid = data["senderId"].orEmpty()
-        val messageId = data["messageId"] ?: body
-        showChatMessageNotification(chatId, otherUid, messageId, title, body)
+        val messageId = data["messageId"].orEmpty()
+        if (!chatId.matches(Regex("[A-Za-z0-9_-]{1,260}")) || !PostLinks.validId(otherUid) ||
+            !PostLinks.validId(messageId) || otherUid == uid) return
+        showChatMessageNotification(chatId, otherUid, messageId, title, body, uid)
     }
 
     private fun showChatMessageNotification(
@@ -69,14 +79,16 @@ class ForYouMessagingService : FirebaseMessagingService() {
         otherUid: String,
         messageId: String,
         title: String,
-        body: String
+        body: String,
+        recipientId: String
     ) {
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             if (chatId.isNotBlank()) putExtra(EXTRA_OPEN_CHAT_ID, chatId)
             if (otherUid.isNotBlank()) putExtra(EXTRA_OPEN_OTHER_UID, otherUid)
+            putExtra(EXTRA_NOTIFICATION_RECIPIENT, recipientId)
         }
-        val notifId = ("msg_$messageId").hashCode()
+        val notifId = ("msg_${recipientId}_${chatId}_$messageId").hashCode()
         val pi = PendingIntent.getActivity(
             this,
             notifId,
@@ -90,6 +102,8 @@ class ForYouMessagingService : FirebaseMessagingService() {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setDefaults(NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_VIBRATE)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(pi)
             .build()
 
@@ -160,6 +174,11 @@ class ForYouMessagingService : FirebaseMessagingService() {
         const val EXTRA_OPEN_OTHER_UID = "open_other_uid"
         const val EXTRA_ACCEPT_CALL_ID = "accept_call_id"
         const val EXTRA_CALL_ID = "call_id"
+        const val EXTRA_NOTIFICATION_RECIPIENT = "notification_recipient"
+        private const val PREFS = "chat_notification_preferences"
+        fun cacheChatPreference(context: Context, uid: String, enabled: Boolean) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("enabled_$uid", enabled).apply()
+        }
 
         fun ensureChannels(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

@@ -230,7 +230,9 @@ fun SettingsScreen(
     val likedPostIds by viewModel.likedPostIdsState.collectAsStateWithLifecycle()
     val friendIds by viewModel.feedFriendIdsState.collectAsStateWithLifecycle()
     val availablePosts = (feedState as? UiState.Success)?.data.orEmpty().filter {
-        it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in friendIds)
+        com.example.core.FeedMediaPolicy.hasSupportedMedia(it.mediaType, it.mediaUrls) &&
+            blockedUsers.none { b -> b.blockedUid == it.authorId } &&
+            (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in friendIds))
     }
     val savedPosts = availablePosts.filter { it.id in savedPostIds }
     val likedPosts = availablePosts.filter { it.id in likedPostIds }
@@ -238,7 +240,7 @@ fun SettingsScreen(
     var page by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf("")}
     BackHandler{if(page.isNotBlank())page="" else onBack()}
     if(page.isNotBlank()){
-        val title=when(page){"saved"->"Saved posts";"liked"->"Liked posts";"archive"->"Story archive";"close_friends"->"Close friends";"muted_stories"->"Muted stories";"clip_storage"->"Video upload storage";"help"->"Help and support";"about"->"About For You";else->"Log out"}
+        val title=when(page){"saved"->"Saved posts";"liked"->"Liked posts";"archive"->"Story archive";"close_friends"->"Close friends";"muted_stories"->"Muted stories";"clip_storage"->"Video upload storage";"privacy"->"Privacy";"notifications"->"Notifications";"help"->"Help and support";"about"->"About For You";else->"Log out"}
         ProfilePage(title,{page=""}){
             when(page){
                 "saved","liked"->{
@@ -251,6 +253,7 @@ fun SettingsScreen(
                 "archive"->StoryArchiveContent(viewModel.storyV2Repo,me.userId)
                 "close_friends","muted_stories"->StoryAudienceSettingsContent(viewModel,me.userId,page=="muted_stories")
                 "clip_storage"->ManagedVideoStorageContent(viewModel,me.userId)
+                "privacy","notifications"->PrivacyNotificationContent(viewModel,me,page=="notifications")
                 "help"->Text("Use Report in a post or chat to flag an issue. Voice greeting playback needs English (India) speech data installed in Android settings.",Modifier.padding(20.dp))
                 "about"->Text("For You · Social networking and private messaging. Version ${com.example.BuildConfig.VERSION_NAME}.",Modifier.padding(20.dp))
                 else->Column(Modifier.padding(20.dp)){Text("Your profile, posts, and chats remain saved.");TextButton(onClick={signOutUser(credentialManager,scope){onLoggedOut()}}){Text("Log out")};TextButton(onClick={page=""}){Text("Cancel")}}
@@ -395,49 +398,9 @@ fun SettingsScreen(
                 }
             }
 
-            SettingsCard("Privacy & Notifications") {
-                SettingToggleRow(
-                    title = "Private Profile",
-                    subtitle = "Restrict profile discovery details",
-                    checked = me.privateProfile,
-                    onCheckedChange = { scope.launch { viewModel.socialRepo.updatePreferences(privateProfile = it) } }
-                )
-                HorizontalDivider(color = SoftLoveBorder)
-                SettingToggleRow(
-                    title = "Show Online Status",
-                    subtitle = "Let friends see when you are online in chat",
-                    checked = me.showOnline,
-                    onCheckedChange = { scope.launch { viewModel.socialRepo.updatePreferences(showOnline = it) } }
-                )
-                HorizontalDivider(color = SoftLoveBorder)
-                SettingToggleRow(
-                    title = "Show Last Seen",
-                    subtitle = "Share your last active time when offline",
-                    checked = me.showLastSeen,
-                    onCheckedChange = { scope.launch { viewModel.socialRepo.updatePreferences(showLastSeen = it) } }
-                )
-                HorizontalDivider(color = SoftLoveBorder)
-                SettingToggleRow(
-                    title = "Show Read Receipts",
-                    subtitle = "Send blue double ticks when you read messages",
-                    checked = me.showReadReceipts,
-                    onCheckedChange = { scope.launch { viewModel.socialRepo.updatePreferences(showReadReceipts = it) } }
-                )
-                HorizontalDivider(color = SoftLoveBorder)
-                SettingToggleRow(
-                    title = "Notifications",
-                    subtitle = "Likes, comments, messages & friend requests",
-                    checked = me.notificationsEnabled,
-                    onCheckedChange = { scope.launch { viewModel.socialRepo.updatePreferences(notificationsEnabled = it) } }
-                )
-            }
-
-            SettingsCard("Backend & Notifications Status") {
-                Text(
-                    text = "Real-time 1:1 chat, typing indicators, read receipts, partner games, and Shayari posts run directly on Cloud Firestore with Firebase Authentication. Existing Firebase authentication and Firestore are used. Private video/story media and push delivery use the existing free-tier relay where configured; no paid services are required by these settings.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SoftLoveSecondaryText
-                )
+            SettingsCard("Privacy & notifications") {
+                TextButton(onClick = { page = "privacy" }, modifier = Modifier.fillMaxWidth()) { Text("Account privacy & activity status") }
+                TextButton(onClick = { page = "notifications" }, modifier = Modifier.fillMaxWidth()) { Text("Notifications & device permissions") }
             }
 
             if (blockedUsers.isNotEmpty()) {
@@ -512,7 +475,8 @@ private fun SettingToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true
 ) {
     Row(
         modifier = Modifier
@@ -527,10 +491,84 @@ private fun SettingToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            enabled = enabled,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = SoftLoveDeepPink
             )
         )
+    }
+}
+
+@Composable
+private fun PrivacyNotificationContent(viewModel: MainViewModel, me: UserProfile, notificationsPage: Boolean) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var pending by remember(me.userId) { mutableStateOf(mapOf<String, Boolean>()) }
+    fun deviceEnabled(): Boolean = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+    var allowed by remember { mutableStateOf(deviceEnabled()) }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed = deviceEnabled() }
+    androidx.compose.runtime.DisposableEffect(lifecycle, context) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) allowed = deviceEnabled()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    fun update(key: String, value: Boolean, write: suspend () -> Result<Unit>) {
+        if (key in pending) return
+        pending = pending + (key to value)
+        scope.launch {
+            try {
+                val result = write()
+                result.onSuccess {
+                    if (key == "notifications")
+                        com.example.core.ForYouMessagingService.cacheChatPreference(context, me.userId, value)
+                }.onFailure { viewModel.showToast("Couldn't save preference. Please retry.") }
+            } finally { pending = pending - key }
+        }
+    }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (notificationsPage) {
+            SettingToggleRow("Chat push notifications", "Allow message notifications outside the app. Activity remains visible inside For You.",
+                pending["notifications"] ?: me.notificationsEnabled,
+                { value -> update("notifications",value) { viewModel.socialRepo.updatePreferences(notificationsEnabled=value) } },
+                "notifications" !in pending)
+            HorizontalDivider()
+            Text(if (allowed) "Android notifications: allowed" else "Android notifications: disabled", style = MaterialTheme.typography.titleMedium)
+            if (!allowed && android.os.Build.VERSION.SDK_INT >= 33) {
+                OutlinedButton(onClick = { permissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow notifications") }
+            }
+            OutlinedButton(onClick = {
+                runCatching {
+                    context.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
+                }.onFailure { viewModel.showToast("Open Android Settings → Apps → For You → Notifications.") }
+            }) { Text("Open device notification settings") }
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                OutlinedButton(onClick = {
+                    com.example.core.ForYouMessagingService.ensureChannels(context)
+                    runCatching {
+                        context.startActivity(Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, com.example.core.ForYouMessagingService.CHANNEL_MESSAGES))
+                    }.onFailure { viewModel.showToast("Open For You notification settings.") }
+                }) { Text("Message sound & vibration") }
+            }
+        } else {
+            SettingToggleRow("Private profile", "New follows require approval.",
+                pending["private"] ?: me.privateProfile, { v -> update("private",v) { viewModel.socialRepo.updatePreferences(privateProfile=v) } }, "private" !in pending)
+            HorizontalDivider()
+            SettingToggleRow("Show online status", "Show when you are active in chat.",
+                pending["online"] ?: me.showOnline, { v -> update("online",v) { viewModel.socialRepo.updatePreferences(showOnline=v) } }, "online" !in pending)
+            HorizontalDivider()
+            SettingToggleRow("Show last seen", "Share your last active time.",
+                pending["lastSeen"] ?: me.showLastSeen, { v -> update("lastSeen",v) { viewModel.socialRepo.updatePreferences(showLastSeen=v) } }, "lastSeen" !in pending)
+            HorizontalDivider()
+            SettingToggleRow("Show read receipts", "Let people see when messages are read.",
+                pending["receipts"] ?: me.showReadReceipts, { v -> update("receipts",v) { viewModel.socialRepo.updatePreferences(showReadReceipts=v) } }, "receipts" !in pending)
+        }
     }
 }

@@ -132,7 +132,8 @@ Deno.serve(async (req: Request) => {
     const participants = strings(chatFields.participantUids);
     const senderId = str(messageFields.senderId);
     const receiverId = str(messageFields.receiverId);
-    if (senderId !== uid || !participants.includes(uid) || !participants.includes(receiverId) || receiverId === uid) {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(uid) || !/^[A-Za-z0-9_-]{1,128}$/.test(receiverId) ||
+        senderId !== uid || !participants.includes(uid) || !participants.includes(receiverId) || receiverId === uid) {
       return response(403, { error: "Not authorized to notify this chat recipient" });
     }
     if (strings(chatFields.mutedBy).includes(receiverId) || strings(messageFields.readBy).includes(receiverId)) {
@@ -142,6 +143,17 @@ Deno.serve(async (req: Request) => {
     const recipientDoc = await firestoreDoc(token, `users/${receiverId}`);
     if (!recipientDoc) return response(200, { ok: true, sent: 0, reason: "No recipient profile" });
     const userFields = fields(recipientDoc);
+    if (userFields.notificationsEnabled?.booleanValue === false) {
+      return response(200, { ok: true, sent: 0, reason: "Notifications disabled" });
+    }
+    const [recipientBlock, senderBlock, preference] = await Promise.all([
+      firestoreDoc(token, `users/${receiverId}/blockedUsers/${uid}`),
+      firestoreDoc(token, `users/${uid}/blockedUsers/${receiverId}`),
+      firestoreDoc(token, `users/${receiverId}/inboxPreferences/${chatId}`),
+    ]);
+    if (recipientBlock || senderBlock || (str(chatFields.status) === "request" && fields(preference).declinedRequest?.booleanValue === true)) {
+      return response(200, { ok: true, sent: 0, reason: "Notification not eligible" });
+    }
     const tokenList = [...new Set([str(userFields.fcmToken), ...strings(userFields.fcmTokens)].filter(Boolean))];
     if (tokenList.length === 0) return response(200, { ok: true, sent: 0, reason: "No registered device tokens" });
 
@@ -154,7 +166,7 @@ Deno.serve(async (req: Request) => {
     const delivered = new Set((existing ?? []).map((row: any) => row.token_hash));
 
     const senderDoc = await firestoreDoc(token, `users/${uid}`);
-    const senderName = (str(fields(senderDoc).displayName) || str(fields(senderDoc).name) || "For You").slice(0, 80);
+    const senderName = (str(fields(senderDoc).fullName) || str(fields(senderDoc).displayName) || str(fields(senderDoc).name) || "For You").slice(0, 80);
     const messageType = str(messageFields.type);
     const messageText = str(messageFields.text).trim();
     const fallback: Record<string, string> = {
@@ -164,6 +176,9 @@ Deno.serve(async (req: Request) => {
       location: "Shared a location",
       meme: "Sent a meme",
       voice: "Sent a voice message",
+      shared_post: "Shared a post",
+      story_share: "Shared a story",
+      story_reply: "Replied to your story",
     };
     const messageBody = (messageText || fallback[messageType] || "New message").slice(0, 180);
 
@@ -175,6 +190,7 @@ Deno.serve(async (req: Request) => {
         chatId,
         messageId,
         senderId: uid,
+        recipientId: receiverId,
         title: senderName,
         body: messageBody,
         type: "chat_message",

@@ -200,8 +200,52 @@ class MainViewModel(
     val hiddenPostIdsState: StateFlow<Set<String>> =
         refreshGeneration.flatMapLatest { socialRepo.observeHiddenPostIds(currentUserId) }.toSafeStateFlow("HiddenPosts", emptySet())
 
+    private val notificationGeneration = MutableStateFlow(0)
+    private val _notificationError = MutableStateFlow<String?>(null)
+    val notificationError = _notificationError.asStateFlow()
+    private val _notificationLoading = MutableStateFlow(true)
+    val notificationLoading = _notificationLoading.asStateFlow()
+    private val _notificationRefreshing = MutableStateFlow(false)
+    val notificationRefreshing = _notificationRefreshing.asStateFlow()
+
+    private val rawNotifications = notificationGeneration.flatMapLatest {
+        socialRepo.observeNotifications(currentUserId).map { items ->
+            _notificationLoading.value = false
+            _notificationError.value = null
+            items
+        }.catch { e ->
+            if (e is CancellationException) throw e
+            _notificationLoading.value = false
+            _notificationError.value = "Couldn't load activity. Check your connection and retry."
+            Log.w("MainVM", "Activity listener", e)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     val notificationsState: StateFlow<List<AppNotification>> =
-        socialRepo.observeNotifications(currentUserId).toSafeStateFlow("Notifications", emptyList())
+        combine(rawNotifications, blockedUsersState) { items, blocked ->
+            com.example.core.ActivityPolicy.visible(items, currentUserId, blocked.map { it.blockedUid }.toSet())
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val activityReadsInFlight = mutableSetOf<String>()
+    fun markActivityRead(id: String) {
+        if (!activityReadsInFlight.add(id)) return
+        viewModelScope.launch {
+            try {
+                socialRepo.markNotificationRead(id).onFailure { showToast("Couldn't mark activity read. Please retry.") }
+            } finally { activityReadsInFlight.remove(id) }
+        }
+    }
+
+    fun refreshNotifications() {
+        if (_notificationRefreshing.value) return
+        _notificationRefreshing.value = true
+        viewModelScope.launch {
+            try { socialRepo.refreshNotifications(currentUserId) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { _notificationError.value = "Couldn't refresh activity. Check your connection."; showToast("Couldn't refresh activity.") }
+            finally { notificationGeneration.value += 1; _notificationRefreshing.value = false }
+        }
+    }
 
     val inboxRepo=com.example.data.repository.InboxRepository(socialRepo.firestoreDb)
     private val inboxGeneration=MutableStateFlow(0)
@@ -270,14 +314,7 @@ class MainViewModel(
     }
 
     fun setOnline(online: Boolean) {
-        val me = (profileState.value as? UiState.Success)?.data
-        viewModelScope.launch {
-            socialRepo.setOnlinePresence(
-                online = online,
-                showOnline = me?.showOnline ?: true,
-                showLastSeen = me?.showLastSeen ?: true
-            )
-        }
+        viewModelScope.launch { socialRepo.setOnlinePresence(online) }
     }
 
     fun setTyping(chatId: String?) {

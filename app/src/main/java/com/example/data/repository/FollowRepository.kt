@@ -33,18 +33,21 @@ class FollowRepository(private val db: FirebaseFirestore) {
         val following = edge(from, "following", to)
         val follower = edge(to, "followers", from)
         val request = edge(to, "followRequests", from)
-        db.runTransaction { tx ->
-            if (tx.get(following).exists()) return@runTransaction Unit
+        val activity = db.runTransaction { tx ->
+            if (tx.get(following).exists()) return@runTransaction null
             if (privateProfile) {
-                if (!tx.get(request).exists()) tx.set(request, mapOf("createdAt" to FieldValue.serverTimestamp()))
+                if (tx.get(request).exists()) return@runTransaction null
+                tx.set(request, mapOf("createdAt" to FieldValue.serverTimestamp()))
+                "follow_request"
             } else {
                 val pending = tx.get(request).exists()
                 val data = mapOf("createdAt" to FieldValue.serverTimestamp())
                 tx.set(following, data); tx.set(follower, data)
                 if (pending) tx.delete(request)
+                "follow"
             }
-            Unit
         }.await()
+        activity?.let { ActivityNotificationWriter.emit(db, to, from, it, from) }
     }
 
     suspend fun remove(from: String, to: String): Result<Unit> = safe {
@@ -64,15 +67,16 @@ class FollowRepository(private val db: FirebaseFirestore) {
         val req = edge(owner, "followRequests", requester)
         val outgoing = edge(requester, "following", owner)
         val incoming = edge(owner, "followers", requester)
-        db.runTransaction { tx ->
-            if (!tx.get(req).exists()) return@runTransaction Unit
+        val accepted = db.runTransaction { tx ->
+            if (!tx.get(req).exists()) return@runTransaction false
             val exists = tx.get(outgoing).exists()
             if (accept && !exists) {
                 val data = mapOf("createdAt" to FieldValue.serverTimestamp())
                 tx.set(outgoing, data); tx.set(incoming, data)
             }
             tx.delete(req)
-            Unit
+            accept && !exists
         }.await()
+        if (accepted) ActivityNotificationWriter.emit(db, requester, owner, "follow_accepted", owner)
     }
 }

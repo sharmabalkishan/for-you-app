@@ -196,7 +196,8 @@ data class AppNotification(
     val message: String = "",
     val targetId: String = "",
     val read: Boolean = false,
-    @ServerTimestamp val createdAt: Timestamp? = null
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    val eventId: String = ""
 )
 
 @Keep

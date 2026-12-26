@@ -434,6 +434,9 @@ private fun ForYouMainShell(
     val clipsListState = rememberLazyListState()
     var pendingPostId by remember { mutableStateOf<String?>(null) }
     val updateContext = LocalContext.current
+    LaunchedEffect(me.userId, me.notificationsEnabled) {
+        com.example.core.ForYouMessagingService.cacheChatPreference(updateContext, me.userId, me.notificationsEnabled)
+    }
     LaunchedEffect(me.userId) {
         try {
             if (com.example.core.AppUpdates.check(updateContext) != null) viewModel.showToast("For You update available. Open Settings → App Updates.")
@@ -645,7 +648,22 @@ private fun ForYouMainShell(
 
                     is AppOverlay.Notifications -> NotificationsScreen(
                         viewModel = viewModel,
-                        onBack = pop
+                        onBack = pop,
+                        onOpen = { item, destination ->
+                            when (destination) {
+                                com.example.core.ActivityPolicy.Destination.POST -> push(AppOverlay.PostDetail(item.targetId))
+                                com.example.core.ActivityPolicy.Destination.PROFILE -> openProfile(item.actorId)
+                                com.example.core.ActivityPolicy.Destination.FOLLOW_REQUESTS -> push(AppOverlay.ProfileConnections(me.userId,"followRequests"))
+                                com.example.core.ActivityPolicy.Destination.FRIEND_REQUESTS -> { backStack.clear(); currentTab = MainTab.REQUESTS }
+                                com.example.core.ActivityPolicy.Destination.GAME -> push(AppOverlay.LiveGame(item.targetId))
+                                com.example.core.ActivityPolicy.Destination.STORY -> {
+                                    val legacy = viewModel.storiesState.value.firstOrNull { it.id == item.targetId && it.expiresAtMillis > System.currentTimeMillis() }
+                                    if (legacy != null) push(AppOverlay.StoryViewer(listOf(legacy),0))
+                                    else push(AppOverlay.StoryViewerV2(listOf(item.targetId),0))
+                                }
+                                com.example.core.ActivityPolicy.Destination.UNAVAILABLE -> viewModel.showToast("This activity is no longer available.")
+                            }
+                        }
                     )
 
                     is AppOverlay.ChatInbox -> ChatInboxScreen(

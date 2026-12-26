@@ -142,6 +142,8 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         intent ?: return
+        val recipient = intent.getStringExtra(ForYouMessagingService.EXTRA_NOTIFICATION_RECIPIENT)
+        if (!recipient.isNullOrBlank() && FirebaseAuth.getInstance().currentUser?.uid != recipient) return
         val chatId = intent.getStringExtra(ForYouMessagingService.EXTRA_OPEN_CHAT_ID).orEmpty()
         val otherUid = intent.getStringExtra(ForYouMessagingService.EXTRA_OPEN_OTHER_UID).orEmpty()
         val acceptCallId = intent.getStringExtra(ForYouMessagingService.EXTRA_ACCEPT_CALL_ID).orEmpty()
