@@ -44,7 +44,11 @@ data class LaunchDeepLink(
 )
 
 class MainActivity : ComponentActivity() {
-    companion object { private const val REQUEST_POST_NOTIFICATIONS = 4102 }
+    companion object {
+        private const val REQUEST_POST_NOTIFICATIONS = 4102
+        private const val STATE_CONTENT_LINK_CONSUMED = "content_link_consumed"
+    }
+    private var consumedContentLink = false
     private lateinit var voiceManager: VoiceGreetingManager
     private val deepLinkState = mutableStateOf<LaunchDeepLink?>(null)
     private val debugTokenState = mutableStateOf<String?>(null)
@@ -71,7 +75,11 @@ class MainActivity : ComponentActivity() {
         }
         ForYouMessagingService.ensureChannels(this)
         requestChatNotificationPermissionIfNeeded()
-        handleIncomingIntent(intent)
+        consumedContentLink = savedInstanceState?.getBoolean(STATE_CONTENT_LINK_CONSUMED) ?: false
+        // A saved back stack already contains consumed public content routes. A pending link
+        // (e.g. waiting for login/profile setup) is parsed again from the original intent.
+        val isContentIntent = intent?.dataString?.let { com.example.core.SocialLinks.parse(it) } != null
+        if (!consumedContentLink || !isContentIntent) handleIncomingIntent(intent)
         voiceManager = VoiceGreetingManager(this)
         enableEdgeToEdge()
         setContent {
@@ -98,7 +106,12 @@ class MainActivity : ComponentActivity() {
                     ForYouAppRoot(
                         voiceManager = voiceManager,
                         deepLink = deepLinkState.value,
-                        onConsumeDeepLink = { deepLinkState.value = null }
+                        onConsumeDeepLink = {
+                            val pending = deepLinkState.value
+                            if (pending != null && (pending.postId.isNotBlank() || pending.storyId.isNotBlank() || pending.profileUid.isNotBlank()))
+                                consumedContentLink = true
+                            deepLinkState.value = null
+                        }
                     )
                     debugTokenState.value?.let { token ->
                         AlertDialog(
@@ -137,6 +150,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        consumedContentLink = false
         handleIncomingIntent(intent)
     }
 
@@ -147,25 +161,22 @@ class MainActivity : ComponentActivity() {
         val chatId = intent.getStringExtra(ForYouMessagingService.EXTRA_OPEN_CHAT_ID).orEmpty()
         val otherUid = intent.getStringExtra(ForYouMessagingService.EXTRA_OPEN_OTHER_UID).orEmpty()
         val acceptCallId = intent.getStringExtra(ForYouMessagingService.EXTRA_ACCEPT_CALL_ID).orEmpty()
-        val postId = intent.data?.toString()?.let { com.example.core.PostLinks.parse(it) }.orEmpty()
-        val storyId = intent.data?.let { uri ->
-            when {
-                uri.scheme == "foryou" && uri.host == "story" && uri.pathSegments.size == 1 -> uri.pathSegments[0]
-                uri.scheme == "https" && uri.host == "for-you-f6027.web.app" && uri.pathSegments.size == 2 && uri.pathSegments[0] == "story" -> uri.pathSegments[1]
-                else -> ""
-            }.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,128}")) }
-        }.orEmpty()
-        val profileUid=intent.data?.toString()?.let{com.example.core.ProfileLinks.parse(it)}.orEmpty()
-        if (chatId.isNotBlank() || postId.isNotBlank() || acceptCallId.isNotBlank() || storyId.isNotBlank() || profileUid.isNotBlank()) {
-            deepLinkState.value = LaunchDeepLink(
-                chatId = chatId,
-                otherUid = otherUid,
-                postId = postId,
-                acceptCallId = acceptCallId,
-                storyId = storyId,
-                profileUid=profileUid
-            )
+        val content = intent.dataString?.let { com.example.core.SocialLinks.parse(it) }
+        if (content != null) {
+            // A public URL selects one destination, never unrelated chat intent extras.
+            deepLinkState.value = when (content.kind) {
+                com.example.core.SocialLinkKind.POST -> LaunchDeepLink(postId=content.id)
+                com.example.core.SocialLinkKind.STORY -> LaunchDeepLink(storyId=content.id)
+                com.example.core.SocialLinkKind.PROFILE -> LaunchDeepLink(profileUid=content.id)
+            }
+        } else if (chatId.isNotBlank() || acceptCallId.isNotBlank()) {
+            deepLinkState.value = LaunchDeepLink(chatId=chatId,otherUid=otherUid,acceptCallId=acceptCallId)
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(STATE_CONTENT_LINK_CONSUMED, consumedContentLink)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onDestroy() {

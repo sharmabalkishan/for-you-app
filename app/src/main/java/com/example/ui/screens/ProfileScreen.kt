@@ -76,7 +76,7 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
         .map<List<StoryV2>,UiState<List<StoryV2>>>{UiState.Success(it)}.catch{if(it is CancellationException)throw it;emit(UiState.Error("Story ring could not sync."))}}
     val storyState by storyFlow.collectAsStateWithLifecycle(initialValue=UiState.Loading)
     val stories=(storyState as? UiState.Success)?.data.orEmpty().filter{it.authorId==uid&&it.isActive(now)}
-    val oldStories=legacy.filter{it.authorId==uid&&it.expiresAtMillis>now&&(own||it.audience=="public"||uid in friends)}
+    val oldStories=legacy.filter{it.authorId==uid&&it.expiresAtMillis>now&&(own||it.audience=="public"||(it.audience=="friends"&&uid in friends))}
     val active=stories.isNotEmpty()||oldStories.isNotEmpty()
     val seenNow by vm.storyV2Repo.recordedSeenIds.collectAsStateWithLifecycle()
     var previouslySeen by remember(uid){mutableStateOf(emptySet<String>())}
@@ -89,8 +89,7 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
         when{valid.isNotEmpty()->actions.onStory(valid);older.isNotEmpty()->actions.onLegacyStory(older);storyState is UiState.Loading->vm.showToast("Loading stories. Try again in a moment.");else->actions.onAvatar(uid)}
     }
     val feedFriends by vm.feedFriendIdsState.collectAsStateWithLifecycle()
-    fun canSee(post:Post):Boolean=post.authorId !in blockedIds&&FeedMediaPolicy.hasSupportedMedia(post.mediaType,post.mediaUrls)&&
-        (post.authorId==me.userId||post.audience=="public"||(post.audience=="friends"&&post.authorId in feedFriends))
+    fun canSee(post:Post):Boolean=com.example.core.PostAccessPolicy.accessible(post,me.userId,feedFriends,blockedIds)
     val authoredFlow=remember(uid,me.userId,feedFriends){repo.observeProfilePosts(me.userId,uid,uid in feedFriends)}
     val directPosts by authoredFlow.collectAsStateWithLifecycle(initialValue=emptyList())
     val authored=(source+directPosts).filter{it.authorId==uid&&canSee(it)}.distinctBy{it.id}.sortedByDescending{it.createdAt?.seconds?:0}

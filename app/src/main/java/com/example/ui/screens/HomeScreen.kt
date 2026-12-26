@@ -175,9 +175,9 @@ fun HomeScreen(
     LaunchedEffect(openPostId, postsState, feedFriends, hiddenIds, blockedUsers) {
         val requestedId = openPostId ?: return@LaunchedEffect
         val loadedPosts = (postsState as? UiState.Success)?.data ?: return@LaunchedEffect
-        val match = loadedPosts.firstOrNull { it.id == requestedId && it.id !in hiddenIds && blockedUsers.none{b->b.blockedUid==it.authorId} &&
-            FeedMediaPolicy.hasSupportedMedia(it.mediaType, it.mediaUrls) &&
-            (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in feedFriends)) }
+        val blockedIds = blockedUsers.map { it.blockedUid }.toSet()
+        val match = loadedPosts.firstOrNull { it.id == requestedId &&
+            com.example.core.PostAccessPolicy.visible(it, me.userId, feedFriends, hiddenIds, blockedIds) }
         if (match != null) {
             openedPost = match
             onPostOpened()
@@ -188,11 +188,10 @@ fun HomeScreen(
     }
 
     val storyV2Repo = viewModel.storyV2Repo
-    val friendUids = remember(friendships) { viewModel.friendUidsFrom(friendships) }
+    val friendUids = feedFriends
     val blockedUids = remember(blockedUsers) { blockedUsers.map { it.blockedUid }.toSet() }
 
-    val v2Flow = remember(me.userId, feedFriends, followingIds, refreshGeneration) { storyV2Repo.observeTray(me.userId, feedFriends, followingIds.orEmpty()) }
-    val v2Stories by v2Flow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val v2Stories by viewModel.storyTrayV2State.collectAsStateWithLifecycle()
     val mutedFlow = remember(me.userId){storyV2Repo.muted(me.userId)}
     val mutedV2 by mutedFlow.collectAsStateWithLifecycle(initialValue = emptySet())
     var commentTargetPost by remember { mutableStateOf<Post?>(null) }
@@ -244,12 +243,7 @@ fun HomeScreen(
             .distinct().filter { it != me.userId && it !in mutedV2 }
     }
     val ownActive = me.userId in activeStoryAuthors
-    var seenV2Ids by remember(me.userId) { mutableStateOf(emptySet<String>()) }
-    val recordedSeen by storyV2Repo.recordedSeenIds.collectAsStateWithLifecycle()
-    val allSeenV2=seenV2Ids+recordedSeen
-    LaunchedEffect(activeV2Stories, me.userId) {
-        seenV2Ids = activeV2Stories.filter { storyV2Repo.seen(it.id, me.userId) }.map { it.id }.toSet()
-    }
+    val allSeenV2 by viewModel.storyTraySeenIdsState.collectAsStateWithLifecycle()
     fun hasUnseen(author: String): Boolean =
         activeV2Stories.any { it.authorId == author && it.id !in allSeenV2 } ||
             visibleStories.any { it.authorId == author && it.id !in seenStoryIds }

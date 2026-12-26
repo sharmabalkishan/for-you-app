@@ -42,20 +42,17 @@ fun PostDetailScreen(postId: String, me: UserProfile, viewModel: MainViewModel, 
             .catch { emit(UiState.Error("This post isn't available or could not be loaded.")) }
     }
     val state by source.collectAsStateWithLifecycle(initialValue = UiState.Loading)
-    val friends by viewModel.friendshipsState.collectAsStateWithLifecycle()
     val feedFriends by viewModel.feedFriendIdsState.collectAsStateWithLifecycle()
     val blocked by viewModel.blockedUsersState.collectAsStateWithLifecycle()
     val saved by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
     val directory by viewModel.directoryState.collectAsStateWithLifecycle()
     val following by viewModel.followingIdsState.collectAsStateWithLifecycle()
     val stories by viewModel.storiesState.collectAsStateWithLifecycle()
-    val friendIds = remember(friends) { viewModel.friendUidsFrom(friends) }
-    val v2Source = remember(me.userId, feedFriends, following) { viewModel.storyV2Repo.observeTray(me.userId, feedFriends, following.orEmpty()) }
-    val v2Stories by v2Source.collectAsStateWithLifecycle(initialValue = emptyList())
+    val v2Stories by viewModel.storyTrayV2State.collectAsStateWithLifecycle()
+    val seenV2 by viewModel.storyTraySeenIdsState.collectAsStateWithLifecycle()
+    val blockedIds = blocked.map { it.blockedUid }.toSet()
     val post = (state as? UiState.Success)?.data?.takeIf {
-        com.example.core.FeedMediaPolicy.hasSupportedMedia(it.mediaType,it.mediaUrls) &&
-        it.authorId !in blocked.map { b -> b.blockedUid } &&
-        (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in feedFriends))
+        com.example.core.PostAccessPolicy.accessible(it, me.userId, feedFriends, blockedIds)
     }
     val analytics = remember(viewModel){com.example.data.repository.ProfileAnalyticsRepository(viewModel.socialRepo.firestoreDb)}
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -86,7 +83,7 @@ fun PostDetailScreen(postId: String, me: UserProfile, viewModel: MainViewModel, 
                 val activeV2 = v2Stories.filter { it.isActive() && it.authorId !in blocked.map { b -> b.blockedUid } }
                 val activeLegacy = stories.filter { it.expiresAtMillis > System.currentTimeMillis() &&
                     it.authorId !in blocked.map { b -> b.blockedUid } &&
-                    (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in friendIds)) }
+                    (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in feedFriends)) }
                 PostFeedCard(post, me, post.id in saved, viewModel,
                     onPostTapped = {}, onOpenComments = { comments = true },
                     onOpenProfile = { onOpenProfile(post.authorId) },
@@ -104,8 +101,12 @@ fun PostDetailScreen(postId: String, me: UserProfile, viewModel: MainViewModel, 
                     authorEntry = directory.firstOrNull { it.userId == post.authorId },
                     onMention = { handle -> directory.firstOrNull { it.username.equals(handle, true) }?.let { onOpenProfile(it.userId) } ?: viewModel.showToast("Profile unavailable") },
                     hasActiveStory = activeV2.any { it.authorId == post.authorId } || activeLegacy.any { it.authorId == post.authorId },
+                    storySeen = activeV2.any { it.authorId == post.authorId } &&
+                        activeV2.filter { it.authorId == post.authorId }.all { it.id in seenV2 } &&
+                        activeLegacy.none { it.authorId == post.authorId },
                     onOpenAuthorAvatar = {
-                        val vi = activeV2.indexOfFirst { it.authorId == post.authorId && it.isActive() }
+                        val unseen = activeV2.indexOfFirst { it.authorId == post.authorId && it.isActive() && it.id !in seenV2 }
+                        val vi = if (unseen >= 0) unseen else activeV2.indexOfFirst { it.authorId == post.authorId && it.isActive() }
                         val li = activeLegacy.indexOfFirst { it.authorId == post.authorId && it.expiresAtMillis > System.currentTimeMillis() }
                         when {
                             vi >= 0 -> onOpenStoryV2(activeV2, vi)

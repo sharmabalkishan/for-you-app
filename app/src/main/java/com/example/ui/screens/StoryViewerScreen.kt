@@ -38,6 +38,9 @@ import com.example.ui.screens.stories.StorySegments
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.catch
+import com.example.data.model.UiState
 
 /** Compatibility viewer for pre-V2 photo/text stories. New stories use StoryViewerV2Screen. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -48,7 +51,15 @@ fun StoryViewerScreen(stories:List<Story>,initialIndex:Int,me:UserProfile,viewMo
     val ordered=remember(stories,order){order.map{stories[it]}}
     val authors=remember(ordered){ordered.map{it.authorId}}
     var index by rememberSaveable(stories.map{it.id}){mutableIntStateOf(order.indexOf(initialIndex.coerceIn(0,stories.lastIndex)).coerceAtLeast(0))}
-    val story=ordered[index]
+    val reference=ordered[index.coerceIn(0,ordered.lastIndex)]
+    var retry by remember(reference.id){mutableIntStateOf(0)}
+    val liveFlow=remember(reference.id,retry){
+        viewModel.socialRepo.observeLegacyStory(reference.id).map<Story?,UiState<Story?>> { UiState.Success(it) }
+            .catch { e -> if(e is CancellationException)throw e;emit(UiState.Error("Could not load story")) }
+    }
+    val liveState by liveFlow.collectAsStateWithLifecycle(initialValue=UiState.Loading)
+    val current=(liveState as? UiState.Success)?.data
+    val story=current ?: reference
     val scope=rememberCoroutineScope()
     val focus=LocalFocusManager.current
     var progress by rememberSaveable(story.id){mutableFloatStateOf(0f)}
@@ -69,7 +80,8 @@ fun StoryViewerScreen(stories:List<Story>,initialIndex:Int,me:UserProfile,viewMo
     }
     val friends by viewModel.feedFriendIdsState.collectAsStateWithLifecycle()
     val blocked by viewModel.blockedUsersState.collectAsStateWithLifecycle()
-    val active=story.expiresAtMillis>clock && story.authorId !in blocked.map{it.blockedUid} &&
+    val active=current!=null && current.id==reference.id && current.authorId==reference.authorId &&
+        story.expiresAtMillis>clock && story.authorId !in blocked.map{it.blockedUid} &&
         (story.authorId==me.userId||story.audience=="public"||(story.audience=="friends"&&story.authorId in friends))
     val reactionFlow=remember(story.id,me.userId){viewModel.socialRepo.observeLegacyStoryReaction(story.id,me.userId)}
     val serverReaction by reactionFlow.collectAsStateWithLifecycle(initialValue=null)
@@ -104,7 +116,14 @@ fun StoryViewerScreen(stories:List<Story>,initialIndex:Int,me:UserProfile,viewMo
     }
     Box(Modifier.fillMaxSize().background(Color(0xFF131017))){
         if(!active)Column(Modifier.align(Alignment.Center).padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally){
-            Text("Story expired or unavailable",color=Color.White);TextButton(onClick={onOpenProfile(story.authorId)}){Text("Open profile")}
+            if(liveState is UiState.Loading)CircularProgressIndicator(color=Color.White)
+            else {
+                Text("Story expired or unavailable",color=Color.White)
+                TextButton(onClick={retry++}){Text("Retry")}
+                TextButton(onClick={scope.launch{notice=if(viewModel.socialRepo.submitReport("story",reference.id,"Could not load story").isSuccess)"Report submitted" else "Could not submit report"}}){Text("Report a problem")}
+                if(notice.isNotBlank())Text(notice,color=Color.White)
+            }
+            TextButton(onClick={onOpenProfile(reference.authorId)}){Text("Open profile")}
             TextButton(onClick={move(1)}){Text("Next")};TextButton(onClick=onClose){Text("Close")}
         }else Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()){
             Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.Black)){

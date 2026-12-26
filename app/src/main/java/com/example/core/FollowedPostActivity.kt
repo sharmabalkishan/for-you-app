@@ -34,8 +34,8 @@ object FollowedPostActivity {
             p.authorId != uid && PostLinks.validId(p.authorId) && PostLinks.validId(p.id) &&
                 p.authorId !in blocked && p.id !in hidden && posted != null && followedAt != null &&
                 posted > followedAt && posted.toDate().time in (nowMillis - WINDOW_MILLIS)..nowMillis &&
-                (p.audience == "public" || (p.audience == "friends" && p.authorId in friendIds)) &&
-                markers[p.id] != DISMISSED && FeedMediaPolicy.hasSupportedMedia(p.mediaType, p.mediaUrls)
+                markers[p.id] != DISMISSED &&
+                PostAccessPolicy.visible(p, uid, friendIds, hidden, blocked)
         }
         .distinctBy { it.id }
         .map { p ->

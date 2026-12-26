@@ -17,9 +17,7 @@ object DiscoveryPolicy {
         hashtagPattern.findAll(caption).map{normalized(it.value)}.filter{it.length>1}.toSet()
 
     fun visible(post:Post,viewer:String,friends:Set<String>,hidden:Set<String>,blocked:Set<String>):Boolean =
-        post.id.isNotBlank()&&post.authorId.isNotBlank()&&post.id !in hidden&&post.authorId !in blocked&&
-            FeedMediaPolicy.hasSupportedMedia(post.mediaType,post.mediaUrls)&&
-            (post.authorId==viewer||post.audience=="public"||(post.audience=="friends"&&post.authorId in friends))
+        PostAccessPolicy.visible(post,viewer,friends,hidden,blocked)
 
     fun discoverable(post:Post,viewer:String,friends:Set<String>,hidden:Set<String>,blocked:Set<String>,privateAuthors:Set<String>):Boolean =
         visible(post,viewer,friends,hidden,blocked)&&post.audience=="public"&&

@@ -1578,3 +1578,43 @@ test("Blocking can atomically cancel both directions of following and pending re
     require("node:assert/strict").equal((await d.doc("users/"+ALICE+"/blockedUsers/"+BOB).get()).exists,true);
   });
 });
+
+
+test("V23 post from Feed to saved Profile and DM retains references but revokes restricted or deleted media", async () => {
+  await seedInboxFriendship();
+  const alice = testEnv.authenticatedContext(ALICE).firestore();
+  const bob = testEnv.authenticatedContext(BOB).firestore();
+  const outsider = testEnv.authenticatedContext(CHARLIE).firestore();
+  const now = pastTs();
+  const postId = "integration_v23";
+  const chatId = ALICE + "_" + BOB;
+  const post = alice.collection("posts").doc(postId);
+  const bobPost = bob.collection("posts").doc(postId);
+  const chat = alice.collection("chats").doc(chatId);
+  const saved = bob.collection("users").doc(BOB).collection("savedPosts").doc(postId);
+  await assertSucceeds(post.set({authorId:ALICE,authorName:"Alice",authorUsername:"alice",
+    caption:"Shared media",mediaType:"photo",mediaUrls:["https://example.com/photo.jpg"],
+    audience:"public",likesCount:0,commentsCount:0,createdAt:now,updatedAt:now}));
+  await assertSucceeds(bobPost.get());
+  await assertSucceeds(saved.set({postId,createdAt:now}));
+  await assertSucceeds(chat.set({participantUids:[ALICE,BOB],theme:"Soft Love",status:"active",createdAt:now,updatedAt:now}));
+  const shared = {messageId:"integration_share",senderId:ALICE,receiverId:BOB,participantUids:[ALICE,BOB],
+    type:"shared_post",text:"",sharedPost:{postId,authorId:ALICE,authorHandle:"@alice",authorAvatarUrl:"",
+    thumbnailUrl:"",captionPreview:"Shared media",mediaType:"image"},readBy:[ALICE],deliveredBy:[ALICE],createdAt:now};
+  const batch = alice.batch();
+  batch.set(chat.collection("messages").doc("integration_share"),shared);
+  batch.update(chat,{lastMessage:"Shared a post",lastSenderId:ALICE,updatedAt:now});
+  await assertSucceeds(batch.commit());
+  const bobMessage = bob.collection("chats").doc(chatId).collection("messages").doc("integration_share");
+  await assertSucceeds(bobMessage.get());
+  await assertFails(outsider.collection("chats").doc(chatId).collection("messages").doc("integration_share").get());
+  await assertSucceeds(post.update({audience:"private",updatedAt:now}));
+  await assertFails(bobPost.get());
+  await assertSucceeds(saved.get());
+  await assertSucceeds(bobMessage.get());
+  await assertFails(chat.collection("messages").doc("private_share").set({...shared,messageId:"private_share"}));
+  await assertSucceeds(post.delete());
+  await assertFails(bobPost.get());
+  await assertSucceeds(saved.get());
+  await assertSucceeds(bobMessage.get());
+});

@@ -230,9 +230,7 @@ fun SettingsScreen(
     val likedPostIds by viewModel.likedPostIdsState.collectAsStateWithLifecycle()
     val friendIds by viewModel.feedFriendIdsState.collectAsStateWithLifecycle()
     val availablePosts = (feedState as? UiState.Success)?.data.orEmpty().filter {
-        com.example.core.FeedMediaPolicy.hasSupportedMedia(it.mediaType, it.mediaUrls) &&
-            blockedUsers.none { b -> b.blockedUid == it.authorId } &&
-            (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in friendIds))
+        com.example.core.PostAccessPolicy.accessible(it, me.userId, friendIds, blockedUsers.map { b -> b.blockedUid }.toSet())
     }
     val savedPosts = availablePosts.filter { it.id in savedPostIds }
     val likedPosts = availablePosts.filter { it.id in likedPostIds }

@@ -58,7 +58,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import java.net.URL
 
-private fun storyLink(id:String)="https://for-you-f6027.web.app/story/"+id
+private fun storyLink(id:String)=SocialLinks.url(SocialLinkKind.STORY,id)
 
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @OptIn(UnstableApi::class)
@@ -70,7 +70,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
     val orderedIds=remember(ids,order){order.map{ids[it]}}
     val orderedAuthors=remember(authors,order){if(authors.size==ids.size)order.map{authors[it]}else emptyList()}
     var index by rememberSaveable(ids,authors){mutableIntStateOf(order.indexOf(initialIndex.coerceIn(0,ids.lastIndex)).coerceAtLeast(0))}
-    val id=orderedIds[index]
+    val id=orderedIds[index.coerceIn(0,orderedIds.lastIndex)]
     val context=LocalContext.current;val scope=rememberCoroutineScope();val clipboard=LocalClipboardManager.current
     val flow=remember(id){repo.observeStory(id)}
     var resolved by remember(id){mutableStateOf(false)};var current by remember(id){mutableStateOf<StoryV2?>(null)}
@@ -108,12 +108,13 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
         flow.collect{snapshot->current=snapshot}
     }
     LaunchedEffect(Unit){while(true){delay(1000);clock=System.currentTimeMillis()}}
-    val s=current?.takeIf{it.id==id&&it.isActive(clock)}
+    val blocked by vm.blockedUsersState.collectAsStateWithLifecycle()
+    val s=current?.takeIf{it.id==id&&it.isActive(clock)&&blocked.none{b->b.blockedUid==it.authorId}}
     LaunchedEffect(s?.id,retry){
         url="";error="";playingReady=false
         if(s!=null){try{url=StoryMediaClient.url(s.id)}catch(e:CancellationException){throw e}catch(e:Exception){error="Could not load media. Tap retry."}}
     }
-    val player=remember(id,url,s?.mediaType) { if(s?.mediaType=="video"&&url.isNotBlank()) ExoPlayer.Builder(context).build().apply{setMediaItem(MediaItem.fromUri(url));prepare()}else null }
+    val player=remember(id,url,s?.mediaType,retry) { if(s?.mediaType=="video"&&url.isNotBlank()) ExoPlayer.Builder(context).build().apply{setMediaItem(MediaItem.fromUri(url));prepare()}else null }
     DisposableEffect(player){
         val listener=object:Player.Listener{
             override fun onPlayerError(failure:PlaybackException){error="Video could not be loaded. Retry.";playingReady=false}
@@ -197,8 +198,8 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
                             useController=false;isClickable=false;isFocusable=false
                             resizeMode=if(s.fitMode=="cover")androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM else androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
                         }},update={it.player=player},modifier=Modifier.fillMaxSize())
-                        else AsyncImage(model=ImageRequest.Builder(context).data(url).diskCachePolicy(CachePolicy.DISABLED).memoryCachePolicy(CachePolicy.DISABLED).build(),contentDescription="Story media",
-                            contentScale=if(s.fitMode=="cover")ContentScale.Crop else ContentScale.Fit,onSuccess={playingReady=true},onError={error="Photo could not be loaded"},modifier=Modifier.fillMaxSize())
+                        else key(id,retry) { AsyncImage(model=ImageRequest.Builder(context).data(url).diskCachePolicy(CachePolicy.DISABLED).memoryCachePolicy(CachePolicy.DISABLED).build(),contentDescription="Story media",
+                            contentScale=if(s.fitMode=="cover")ContentScale.Crop else ContentScale.Fit,onSuccess={playingReady=true},onError={error="Photo could not be loaded"},modifier=Modifier.fillMaxSize()) }
                     }
                     StoryGestureLayer(id,Modifier.matchParentSize(),onHold={pressed=it},onGesture={gesture->
                         when(gesture){

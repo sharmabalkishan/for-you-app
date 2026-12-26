@@ -134,6 +134,11 @@ import com.example.ui.theme.SoftLoveSecondaryText
 import com.google.android.gms.location.LocationServices
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOf
+import com.example.data.model.ChatThread
 import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -156,8 +161,29 @@ fun IndividualChatScreen(
     val scope = rememberCoroutineScope()
 
     var pageLimit by rememberSaveable(chatId) { mutableIntStateOf(40) }
-    val chatFlow = remember(chatId) { viewModel.chatRepo.observeChat(chatId) }
-    val chat by chatFlow.collectAsStateWithLifecycle(initialValue = null)
+    var chatRetry by remember(chatId,me.userId) { mutableIntStateOf(0) }
+    val validKeys = com.example.core.ChatRoutePolicy.validKeys(chatId, me.userId, otherUid)
+    val chatFlow = remember(chatId, me.userId, otherUid, chatRetry) {
+        if (!validKeys) flowOf<UiState<ChatThread?>>(UiState.Error("Chat unavailable"))
+        else viewModel.chatRepo.observeChat(chatId).map<ChatThread?,UiState<ChatThread?>> { UiState.Success(it) }
+            .catch { e -> if(e is CancellationException)throw e;emit(UiState.Error("Could not load chat")) }
+    }
+    val chatState by chatFlow.collectAsStateWithLifecycle(initialValue = UiState.Loading)
+    val chat = (chatState as? UiState.Success)?.data
+    val incomingCallRoute = acceptCallId.isNotBlank() || viewModel.incomingCallsState.value.any {
+        it.chatId==chatId && it.receiverId==me.userId && it.status=="ringing"
+    }
+    if (!incomingCallRoute && !com.example.core.ChatRoutePolicy.matches(chat,chatId,me.userId,otherUid)) {
+        BackHandler { onBack() }
+        ProfilePage("Chat",onBack) {
+            if (chatState is UiState.Loading) CircularProgressIndicator(Modifier.padding(20.dp))
+            else {
+                Text("Chat unavailable or restricted.",Modifier.padding(16.dp))
+                if (validKeys) TextButton(onClick={chatRetry++}) { Text("Retry") }
+            }
+        }
+        return
+    }
     val incomingRequest=chat?.takeIf{com.example.data.model.InboxPolicy.incoming(it,me.userId)}
     // Profile/deep-link entry points must respect the same read-only request screen as the inbox.
     // A dedicated incoming-call route is deliberately left unchanged.
@@ -180,7 +206,14 @@ fun IndividualChatScreen(
             dismissButton={TextButton(onClick={confirmDecline=false}){Text("Cancel")}})
         return
     }
-    val historyFlow=remember(chatId){viewModel.chatRepo.observeMessageHistory(chatId)}
+    var historyRetry by remember(chatId) { mutableIntStateOf(0) }
+    var historyError by remember(chatId,historyRetry) { mutableStateOf(false) }
+    val historyFlow=remember(chatId, historyRetry){
+        viewModel.chatRepo.observeMessageHistory(chatId).map { historyError=false; it }.catch { e ->
+            if (e is CancellationException) throw e
+            historyError=true;emit(emptyList())
+        }
+    }
     val history by historyFlow.collectAsStateWithLifecycle(initialValue=emptyList())
     val messages=remember(history,pageLimit){history.takeLast(pageLimit)}
     val totalMessageCount=history.size
@@ -527,11 +560,11 @@ fun IndividualChatScreen(
         }
     }
     val livePosts by viewModel.feedPostsState.collectAsStateWithLifecycle()
-    val liveFriendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
-    val accessiblePosts = remember(livePosts, liveFriendships, blockedUsers) {
-        val friends = viewModel.friendUidsFrom(liveFriendships)
+    val verifiedFeedFriends by viewModel.feedFriendIdsState.collectAsStateWithLifecycle()
+    val accessiblePosts = remember(livePosts, verifiedFeedFriends, blockedUsers, me.userId) {
+        val blockedIds = blockedUsers.map { it.blockedUid }.toSet()
         (livePosts as? UiState.Success)?.data.orEmpty().filter { p ->
-            blockedUsers.none { it.blockedUid == p.authorId } && (p.authorId == me.userId || p.audience == "public" || (p.audience == "friends" && p.authorId in friends))
+            com.example.core.PostAccessPolicy.sharedPreview(p, me.userId, verifiedFeedFriends, blockedIds)
         }.associateBy { it.id }
     }
 
@@ -827,6 +860,9 @@ fun IndividualChatScreen(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (historyError) item(key="message_load_error") {
+                TextButton(onClick={historyRetry++},modifier=Modifier.fillMaxWidth()) { Text("Messages unavailable · Retry") }
+            }
             if (totalMessageCount > messages.size && searchInChat.isBlank()) {
                 item(key = "load_older") {
                     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -1478,8 +1514,9 @@ private fun ChatBubble(
                         detectTapGestures(
                             onTap = { if (!msg.deleted) {
                                 val postId = msg.sharedPost?.postId
-                                if (msg.type == "shared_post" && !postId.isNullOrBlank()) onOpenPost(postId)
-                                else if (msg.type in listOf("story_share","story_reply") && !msg.storyShare?.storyId.isNullOrBlank()) onOpenStory(msg.storyShare!!.storyId)
+                                val storyId = msg.storyShare?.storyId
+                                if (msg.type == "shared_post" && postId != null && com.example.core.PostLinks.validId(postId)) onOpenPost(postId)
+                                else if (msg.type in listOf("story_share","story_reply") && storyId != null && com.example.core.PostLinks.validId(storyId)) onOpenStory(storyId)
                                 else menuExpanded = true
                             } },
                             onLongPress = { if (!msg.deleted) showReactionPicker = true }

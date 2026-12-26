@@ -66,7 +66,7 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
         }
         return combine(sources){lists->lists.flatMap{it}.distinctBy{it.id}.sortedBy{it.createdAt?.seconds?:0}}
     }
-    fun observeStory(id: String): Flow<StoryV2?> = stories.document(id).snapshots().map {
+    fun observeStory(id: String): Flow<StoryV2?> = if(!com.example.core.PostLinks.validId(id))flowOf(null) else stories.document(id).snapshots().map {
         if (it.exists()) it.toObject(StoryV2::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) else null
     }.catch { e -> if (e is CancellationException) throw e; emit(null) }
     suspend fun getStory(id: String): StoryV2? = try {
@@ -123,7 +123,7 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
     }
     // Heart likes are independent of emoji reactions and visible only to the viewer and author.
     fun observeLiked(storyId:String,uid:String):Flow<Boolean?> =
-        stories.document(storyId).collection("views").document(uid).snapshots()
+        if(!com.example.core.PostLinks.validId(storyId))flowOf(null) else stories.document(storyId).collection("views").document(uid).snapshots()
             .map { (it.getBoolean("liked")==true) as Boolean? }
             .catch { if(it is CancellationException)throw it;emit(null) }
     suspend fun setLiked(story:StoryV2,me:UserProfile,liked:Boolean) {

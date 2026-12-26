@@ -79,8 +79,15 @@ class MainViewModel(
             Log.w("MainVM", "$tag error", fsErr ?: error)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), initialValue)
 
+    private val profileGeneration = MutableStateFlow(0)
     val profileState: StateFlow<UiState<UserProfile?>> =
-        socialRepo.observeProfile(currentUserId).toSafeUiState("profile")
+        profileGeneration.flatMapLatest {
+            socialRepo.observeProfile(currentUserId)
+                .map<UserProfile?, UiState<UserProfile?>> { UiState.Success(it) }
+                .catch { e -> if(e is CancellationException)throw e;emit(UiState.Error("Could not load your profile.")) }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+    // A failed profile listener must be restarted inside flatMapLatest, not force sign-out.
+    fun retryProfile() { profileGeneration.value += 1 }
 
     private val refreshGeneration = MutableStateFlow(0)
     val directoryState: StateFlow<List<DirectoryEntry>> =
@@ -190,6 +197,36 @@ class MainViewModel(
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
     val followingIdsState: StateFlow<Set<String>?> = followingEdgesState.map { it?.keys }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+    private val storyTrayGeneration = MutableStateFlow(0)
+    // Reuse one account-scoped story-tray source across Home, Clips, Post Detail and Inbox.
+    private val storyTrayAuthors = combine(feedFriendIdsState, followingIdsState, blockedUsersState) { friends, following, blocked ->
+        val excluded = blocked.map { it.blockedUid }.toSet()
+        (friends - excluded) to (following.orEmpty() - excluded)
+    }.distinctUntilChanged()
+    val storyTrayV2State: StateFlow<List<com.example.data.model.StoryV2>> =
+        combine(storyTrayAuthors, refreshGeneration, storyTrayGeneration) { authors, _, _ -> authors }
+            .flatMapLatest { (friends, following) ->
+                storyV2Repo.observeTray(currentUserId, friends, following)
+                    .catch { e -> if(e is CancellationException)throw e;Log.w("MainVM","Story tray",e);emit(emptyList()) }
+            }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+
+    private val seenStoryCache = mutableMapOf<String, Boolean>()
+    private var seenStoryGeneration = (-1 to -1)
+    private val trayServerSeen = combine(storyTrayV2State.map { stories -> stories.map { it.id }.toSet() }.distinctUntilChanged(),
+        refreshGeneration, storyTrayGeneration) { ids, generation, trayGeneration -> ids to (generation to trayGeneration) }.flatMapLatest { (ids, generation) ->
+        kotlinx.coroutines.flow.flow {
+            if (seenStoryGeneration != generation) { seenStoryCache.clear(); seenStoryGeneration = generation }
+            seenStoryCache.keys.retainAll(ids)
+            val locallySeen = storyV2Repo.recordedSeenIds.value
+            for (id in ids) if (id !in seenStoryCache && id !in locallySeen) {
+                seenStoryCache[id] = storyV2Repo.seen(id, currentUserId)
+            }
+            emit(seenStoryCache.filterValues { it }.keys.toSet())
+        }
+    }
+    val storyTraySeenIdsState = combine(trayServerSeen, storyV2Repo.recordedSeenIds) { server, local -> server + local }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptySet())
+
     val followerIdsState:StateFlow<Set<String>?> = refreshGeneration.flatMapLatest {
         followRepo.ids(currentUserId,"followers")
     }.toSafeStateFlow("Followers",null)
@@ -201,9 +238,10 @@ class MainViewModel(
     }
 
     val likedPostIdsState: StateFlow<Set<String>> =
-        combine(feedPostsState, feedFriendIdsState) { state, uids ->
+        combine(feedPostsState, feedFriendIdsState, blockedUsersState) { state, uids, blocked ->
+            val blockedIds = blocked.map { it.blockedUid }.toSet()
             (state as? UiState.Success)?.data.orEmpty().filter {
-                it.authorId == currentUserId || it.audience == "public" || (it.audience == "friends" && it.authorId in uids)
+                com.example.core.PostAccessPolicy.accessible(it,currentUserId,uids,blockedIds)
             }.map { it.id }.toSet()
         }.distinctUntilChanged().flatMapLatest { ids ->
             socialRepo.observeLikedPostIds(currentUserId, ids)
@@ -419,7 +457,7 @@ class MainViewModel(
             try{chatRepo.refreshInbox(currentUserId);inboxRepo.refresh(currentUserId)}
             catch(e:CancellationException){throw e}
             catch(e:Exception){showToast("Could not refresh inbox. Check your connection.")}
-            finally{inboxGeneration.value+=1;_inboxRefreshing.value=false}
+            finally{inboxGeneration.value+=1;storyTrayGeneration.value+=1;_inboxRefreshing.value=false}
         }
     }
 

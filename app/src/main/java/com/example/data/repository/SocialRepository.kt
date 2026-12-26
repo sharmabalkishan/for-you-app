@@ -481,9 +481,18 @@ class SocialRepository(
 
     // --- Posts, Likes, Comments, Saved/Hidden ---
 
+    private fun decodePost(doc: DocumentSnapshot): Post? = try {
+        doc.toObject(Post::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            ?.takeIf(com.example.core.PostAccessPolicy::validMediaRecord)
+    } catch (_: Exception) {
+        // A malformed legacy document must not break the whole feed, profile or chat.
+        android.util.Log.w("Feed", "Skipping malformed post")
+        null
+    }
+
     fun observePublicPosts(): Flow<List<Post>> =
         db.collection("posts").whereEqualTo("audience","public").snapshots().map { snap ->
-            snap.toObjects(Post::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            snap.documents.mapNotNull(::decodePost)
         }
 
     private fun friendPostQuery(author: String): Query =
@@ -494,7 +503,7 @@ class SocialRepository(
     fun observeFriendsPosts(authors: Set<String>): Flow<List<Post>> =
         if(authors.isEmpty()) flowOf(emptyList()) else combine(authors.sorted().map { uid ->
             friendPostQuery(uid).snapshots().map { snap ->
-                snap.toObjects(Post::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                snap.documents.mapNotNull(::decodePost)
             }.catch { error ->
                 if(error is CancellationException) throw error
                 if((error as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) emit(emptyList())
@@ -507,7 +516,7 @@ class SocialRepository(
             .whereEqualTo("authorId", userId)
             .snapshots()
             .map { snap ->
-                snap.toObjects(Post::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                snap.documents.mapNotNull(::decodePost)
                     .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
             }
 
@@ -633,8 +642,7 @@ class SocialRepository(
     fun observePostById(postId: String): Flow<Post?> {
         require(com.example.core.PostLinks.validId(postId))
         return db.collection("posts").document(postId).snapshots().map { snap ->
-            snap.toObject(Post::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                ?.takeIf { FeedMediaPolicy.hasSupportedMedia(it.mediaType, it.mediaUrls) }
+            decodePost(snap)
         }
     }
 
@@ -947,6 +955,13 @@ class SocialRepository(
     }
 
     // --- Stories (24h expiry) ---
+
+    fun observeLegacyStory(storyId: String): Flow<Story?> =
+        if (!com.example.core.PostLinks.validId(storyId)) flowOf(null)
+        else db.collection("stories").document(storyId).snapshots().map { doc ->
+            try { doc.toObject(Story::class.java,DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            catch (_: Exception) { null }
+        }
 
     fun observeActiveStories(): Flow<List<Story>> =
         db.collection("stories")

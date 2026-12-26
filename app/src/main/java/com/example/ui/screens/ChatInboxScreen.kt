@@ -63,8 +63,7 @@ fun ChatInboxScreen(
     }
     val noteFlow=remember(repo,me.userId,notePeers,generation){repo.notes(me.userId,notePeers)}
     val notes by noteFlow.collectAsStateWithLifecycle(initialValue=emptyList())
-    val storyFlow=remember(viewModel,me.userId,friends,following){viewModel.storyV2Repo.observeTray(me.userId,friends,following.orEmpty())}
-    val stories by storyFlow.collectAsStateWithLifecycle(initialValue=emptyList())
+    val stories by viewModel.storyTrayV2State.collectAsStateWithLifecycle()
     val closeFlow=remember(viewModel,me.userId){viewModel.storyV2Repo.closeFriends(me.userId).catch{e->if(e is CancellationException)throw e;emit(emptySet())}}
     val closeFriends by closeFlow.collectAsStateWithLifecycle(initialValue=emptySet())
     var clock by remember{mutableLongStateOf(System.currentTimeMillis())}
@@ -73,12 +72,8 @@ fun ChatInboxScreen(
     val liveStories=stories.filter{it.isActive(clock)&&it.authorId !in blockedIds}.distinctBy{it.id}.sortedBy{it.createdAt?.toDate()?.time?:0}.groupBy{it.authorId}.values.flatten()
     val oldStories=legacyStories.filter{it.expiresAtMillis>clock&&it.authorId !in blockedIds&&(it.authorId==me.userId||it.audience=="public"||(it.audience=="friends"&&it.authorId in friends))}.sortedBy{it.createdAt?.toDate()?.time?:0}.groupBy{it.authorId}.values.flatten()
     val activeAuthors=(liveStories.map{it.authorId}+oldStories.map{it.authorId}).toSet()
-    var serverSeen by remember(me.userId){mutableStateOf(emptySet<String>())}
-    val recordedSeen by viewModel.storyV2Repo.recordedSeenIds.collectAsStateWithLifecycle()
-    LaunchedEffect(liveStories.map{it.id},me.userId){
-        serverSeen=liveStories.filter{viewModel.storyV2Repo.seen(it.id,me.userId)}.map{it.id}.toSet()
-    }
-    val allSeen=seen.toSet()+serverSeen+recordedSeen
+    val serverSeen by viewModel.storyTraySeenIdsState.collectAsStateWithLifecycle()
+    val allSeen=seen.toSet()+serverSeen
     val seenAuthors=activeAuthors.filter{author-> (liveStories.filter{it.authorId==author}.map{it.id}+oldStories.filter{it.authorId==author}.map{it.id}).all{it in allSeen}}.toSet()
     var folder by rememberSaveable{mutableStateOf("Primary")}
     var filter by rememberSaveable{mutableStateOf("All")}

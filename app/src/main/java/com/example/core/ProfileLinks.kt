@@ -3,14 +3,10 @@ import com.example.BuildConfig
 import java.net.URI
 
 object ProfileLinks {
-    fun url(uid:String,base:String=BuildConfig.SHARE_BASE_URL):String { require(PostLinks.validId(uid));return "${base.trimEnd('/')}/profile/$uid" }
-    fun parse(raw:String,base:String=BuildConfig.SHARE_BASE_URL):String?=runCatching{
-        val u=URI(raw);val p=u.rawPath.orEmpty().split('/')
-        if(u.userInfo!=null||u.port!=-1)null
-        else if(u.scheme=="foryou"&&u.host=="profile"&&p.size==2)p[1]
-        else if(u.scheme=="https"&&u.host in setOf(URI(base).host,"for-you-f6027.web.app")&&p.size==3&&p[1]=="profile")p[2]
-        else null
-    }.getOrNull()?.takeIf(PostLinks::validId)
+    fun url(uid:String,base:String=BuildConfig.SHARE_BASE_URL):String =
+        SocialLinks.url(SocialLinkKind.PROFILE,uid,base)
+    fun parse(raw:String,base:String=BuildConfig.SHARE_BASE_URL):String? =
+        SocialLinks.parse(raw,base)?.takeIf{it.kind==SocialLinkKind.PROFILE}?.id
     fun phone(raw:String):String?{
         val value=raw.trim()
         if(value.isEmpty())return ""

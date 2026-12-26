@@ -372,6 +372,7 @@ private fun AuthenticatedSession(
                             subtitle = state.message
                         )
                         Spacer(modifier = Modifier.height(16.dp))
+                        androidx.compose.material3.TextButton(onClick = viewModel::retryProfile) { Text("Retry") }
                         PrimaryGradientButton(
                             text = "Sign Out",
                             onClick = {
@@ -492,17 +493,25 @@ private fun ForYouMainShell(
         viewModel.chatRepo.markChatMessagesDeliveredOnly(chats, me.userId)
     }
 
-    // Handle FCM notification deep links
+    fun pushUnique(route: AppOverlay) {
+        if (backStack.lastOrNull() != route) backStack.add(route)
+    }
+
+    // Keep public links pending until authenticated profile setup finishes.
     LaunchedEffect(deepLink?.nonce) {
         val link = deepLink ?: return@LaunchedEffect
-        if (link.chatId.isNotBlank() && link.otherUid.isNotBlank()) {
-            backStack.add(AppOverlay.IndividualChat(chatId = link.chatId, otherUid = link.otherUid))
+        when {
+            link.postId.isNotBlank() -> pushUnique(AppOverlay.PostDetail(link.postId))
+            link.storyId.isNotBlank() -> pushUnique(AppOverlay.StoryViewerV2(listOf(link.storyId),0))
+            link.profileUid.isNotBlank() -> if(link.profileUid==me.userId){backStack.clear();currentTab=MainTab.PROFILE}else pushUnique(AppOverlay.FriendProfile(link.profileUid))
+            link.chatId.isNotBlank() && link.otherUid.isNotBlank() -> {
+                // Existing incoming voice-call route is unchanged.
+                if(link.acceptCallId.isNotBlank())backStack.add(AppOverlay.IndividualChat(link.chatId,link.otherUid))
+                else if (com.example.core.ChatRoutePolicy.validKeys(link.chatId,me.userId,link.otherUid))
+                    pushUnique(AppOverlay.IndividualChat(link.chatId,link.otherUid))
+                else viewModel.showToast("Chat unavailable.")
+            }
         }
-        if (link.postId.isNotBlank()) {
-            backStack.add(AppOverlay.PostDetail(link.postId))
-        }
-        if(link.storyId.isNotBlank()) backStack.add(AppOverlay.StoryViewerV2(listOf(link.storyId),0))
-        if(link.profileUid.isNotBlank()){if(link.profileUid==me.userId){backStack.clear();currentTab=MainTab.PROFILE}else backStack.add(AppOverlay.FriendProfile(link.profileUid))}
         onConsumeDeepLink()
     }
 
@@ -518,9 +527,7 @@ private fun ForYouMainShell(
         requests.count { it.toUid == me.userId && it.status == "pending" }
     }
 
-    val push: (AppOverlay) -> Unit = { overlay ->
-        backStack.add(overlay)
-    }
+    val push: (AppOverlay) -> Unit = { overlay -> pushUnique(overlay) }
     val pop: () -> Unit = {
         if (backStack.isNotEmpty()) {
             backStack.removeAt(backStack.lastIndex)
@@ -756,7 +763,7 @@ private fun ForYouMainShell(
 
                     is AppOverlay.PostDetail -> com.example.ui.screens.PostDetailScreen(
                         postId = overlay.postId, me = me, viewModel = viewModel, onBack = pop,
-                        onOpenProfile = { uid -> push(AppOverlay.FriendProfile(uid)) },
+                        onOpenProfile = openProfile,
                         onOpenStory = { stories, index -> push(AppOverlay.StoryViewer(stories, index)) },
                         onOpenStoryV2 = { stories,index -> push(AppOverlay.StoryViewerV2(stories.map { it.id },index,stories.map { it.authorId })) }
                     )
@@ -859,7 +866,7 @@ private fun ForYouMainShell(
 
                                         MainTab.SEARCH -> SearchScreen(
                                             viewModel = viewModel, me = me, onBack = { currentTab = MainTab.HOME },
-                                            onOpenProfile = { uid -> push(AppOverlay.FriendProfile(uid)) },
+                                            onOpenProfile = openProfile,
                                             onOpenPost = { push(AppOverlay.PostDetail(it)) },
                                             embedded = true,
                                             onOpenFriends = { currentTab = MainTab.FRIENDS },
