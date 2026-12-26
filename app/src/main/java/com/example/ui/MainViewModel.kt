@@ -154,6 +154,9 @@ class MainViewModel(
 
     val profileRepo = com.example.data.repository.ProfileRepository(socialRepo.firestoreDb)
     val followRepo = com.example.data.repository.FollowRepository(socialRepo.firestoreDb)
+    val pinnedPostsState: StateFlow<List<String>?> = refreshGeneration.flatMapLatest {
+        profileRepo.observePins(currentUserId)
+    }.toSafeStateFlow("Profile pins", null)
     val repostIdsState: StateFlow<Set<String>?> = refreshGeneration.flatMapLatest {
         profileRepo.repostIds(currentUserId)
     }.toSafeStateFlow("Reposts", null)

@@ -53,12 +53,18 @@ internal fun storyToneFilter(tone:Int):ColorFilter?=when(tone){
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable internal fun StickerSheet(onDismiss:()->Unit,onMention:()->Unit,onLabel:(String)->Unit){
+@Composable internal fun StickerSheet(onDismiss:()->Unit,onMention:()->Unit,onLabel:(String)->Unit,onInteractive:(String)->Unit={}){
     var label by remember{mutableStateOf("")}
     ModalBottomSheet(onDismissRequest=onDismiss){
         Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
             Text("Story stickers",style=MaterialTheme.typography.titleLarge)
-            Text("Add a decorative label or mention a friend.")
+            Text("Interactive stickers")
+            listOf(listOf("poll" to "Poll","quiz" to "Quiz","question" to "Questions"),listOf("slider" to "Emoji slider","countdown" to "Countdown","link" to "Link")).forEach{row->
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                    row.forEach{(kind,label)->OutlinedButton(onClick={onInteractive(kind)},modifier=Modifier.weight(1f),contentPadding=PaddingValues(horizontal=4.dp,vertical=6.dp)){Text(label)}}
+                }
+            }
+            Text("Decorative labels and mentions")
             Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){listOf("❤️","✨","🌿","😍","🔥").forEach{emoji->TextButton(onClick={onLabel(emoji)}){Text(emoji)}}}
             OutlinedTextField(label,{label=it.take(80)},label={Text("Location, hashtag or label")},singleLine=true,modifier=Modifier.fillMaxWidth())
             Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){

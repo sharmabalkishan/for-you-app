@@ -34,8 +34,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-fun StoryHighlightsRow(repo:StoryV2Repository,uid:String,author:String,isFriend:Boolean) {
-    val flow=remember(uid,author,isFriend){repo.observeHighlights(uid,author,isFriend)}
+fun StoryHighlightsRow(repo:StoryV2Repository,uid:String,author:String,isFriend:Boolean,isFollowing:Boolean=false) {
+    val flow=remember(uid,author,isFriend,isFollowing){repo.observeHighlights(uid,author,isFriend,isFollowing)}
     val stories by flow.collectAsStateWithLifecycle(initialValue=emptyList())
     var opened by remember{mutableStateOf<String?>(null)}
     if(stories.isNotEmpty())Column(Modifier.fillMaxWidth().padding(vertical=8.dp)){

@@ -61,7 +61,7 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
     }}
     DisposableEffect(thumbnail){val bitmap=thumbnail;onDispose{bitmap?.recycle()}}
     var overlaySize by remember{mutableStateOf(IntSize.Zero)}
-    var audience by rememberSaveable { mutableStateOf("followers") }; var fill by rememberSaveable { mutableStateOf(true) }
+    var audience by rememberSaveable { mutableStateOf("followers_only") }; var fill by rememberSaveable { mutableStateOf(true) }
     var hd by rememberSaveable { mutableStateOf(true) }; var share by rememberSaveable { mutableStateOf(true) }
     var reshare by rememberSaveable { mutableStateOf(false) }; var gradient by rememberSaveable { mutableIntStateOf(0) }
     var text by rememberSaveable { mutableStateOf("") }; var x by rememberSaveable { mutableFloatStateOf(.5f) }; var y by rememberSaveable { mutableFloatStateOf(.48f) }
@@ -76,6 +76,9 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
     var inkColor by rememberSaveable{mutableIntStateOf(android.graphics.Color.WHITE)}
     var inkWidth by rememberSaveable{mutableFloatStateOf(.009f)}
     var stickers by remember{mutableStateOf(false)}
+    var interactiveKind by remember{mutableStateOf("")}
+    var interactiveJson by rememberSaveable{mutableStateOf("")}
+    val interactive=remember(interactiveJson){decodeStorySticker(interactiveJson)}
     var sendConfirm by remember{mutableStateOf(false)}
     var saved by remember{mutableStateOf("")}
     var layerJson by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
@@ -122,7 +125,7 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
             catch(e:CancellationException){throw e}catch(e:Exception){if(!hd)throw e;stage="Retrying at 720p";hd=false;StoryMediaProcessor.video(ctx,uri,fill,false,overlays,strokes.toList(),tone)}
         }else StoryMediaProcessor.photo(ctx,uri,fill,overlays,palette.first.toArgb() to palette.second.toArgb(),zoom,dx,dy,hd,strokes.toList(),tone)
     }
-    fun valid()=selected.isNotBlank()||text.isNotBlank()||layers.isNotEmpty()||strokes.isNotEmpty()||repostId.isNotBlank()
+    fun valid()=selected.isNotBlank()||text.isNotBlank()||layers.isNotEmpty()||strokes.isNotEmpty()||repostId.isNotBlank()||interactive!=null
     fun saveEdited(){
         if(busy||!valid()){error="Choose media or add text first.";return}
         busy=true;stage="Saving edited media";progress=0f;error="";saved=""
@@ -139,7 +142,7 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
                 val result=prepare()
                 prepared=result
                 val id=draft.ifBlank { UUID.randomUUID().toString().also { draft=it } }
-                repo.createDraft(id,me,result.type,if(fill) "cover" else "contain",audience,share,reshare,result.width,result.height,result.seconds,mentions.toList(),repostId,allowReplies)
+                repo.createDraft(id,me,result.type,if(fill) "cover" else "contain",audience,share,reshare,result.width,result.height,result.seconds,mentions.toList(),repostId,allowReplies,interactive)
                 stage="Uploading story";StoryMediaClient.upload(id,result){progress=it}
                 stage="Publishing";repo.publish(id);draft="";if(autoSave){try{StoryCameraMedia.saveToGallery(ctx,result)}catch(e:CancellationException){throw e}catch(_:Exception){android.widget.Toast.makeText(ctx,"Story published; local save failed",android.widget.Toast.LENGTH_SHORT).show()}};if(sendAfter)onPublishedForShare(id)else onPublished()
             } catch(e:CancellationException){throw e} catch(e:Exception){error=e.message?.take(180) ?: "Upload failed. Retry."}
@@ -170,12 +173,20 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
             layers.forEachIndexed{i,o->
                 Text(o.text,color=Color(o.color),fontSize=19.sp,fontFamily=storyFont(o.font),modifier=Modifier.offset(pw*o.x-36.dp,ph*o.y-14.dp).graphicsLayer{scaleX=o.scale;scaleY=o.scale;rotationZ=o.angle}.background(if(o.pill)Color.Black.copy(alpha=.6f)else Color.Transparent,RoundedCornerShape(8.dp)).clickable(enabled=!busy){selectLayer(i)}.padding(5.dp))
             }
+            interactive?.let{sticker->
+                StoryStickerCard(sticker,0L,Modifier.align(Alignment.BottomCenter).padding(horizontal=16.dp,vertical=36.dp),onClick={if(!busy)interactiveKind=sticker.kind})
+            }
             if(text.isNotBlank()) {
                 Text(text,color=Color(textColor),fontSize=20.sp,fontFamily=storyFont(font),textAlign=when(alignment){0->TextAlign.Start;2->TextAlign.End;else->TextAlign.Center},modifier=Modifier.offset{IntOffset((pw.toPx()*x-overlaySize.width/2f).roundToInt(), (ph.toPx()*y-overlaySize.height/2f).roundToInt())}.onSizeChanged{overlaySize=it}.graphicsLayer{scaleX=scale;scaleY=scale;rotationZ=angle}.background(if(pill) Color.Black.copy(alpha=.6f) else Color.Transparent,RoundedCornerShape(9.dp)).padding(6.dp).pointerInput(busy){ detectTransformGestures { _,pan,z,r ->
                     if(!busy){val pos=StorySpec.clampOverlay(x+pan.x/(pw.toPx()),y+pan.y/(ph.toPx()));x=if(kotlin.math.abs(pos.first-.5f)<.025f) .5f else pos.first;y=pos.second;scale=(scale*z).coerceIn(.5f,2.5f);angle+=r}
                 } })
             }
         }
+        interactive?.let{sticker->Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            Text("Interactive: "+sticker.kind.replaceFirstChar{it.uppercase()},Modifier.weight(1f))
+            TextButton(onClick={interactiveKind=sticker.kind},enabled=!busy){Text("Edit")}
+            TextButton(onClick={interactiveJson="";draft=""},enabled=!busy){Text("Remove")}
+        }}
         Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
             OutlinedButton(onClick={picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))},enabled=!busy){Text("Gallery")}
             OutlinedButton(onClick={camera(false)},enabled=!busy){Text("Camera")}
@@ -207,21 +218,22 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
         Row(verticalAlignment=Alignment.CenterVertically){Text("Fill media",Modifier.weight(1f));Switch(fill,{fill=it;draft=""},enabled=!busy)}
         Row(verticalAlignment=Alignment.CenterVertically){Text("1080 × 1920 HD (more data)",Modifier.weight(1f));Switch(hd,{hd=it;draft=""},enabled=!busy)}
         Text("Audience",style=MaterialTheme.typography.titleMedium)
-        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){listOf("public" to "Public","followers" to "Friends","close_friends" to "Close friends").forEach{(key,label)->FilterChip(selected=audience==key,onClick={audience=key;draft=""},label={Text(label)},enabled=!busy)}}
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){listOf("public" to "Public","followers_only" to "Followers","followers" to "Friends","close_friends" to "Close friends").forEach{(key,label)->FilterChip(selected=audience==key,onClick={audience=key;draft=""},label={Text(label)},enabled=!busy)}}
         TextButton(onClick={picks=true},enabled=!busy){Text("Manage close friends")}
         TextButton(onClick={mentionDialog=true},enabled=!busy){Text("Mention friends (${mentions.size})")}
         Row(verticalAlignment=Alignment.CenterVertically){Text("Allow sharing",Modifier.weight(1f));Switch(share,{share=it;draft=""},enabled=!busy)}
         Row(verticalAlignment=Alignment.CenterVertically){Text("Allow resharing",Modifier.weight(1f));Switch(reshare,{reshare=it;draft=""},enabled=!busy)}
         if(saved.isNotBlank())Text(saved,color=MaterialTheme.colorScheme.primary)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
-            Button(onClick={publish(if(audience=="public")"public" else "followers")},enabled=!busy,modifier=Modifier.weight(1f)){Text("Your Story")}
+            Button(onClick={publish(audience)},enabled=!busy,modifier=Modifier.weight(1f)){Text("Your Story")}
             FilledTonalButton(onClick={publish("close_friends")},enabled=!busy,modifier=Modifier.weight(1f)){Text("Close Friends")}
             OutlinedButton(onClick={sendConfirm=true},enabled=!busy&&share){Text("Send")}
         }
         if(busy){Text(stage);LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth())}
         if(error.isNotBlank()) {Text(error,color=MaterialTheme.colorScheme.error);if(draft.isNotBlank())TextButton(onClick={draft="";error=""},enabled=!busy){Text("Start a new upload")}}
     }
-    if(stickers)StickerSheet(onDismiss={stickers=false},onMention={stickers=false;mentionDialog=true},onLabel={label->if(layers.size<11){if(text.isNotBlank())commitLayer();text=label.take(120);pill=true;draft="";panel="text"};stickers=false})
+    if(stickers)StickerSheet(onDismiss={stickers=false},onMention={stickers=false;mentionDialog=true},onLabel={label->if(layers.size<11){if(text.isNotBlank())commitLayer();text=label.take(120);pill=true;draft="";panel="text"};stickers=false},onInteractive={kind->stickers=false;interactiveKind=kind})
+    if(interactiveKind.isNotBlank())ConfigureStorySticker(interactiveKind,interactive?.takeIf{it.kind==interactiveKind},onDismiss={interactiveKind=""},onSave={sticker->interactiveJson=encodeStorySticker(sticker);interactiveKind="";draft=""})
     if(sendConfirm)AlertDialog(onDismissRequest={sendConfirm=false},title={Text("Publish and send?")},text={Text("Publish to the selected audience, then choose recipients who can view this story.")},confirmButton={TextButton(onClick={sendConfirm=false;publish(audience,true)}){Text("Continue")}},dismissButton={TextButton(onClick={sendConfirm=false}){Text("Cancel")}})
     if(picks) AlertDialog(onDismissRequest={picks=false},title={Text("Close friends")},text={
         Column(Modifier.heightIn(max=340.dp).verticalScroll(rememberScrollState())) {

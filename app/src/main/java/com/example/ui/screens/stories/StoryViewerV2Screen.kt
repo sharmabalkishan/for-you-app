@@ -80,6 +80,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
     var shareSheet by remember(id){mutableStateOf(initialShare && index==order.indexOf(initialIndex.coerceIn(0,ids.lastIndex)))}
     var insights by remember(id){mutableStateOf(false)};var menu by remember(id){mutableStateOf(false)};var confirmDelete by remember(id){mutableStateOf(false)}
     var commentsSheet by remember(id){mutableStateOf(false)}
+    var stickerSheet by remember(id){mutableStateOf(false)}
     var reactionsSheet by remember(id){mutableStateOf(false)}
     var replyFocused by remember(id){mutableStateOf(false)}
     var likeBusy by remember(id){mutableStateOf(false)}
@@ -101,7 +102,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
         val target=StoryViewerPolicy.authorTarget(orderedAuthors,orderedIds.size,index,delta)
         if(target!=null)index=target else if(delta>0)onClose() else {progress=0f;restart++}
     }
-    androidx.activity.compose.BackHandler{when{shareSheet->shareSheet=false;commentsSheet->commentsSheet=false;reactionsSheet->reactionsSheet=false;insights->insights=false;else->onClose()}}
+    androidx.activity.compose.BackHandler{when{shareSheet->shareSheet=false;commentsSheet->commentsSheet=false;stickerSheet->stickerSheet=false;reactionsSheet->reactionsSheet=false;insights->insights=false;else->onClose()}}
     LaunchedEffect(id,retry){resolved=false;current=repo.getStory(id);resolved=true
         flow.collect{snapshot->current=snapshot}
     }
@@ -119,7 +120,8 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
         player?.addListener(listener)
         onDispose{player?.removeListener(listener);player?.release()}
     }
-    val paused=pressed||shareSheet||commentsSheet||reactionsSheet||insights||menu||confirmDelete||replyFocused||reply.isNotBlank()||!foreground||sending||error.isNotBlank()||s==null
+    val paused=pressed||shareSheet||commentsSheet||stickerSheet||reactionsSheet||insights||menu||confirmDelete||replyFocused||reply.isNotBlank()||!foreground||sending||error.isNotBlank()||s==null
+    val pausedNow by rememberUpdatedState(paused)
     LaunchedEffect(player,paused,muted){player?.volume=if(muted)0f else 1f;player?.playWhenReady=!paused}
     LaunchedEffect(player,restart){if(restart>0)player?.seekTo(0L)}
     LaunchedEffect(player){
@@ -129,7 +131,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
                 playingReady=true
             }
             if(restored&&player.duration>0)progress=(player.currentPosition.toFloat()/player.duration).coerceIn(0f,1f)
-            if(player.playbackState==Player.STATE_ENDED){move(1);break}
+            if(player.playbackState==Player.STATE_ENDED && !pausedNow){move(1);break}
             if(player.playerError!=null){error="Video playback failed. Retry.";break}
         }
     }
@@ -243,6 +245,9 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
                             IconButton(onClick=onClose){Icon(Icons.Filled.Close,"Close story",tint=Color.White)}
                         }
                     }
+                    s.interactiveSticker?.takeIf{StoryStickerPolicy.valid(it)}?.let{sticker->
+                        StoryStickerCard(sticker,clock,Modifier.align(Alignment.BottomCenter).padding(horizontal=20.dp,vertical=if(s.repostStoryId.isNotBlank())56.dp else 26.dp),onClick={stickerSheet=true})
+                    }
                     if(s.repostStoryId.isNotBlank())TextButton(onClick={onOpen(s.repostStoryId)},modifier=Modifier.align(Alignment.BottomStart).padding(8.dp)){Text("Open original story",color=Color.White)}
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(2.dp)){
@@ -269,6 +274,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
                     listOf("❤️","🔥","😍","😂","👏","😮","😢").forEach{emoji->TextButton(onClick={react(emoji)},enabled=!sending){Text(emoji,fontSize=22.sp)}}
                 }
             }
+            if(stickerSheet && s.interactiveSticker!=null)StoryStickerInteractionSheet(s,me,vm,repo,onDismiss={stickerSheet=false})
             if(commentsSheet)StoryCommentsSheet(s,me,vm,repo,onDismiss={commentsSheet=false},onProfile=onOpenProfile)
             if(confirmDelete) AlertDialog(onDismissRequest={confirmDelete=false},title={Text("Delete story?")},text={Text("This story and its shared previews will become unavailable.")},confirmButton={TextButton(onClick={confirmDelete=false;scope.launch{try{try{StoryMediaClient.delete(s.id)}catch(e:CancellationException){throw e}catch(_:Exception){};repo.delete(s.id);onClose()}catch(e:CancellationException){throw e}catch(_:Exception){notice="Delete failed"}}}){Text("Delete")}},dismissButton={TextButton(onClick={confirmDelete=false}){Text("Cancel")}})
             if(shareSheet)StoryShareSheet(s,me,vm,repo,onDismiss={shareSheet=false},onExternal={external(false)},onCopy={external(true)})
@@ -352,10 +358,12 @@ private fun StoryShareSheet(story:StoryV2,me:UserProfile,vm:MainViewModel,repo:S
     val chats by vm.chatsState.collectAsStateWithLifecycle();val directory by vm.directoryState.collectAsStateWithLifecycle()
     val friends by vm.feedFriendIdsState.collectAsStateWithLifecycle()
     val following by vm.followingIdsState.collectAsStateWithLifecycle()
+    val followerFlow=remember(me.userId){vm.followRepo.ids(me.userId,"followers")}
+    val followers by followerFlow.collectAsStateWithLifecycle(initialValue=null)
     val recent=chats.flatMap{it.participantUids}.filter{it!=me.userId}.toSet()
     val blocked by vm.blockedUsersState.collectAsStateWithLifecycle();val hidden=blocked.map{it.blockedUid}.toSet()
     var query by remember{mutableStateOf("")};var note by remember{mutableStateOf("")};var selected by remember{mutableStateOf(emptySet<String>())};var busy by remember{mutableStateOf(false)};var result by remember{mutableStateOf("")};val scope=rememberCoroutineScope()
-    val people=directory.filter{it.userId in (friends+recent+following.orEmpty())&&it.userId!=me.userId&&it.userId !in hidden&&(it.fullName.contains(query,true)||it.username.contains(query,true))}
+    val people=directory.filter{it.userId in (friends+recent+following.orEmpty()+followers.orEmpty())&&it.userId!=me.userId&&it.userId !in hidden&&(it.fullName.contains(query,true)||it.username.contains(query,true))}
     ModalBottomSheet(onDismissRequest={if(!busy)onDismiss()}){
         Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
             Text("Send in chat",style=MaterialTheme.typography.titleLarge)

@@ -62,7 +62,9 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
     val followers by followerFlow.collectAsStateWithLifecycle(initialValue=null);val following by followingFlow.collectAsStateWithLifecycle(initialValue=null)
     val requestFlow=remember(uid,own){if(own)followRepo.ids(uid,"followRequests")else flowOf(emptySet<String>())}
     val requests by requestFlow.collectAsStateWithLifecycle(initialValue=null)
-    val friendships by vm.friendshipsState.collectAsStateWithLifecycle();val friends=vm.friendUidsFrom(friendships)
+    val friends by vm.feedFriendIdsState.collectAsStateWithLifecycle()
+    val myFollowing by vm.followingIdsState.collectAsStateWithLifecycle()
+    val followsAuthor=uid in myFollowing.orEmpty()
     val blocked by vm.blockedUsersState.collectAsStateWithLifecycle();val blockedIds=blocked.map{it.blockedUid}.toSet()
     val directory by vm.directoryState.collectAsStateWithLifecycle()
     val feed by vm.feedPostsState.collectAsStateWithLifecycle()
@@ -70,12 +72,16 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
     var now by remember{mutableLongStateOf(System.currentTimeMillis())}
     LaunchedEffect(uid){while(true){now=System.currentTimeMillis();delay(15_000)}}
     var storyRetry by remember(uid){mutableIntStateOf(0)}
-    val storyFlow=remember(uid,me.userId,friends,storyRetry){vm.storyV2Repo.observeForProfile(me.userId,uid,uid in friends)
+    val storyFlow=remember(uid,me.userId,friends,followsAuthor,storyRetry){vm.storyV2Repo.observeForProfile(me.userId,uid,uid in friends,followsAuthor)
         .map<List<StoryV2>,UiState<List<StoryV2>>>{UiState.Success(it)}.catch{if(it is CancellationException)throw it;emit(UiState.Error("Story ring could not sync."))}}
     val storyState by storyFlow.collectAsStateWithLifecycle(initialValue=UiState.Loading)
     val stories=(storyState as? UiState.Success)?.data.orEmpty().filter{it.authorId==uid&&it.isActive(now)}
     val oldStories=legacy.filter{it.authorId==uid&&it.expiresAtMillis>now&&(own||it.audience=="public"||uid in friends)}
     val active=stories.isNotEmpty()||oldStories.isNotEmpty()
+    val seenNow by vm.storyV2Repo.recordedSeenIds.collectAsStateWithLifecycle()
+    var previouslySeen by remember(uid){mutableStateOf(emptySet<String>())}
+    LaunchedEffect(stories.map{it.id},me.userId){previouslySeen=stories.filter{vm.storyV2Repo.seen(it.id,me.userId)}.map{it.id}.toSet()}
+    val ringSeen=!own&&stories.isNotEmpty()&&oldStories.isEmpty()&&stories.all{it.id in (seenNow+previouslySeen)}
     fun avatar(){
         val fresh=System.currentTimeMillis()
         val valid=stories.filter{it.isActive(fresh)}
@@ -88,13 +94,17 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
     val authoredFlow=remember(uid,me.userId,feedFriends){repo.observeProfilePosts(me.userId,uid,uid in feedFriends)}
     val directPosts by authoredFlow.collectAsStateWithLifecycle(initialValue=emptyList())
     val authored=(source+directPosts).filter{it.authorId==uid&&canSee(it)}.distinctBy{it.id}.sortedByDescending{it.createdAt?.seconds?:0}
+    val pinFlow=remember(uid,own){if(own)vm.pinnedPostsState else repo.observePins(uid)}
+    val pins by pinFlow.collectAsStateWithLifecycle(initialValue=null)
+    var clearPins by remember(uid){mutableStateOf(false)}
+    val rankedAuthored=authored.sortedWith(compareBy<Post>{pins.orEmpty().indexOf(it.id).let{index->if(index<0)Int.MAX_VALUE else index}}.thenByDescending{it.createdAt?.seconds?:0})
     val repostFlow=remember(uid){repo.observeReposts(uid)}
     val reposts by repostFlow.collectAsStateWithLifecycle(initialValue=emptyList())
     val taggedFlow=remember(uid,me.userId){repo.observeTagged(uid,me.userId)}
     val directTagged by taggedFlow.collectAsStateWithLifecycle(initialValue=emptyList())
     val tagged=(directTagged+(feed as? UiState.Success)?.data.orEmpty()+source).filter{uid in it.taggedUserIds&&canSee(it)}.distinctBy{it.id}.sortedByDescending{it.createdAt?.seconds?:0}
     var tab by rememberSaveable(uid){mutableIntStateOf(0)}
-    val displayed=when(tab){1->authored.filter{it.mediaType=="video"};2->reposts.filter{it.audience=="public"&&canSee(it)};3->tagged;else->authored}
+    val displayed=when(tab){1->authored.filter{it.mediaType=="video"};2->reposts.filter{it.audience=="public"&&canSee(it)};3->tagged;else->rankedAuthored}
     fun launchLink(raw:String){val safe=ProfileLinks.safeLink(raw)?:return;try{context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(safe)))}catch(_:Exception){vm.showToast("No browser is available.")}}
     fun whatsapp(){val phone=ProfileLinks.phone(me.whatsappPhone);if(phone.isNullOrBlank()){actions.onEdit();return}
         val uri=Uri.parse("https://wa.me/$phone")
@@ -114,7 +124,7 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
                 }
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
                     Box{
-                        UserAvatar(entry.fullName,entry.photoUrl,size=88.dp,showStoryRing=active,modifier=Modifier.clickable{avatar()}.testTag("profile_avatar"))
+                        UserAvatar(entry.fullName,entry.photoUrl,size=88.dp,showStoryRing=active,storySeen=ringSeen,modifier=Modifier.clickable{avatar()}.testTag("profile_avatar"))
                         if(own)Surface(shape=CircleShape,color=ProfileAccent,modifier=Modifier.align(Alignment.BottomEnd).size(28.dp).clickable{actions.onCreate()}){Box(contentAlignment=Alignment.Center){Icon(Icons.Filled.Add,"Add story or media",tint=Color.White,modifier=Modifier.size(18.dp))}}
                     }
                     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -144,9 +154,12 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
                         Button(onClick=actions.onEdit,modifier=Modifier.weight(1f).testTag("edit_profile_button"),colors=ButtonDefaults.buttonColors(containerColor=ProfileAccent),shape=RoundedCornerShape(12.dp)){Text("Edit profile")}
                         OutlinedButton(onClick={actions.onShare(uid)},modifier=Modifier.weight(1f),shape=RoundedCornerShape(12.dp)){Text("Share profile")}
                     }
-                    TextButton(onClick={actions.onConnections(uid,"followRequests")}){Text("Follow requests (${requests?.size?:"—"})")}
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        TextButton(onClick={actions.onConnections(uid,"followRequests")},modifier=Modifier.weight(1f)){Text("Follow requests (${requests?.size?:"—"})")}
+                        if(pins.orEmpty().isNotEmpty())TextButton(onClick={clearPins=true}){Text("Clear pins (${pins.orEmpty().size})")}
+                    }
                 }else otherActions()
-                com.example.ui.screens.stories.StoryHighlightsRow(vm.storyV2Repo,uid,me.userId,own)
+                com.example.ui.screens.stories.StoryHighlightsRow(vm.storyV2Repo,me.userId,uid,uid in friends,followsAuthor)
             }
         }
         item(span={GridItemSpan(3)}){
@@ -163,8 +176,9 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
             }
         }
         if(displayed.isEmpty())item(span={GridItemSpan(3)}){Column(Modifier.fillMaxWidth().padding(30.dp),horizontalAlignment=Alignment.CenterHorizontally){Text(listOf("No posts yet","No clips yet","No public reposts yet","No tagged posts yet")[tab],color=ProfileInk);if(own&&tab==0)TextButton(onClick=actions.onCreate){Text("Create a post")}}}
-        else items(displayed,key={it.id}){post->ProfileMediaTile(post){actions.onPost(post.id)}}
+        else items(displayed,key={it.id}){post->ProfileMediaTile(post,pinned=tab==0&&post.id in pins.orEmpty()&&post.audience=="public"){actions.onPost(post.id)}}
     }
+    if(clearPins)AlertDialog(onDismissRequest={clearPins=false},title={Text("Clear pinned posts?")},text={Text("Posts will remain on your profile. Only their pinned position will be removed.")},confirmButton={TextButton(onClick={clearPins=false;scope.launch{repo.clearPins(uid).onSuccess{vm.showToast("Pins cleared")}.onFailure{vm.showToast("Could not clear pins")}}}){Text("Clear pins")}},dismissButton={TextButton(onClick={clearPins=false}){Text("Cancel")}})
 }
 @Composable internal fun ProfileMetric(label:String,value:String,modifier:Modifier=Modifier,onClick:(()->Unit)?=null){
     Column(modifier.then(if(onClick!=null)Modifier.clickable(onClick=onClick)else Modifier),horizontalAlignment=Alignment.CenterHorizontally){
@@ -172,11 +186,12 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
         Text(label,color=ProfileInk,style=MaterialTheme.typography.labelSmall,maxLines=1)
     }
 }
-@Composable internal fun ProfileMediaTile(post:Post,onOpen:()->Unit){
+@Composable internal fun ProfileMediaTile(post:Post,pinned:Boolean=false,onOpen:()->Unit){
     Box(Modifier.aspectRatio(1f).background(Color(0xFF473B48)).clickable(onClick=onOpen)){
         if(post.mediaType!="video"&&post.mediaUrls.isNotEmpty())MediaImage(post.mediaUrls.first(),post.caption,Modifier.fillMaxSize())
         else ProfileVideoThumbnail(post, Modifier.fillMaxSize())
         if(post.mediaType=="video"||post.mediaUrls.size>1)Icon(if(post.mediaType=="video")Icons.Filled.PlayArrow else Icons.Filled.Collections,"Media type",tint=Color.White,modifier=Modifier.align(Alignment.TopEnd).padding(5.dp).size(19.dp))
+        if(pinned)Icon(Icons.Filled.PushPin,"Pinned to profile",tint=Color.White,modifier=Modifier.align(Alignment.TopStart).padding(5.dp).size(20.dp))
         if(post.viewCount>0)Text("${post.viewCount} opens",color=Color.White,style=MaterialTheme.typography.labelSmall,modifier=Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha=.55f)).padding(4.dp))
     }
 }

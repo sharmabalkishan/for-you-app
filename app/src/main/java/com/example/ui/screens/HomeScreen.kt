@@ -185,7 +185,7 @@ fun HomeScreen(
     val friendUids = remember(friendships) { viewModel.friendUidsFrom(friendships) }
     val blockedUids = remember(blockedUsers) { blockedUsers.map { it.blockedUid }.toSet() }
 
-    val v2Flow = remember(me.userId, friendUids, refreshGeneration) { storyV2Repo.observeTray(me.userId, friendUids) }
+    val v2Flow = remember(me.userId, feedFriends, followingIds, refreshGeneration) { storyV2Repo.observeTray(me.userId, feedFriends, followingIds.orEmpty()) }
     val v2Stories by v2Flow.collectAsStateWithLifecycle(initialValue = emptyList())
     val mutedFlow = remember(me.userId){storyV2Repo.muted(me.userId)}
     val mutedV2 by mutedFlow.collectAsStateWithLifecycle(initialValue = emptySet())
@@ -239,16 +239,19 @@ fun HomeScreen(
     }
     val ownActive = me.userId in activeStoryAuthors
     var seenV2Ids by remember(me.userId) { mutableStateOf(emptySet<String>()) }
+    val recordedSeen by storyV2Repo.recordedSeenIds.collectAsStateWithLifecycle()
+    val allSeenV2=seenV2Ids+recordedSeen
     LaunchedEffect(activeV2Stories, me.userId) {
         seenV2Ids = activeV2Stories.filter { storyV2Repo.seen(it.id, me.userId) }.map { it.id }.toSet()
     }
     fun hasUnseen(author: String): Boolean =
-        activeV2Stories.any { it.authorId == author && it.id !in seenV2Ids } ||
+        activeV2Stories.any { it.authorId == author && it.id !in allSeenV2 } ||
             visibleStories.any { it.authorId == author && it.id !in seenStoryIds }
     fun openAuthorStory(author: String): Boolean {
         val now = System.currentTimeMillis()
         val v2 = activeV2Stories.filter { it.isActive(now) }
-        val v2Index = v2.indexOfFirst { it.authorId == author }
+        val firstUnseen = v2.indexOfFirst { it.authorId == author && it.id !in allSeenV2 }
+        val v2Index = if(author!=me.userId && firstUnseen>=0)firstUnseen else v2.indexOfFirst { it.authorId == author }
         if (v2Index >= 0) {
             onOpenStoryV2(v2, v2Index)
             return true
@@ -714,6 +717,8 @@ fun PostFeedCard(
             }
         }
     }
+    val pinnedIds by viewModel.pinnedPostsState.collectAsStateWithLifecycle()
+    var pinBusy by remember(post.id){mutableStateOf(false)}
     var menuExpanded by remember { mutableStateOf(false) }
     var showLikes by remember(post.id) { mutableStateOf(false) }
     var showPostReactionPicker by remember { mutableStateOf(false) }
@@ -863,6 +868,19 @@ fun PostFeedCard(
                             }
                         )
                         if (post.authorId == viewer.userId) {
+                            if(post.audience=="public"||post.id in pinnedIds.orEmpty())DropdownMenuItem(
+                                text={Text(if(post.id in pinnedIds.orEmpty())"Unpin from profile" else "Pin to profile")},
+                                enabled=pinnedIds!=null&&!pinBusy,
+                                onClick={
+                                    menuExpanded=false;pinBusy=true
+                                    val desired=post.id !in pinnedIds.orEmpty()
+                                    scope.launch{
+                                        viewModel.profileRepo.setPin(viewer.userId,post,desired)
+                                            .onSuccess{viewModel.showToast(if(desired)"Pinned to profile" else "Post unpinned")}
+                                            .onFailure{viewModel.showToast(it.message?:"Could not update pin")}
+                                        pinBusy=false
+                                    }
+                                })
                             DropdownMenuItem(
                                 text = { Text("Delete Post", color = SoftLoveDeepPink) },
                                 leadingIcon = {

@@ -50,7 +50,7 @@ fun PostDetailScreen(postId: String, me: UserProfile, viewModel: MainViewModel, 
     val following by viewModel.followingIdsState.collectAsStateWithLifecycle()
     val stories by viewModel.storiesState.collectAsStateWithLifecycle()
     val friendIds = remember(friends) { viewModel.friendUidsFrom(friends) }
-    val v2Source = remember(me.userId, friendIds) { viewModel.storyV2Repo.observeTray(me.userId, friendIds) }
+    val v2Source = remember(me.userId, feedFriends, following) { viewModel.storyV2Repo.observeTray(me.userId, feedFriends, following.orEmpty()) }
     val v2Stories by v2Source.collectAsStateWithLifecycle(initialValue = emptyList())
     val post = (state as? UiState.Success)?.data?.takeIf {
         it.authorId !in blocked.map { b -> b.blockedUid } &&
