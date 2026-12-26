@@ -134,6 +134,8 @@ fun CreatePostScreen(
 
     var caption by remember { mutableStateOf("") }
     var location by remember { mutableStateOf("") }
+    var tagQuery by remember{mutableStateOf("")}
+    var tags by remember{mutableStateOf(setOf<String>())}
     var audience by remember { mutableStateOf("friends") }
     var postType by remember { mutableStateOf("post") }
     var shayariCategory by remember { mutableStateOf(ShayariCategories.first()) }
@@ -273,7 +275,8 @@ fun CreatePostScreen(
                                 location = location,
                                 audience = if (postType == "shayari" && audience == "friends") "public" else audience,
                                 postType = postType,
-                                category = if (postType == "shayari") shayariCategory else ""
+                                category = if (postType == "shayari") shayariCategory else "",
+                                taggedUserIds=tags.toList()
                             )
                             publishing = false
                             res.onSuccess {
@@ -595,6 +598,12 @@ fun CreatePostScreen(
                     .fillMaxWidth()
                     .testTag("post_location_input")
             )
+
+            Text("Tag people (up to 5)",color=SoftLoveDarkText)
+            OutlinedTextField(tagQuery,{tagQuery=it},label={Text("Search username")},singleLine=true,modifier=Modifier.fillMaxWidth())
+            directory.filter{it.userId in tags||(tagQuery.isNotBlank()&&it.userId!=me.userId&&(it.username.contains(tagQuery,true)||it.fullName.contains(tagQuery,true)))}.distinctBy{it.userId}.take(8).forEach{person->
+                TextButton(onClick={tags=if(person.userId in tags)tags-person.userId else if(tags.size<5)tags+person.userId else tags}){Text((if(person.userId in tags)"✓ " else "+ ")+"@"+person.username)}
+            }
 
             // Add / Replace media buttons
             Row(

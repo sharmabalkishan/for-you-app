@@ -346,19 +346,6 @@ fun HomeScreen(
                     HorizontalDivider(color = Color(0xFFF0EDE9))
                 }
             }
-            item(key = "feed_refresh") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (refreshing) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    TextButton(onClick = viewModel::refreshHome, enabled = !refreshing,
-                        modifier = Modifier.testTag("feed_refresh_button")) {
-                        Text(if (refreshing) "Refreshing…" else "Refresh")
-                    }
-                }
-            }
             if (!clipsOnly && storyError != null) item(key = "story_error") {
                 TextButton(onClick = viewModel::refreshHome) { Text(storyError.orEmpty()) }
             }
@@ -1332,6 +1319,9 @@ internal fun PostShareSheet(post: Post, me: UserProfile, viewModel: MainViewMode
     val followRepo = remember(viewModel) { com.example.data.repository.FollowRepository(viewModel.socialRepo.firestoreDb) }
     val followingFlow = remember(me.userId) { followRepo.ids(me.userId, "following") }
     val follows by followingFlow.collectAsStateWithLifecycle(initialValue = null)
+    val profileRepo=remember(viewModel){com.example.data.repository.ProfileRepository(viewModel.socialRepo.firestoreDb)}
+    val repostFlow=remember(me.userId){profileRepo.repostIds(me.userId)}
+    val reposted by repostFlow.collectAsStateWithLifecycle(initialValue=null)
         var query by remember(post.id) { mutableStateOf("") }
         var sending by remember(post.id) { mutableStateOf(false) }
         val chats by viewModel.chatsState.collectAsStateWithLifecycle()
@@ -1367,6 +1357,7 @@ internal fun PostShareSheet(post: Post, me: UserProfile, viewModel: MainViewMode
                         }
                     }
                 }
+                if(post.audience=="public")TextButton(enabled=!sending&&reposted!=null,onClick={sending=true;scope.launch{profileRepo.toggleRepost(me.userId,post).onSuccess{viewModel.showToast(if(post.id in reposted.orEmpty())"Repost removed" else "Reposted to profile");onDismiss()}.onFailure{viewModel.showToast(it.message?:"Could not repost")};sending=false}}){Text(if(post.id in reposted.orEmpty())"Remove repost" else "Repost to profile")}
                 TextButton(onClick = {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("For You Post", url)); viewModel.showToast("Link copied")

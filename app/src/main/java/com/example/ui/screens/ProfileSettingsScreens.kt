@@ -95,6 +95,10 @@ fun EditProfileScreen(
     var dob by remember { mutableStateOf(me.dateOfBirth) }
     var photoUrl by remember { mutableStateOf(me.photoUrl) }
     var saving by remember { mutableStateOf(false) }
+    var links by remember { mutableStateOf(me.links.joinToString("\n")) }
+    var whatsapp by remember { mutableStateOf(me.whatsappPhone) }
+    var category by remember { mutableStateOf(me.category) }
+    val profileRepo=remember(viewModel){com.example.data.repository.ProfileRepository(viewModel.socialRepo.firestoreDb)}
 
     val avatarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -179,6 +183,10 @@ fun EditProfileScreen(
             OutlinedTextField(value = location, onValueChange = { location = it }, label = { Text("Location (optional)") }, singleLine = true, colors = colors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = dob, onValueChange = { dob = it }, label = { Text("Date of Birth (optional)") }, singleLine = true, colors = colors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
 
+            OutlinedTextField(value=links,onValueChange={links=it},label={Text("Website links (one per line, max 3)")},modifier=Modifier.fillMaxWidth(),maxLines=3,colors=colors)
+            OutlinedTextField(value=whatsapp,onValueChange={whatsapp=it.take(80)},label={Text("WhatsApp number or wa.me link")},modifier=Modifier.fillMaxWidth(),singleLine=true,colors=colors)
+            Text("Include country code. This number stays private to your account.",style=MaterialTheme.typography.bodySmall,color=SoftLoveSecondaryText)
+            OutlinedTextField(value=category,onValueChange={category=it.take(60)},label={Text("Category / account info")},modifier=Modifier.fillMaxWidth(),singleLine=true,colors=colors)
             Spacer(modifier = Modifier.height(6.dp))
             PrimaryGradientButton(
                 text = if (saving) "Saving..." else "Save Changes",
@@ -187,16 +195,7 @@ fun EditProfileScreen(
                 onClick = {
                     saving = true
                     scope.launch {
-                        val res = viewModel.socialRepo.completeInitialProfile(
-                            fullName = fullName,
-                            username = username,
-                            gender = gender,
-                            bio = bio,
-                            location = location,
-                            maritalStatus = maritalStatus,
-                            dateOfBirth = dob,
-                            photoUrl = photoUrl
-                        )
+                        val res=profileRepo.edit(me.userId,com.example.data.repository.ProfileEdit(fullName,username,gender,bio,maritalStatus,location,dob,photoUrl,links.lines().map{it.trim()}.filter{it.isNotBlank()},whatsapp,category))
                         saving = false
                         res.onSuccess {
                             viewModel.showToast("Profile updated!")
@@ -216,9 +215,9 @@ fun SettingsScreen(
     viewModel: MainViewModel,
     me: UserProfile,
     onBack: () -> Unit,
-    onLoggedOut: () -> Unit
+    onLoggedOut: () -> Unit,
+    onOpenPost:(String)->Unit = {}
 ) {
-    BackHandler { onBack() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -234,11 +233,26 @@ fun SettingsScreen(
     val savedPosts = availablePosts.filter { it.id in savedPostIds }
     val likedPosts = availablePosts.filter { it.id in likedPostIds }
 
-    var showLogoutConfirm by remember { mutableStateOf(false) }
-    var showAbout by remember { mutableStateOf(false) }
-    var showHelp by remember { mutableStateOf(false) }
-    var showSavedPosts by remember { mutableStateOf(false) }
-    var showLikedPosts by remember { mutableStateOf(false) }
+    var page by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf("")}
+    BackHandler{if(page.isNotBlank())page="" else onBack()}
+    if(page.isNotBlank()){
+        val title=when(page){"saved"->"Saved posts";"liked"->"Liked posts";"help"->"Help and support";"about"->"About For You";else->"Log out"}
+        ProfilePage(title,{page=""}){
+            when(page){
+                "saved","liked"->{
+                    val list=if(page=="saved")savedPosts else likedPosts
+                    if(list.isEmpty())Text("No posts yet",Modifier.padding(20.dp))
+                    androidx.compose.foundation.lazy.grid.LazyVerticalGrid(columns=androidx.compose.foundation.lazy.grid.GridCells.Fixed(3),contentPadding=androidx.compose.foundation.layout.PaddingValues(6.dp),horizontalArrangement=Arrangement.spacedBy(3.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                        items(list.size){i->ProfileMediaTile(list[i]){onOpenPost(list[i].id)}}
+                    }
+                }
+                "help"->Text("Use Report in a post or chat to flag an issue. Voice greeting playback needs English (India) speech data installed in Android settings.",Modifier.padding(20.dp))
+                "about"->Text("For You · Social networking and private messaging. Version ${com.example.BuildConfig.VERSION_NAME}.",Modifier.padding(20.dp))
+                else->Column(Modifier.padding(20.dp)){Text("Your profile, posts, and chats remain saved.");TextButton(onClick={signOutUser(credentialManager,scope){onLoggedOut()}}){Text("Log out")};TextButton(onClick={page=""}){Text("Cancel")}}
+            }
+        }
+        return
+    }
 
     Column(
         modifier = Modifier
@@ -257,7 +271,7 @@ fun SettingsScreen(
                 IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = SoftLoveDarkText)
                 }
-                Text("Settings", style = MaterialTheme.typography.headlineMedium, color = SoftLoveDarkText)
+                Text("Settings & activity", style = MaterialTheme.typography.headlineMedium, color = SoftLoveDarkText)
             }
         }
 
@@ -274,7 +288,7 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { showSavedPosts = true }
+                        .clickable { page="saved" }
                         .padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -288,7 +302,7 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { showLikedPosts = true }
+                        .clickable { page="liked" }
                         .padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -434,21 +448,21 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { showHelp = true }
+                        .clickable { page="help" }
                         .padding(vertical = 10.dp)
                 ) { Text("Help and Support", color = SoftLoveDarkText, fontWeight = FontWeight.Medium) }
                 HorizontalDivider(color = SoftLoveBorder)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { showAbout = true }
+                        .clickable { page="about" }
                         .padding(vertical = 10.dp)
                 ) { Text("About For You", color = SoftLoveDarkText, fontWeight = FontWeight.Medium) }
             }
 
             Spacer(modifier = Modifier.height(6.dp))
             OutlinedButton(
-                onClick = { showLogoutConfirm = true },
+                onClick = { page="logout" },
                 shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(1.dp, SoftLoveDeepPink),
                 modifier = Modifier
@@ -461,113 +475,6 @@ fun SettingsScreen(
         }
     }
 
-    if (showLogoutConfirm) {
-        AlertDialog(
-            onDismissRequest = { showLogoutConfirm = false },
-            containerColor = Color.White,
-            title = { Text("Logout?") },
-            text = { Text("Your profile, posts, friends, and AI conversations will remain safely saved.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showLogoutConfirm = false
-                        signOutUser(credentialManager, scope) { onLoggedOut() }
-                    }
-                ) { Text("Logout", color = SoftLoveDeepPink) }
-            },
-            dismissButton = { TextButton(onClick = { showLogoutConfirm = false }) { Text("Cancel") } }
-        )
-    }
-
-    if (showHelp) {
-        AlertDialog(
-            onDismissRequest = { showHelp = false },
-            containerColor = Color.White,
-            title = { Text("Help & Support") },
-            text = { Text("Need help? Use Report in any post, friend, or chat menu to flag issues. For Indian-accent voice greetings, ensure English (India) speech data is installed in Android Text-to-Speech settings.") },
-            confirmButton = { TextButton(onClick = { showHelp = false }) { Text("Got it", color = SoftLoveDeepPink) } }
-        )
-    }
-
-    if (showSavedPosts) {
-        PostCollectionDialog(
-            title = "Saved Posts",
-            posts = savedPosts,
-            emptyMessage = "You have not saved any posts yet.",
-            onDismiss = { showSavedPosts = false }
-        )
-    }
-
-    if (showLikedPosts) {
-        PostCollectionDialog(
-            title = "Liked Posts",
-            posts = likedPosts,
-            emptyMessage = "You have not liked any posts yet.",
-            onDismiss = { showLikedPosts = false }
-        )
-    }
-
-    if (showAbout) {
-        AlertDialog(
-            onDismissRequest = { showAbout = false },
-            containerColor = Color.White,
-            title = { Text("About FOR YOU") },
-            text = { Text("FOR YOU is a Soft Love social networking, friendship, messaging, AI companion (Sanvi & Jordan), and live multiplayer games app.") },
-            confirmButton = { TextButton(onClick = { showAbout = false }) { Text("Close", color = SoftLoveDeepPink) } }
-        )
-    }
-}
-
-
-@Composable
-private fun PostCollectionDialog(
-    title: String,
-    posts: List<Post>,
-    emptyMessage: String,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Color.White,
-        title = { Text(title, color = SoftLoveDarkText) },
-        text = {
-            if (posts.isEmpty()) {
-                Text(emptyMessage, color = SoftLoveSecondaryText)
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 420.dp)
-                ) {
-                    items(posts, key = { it.id }) { post ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 10.dp)
-                        ) {
-                            Text(
-                                post.caption.ifBlank { "Photo / video post" },
-                                color = SoftLoveDarkText,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 4
-                            )
-                            Text(
-                                "${post.likesCount} likes • ${post.commentsCount} comments",
-                                color = SoftLoveSecondaryText,
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                        HorizontalDivider(color = SoftLoveBorder)
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", color = SoftLoveDeepPink)
-            }
-        }
-    )
 }
 
 @Composable

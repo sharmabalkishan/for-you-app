@@ -1,412 +1,181 @@
 package com.example.ui.screens
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Cake
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import com.example.data.model.UiState
-import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.FeedMediaPolicy
-import com.example.data.model.Post
-import com.example.data.model.UserProfile
+import com.example.core.ProfileLinks
+import com.example.data.model.*
+import com.example.data.repository.FollowRepository
+import com.example.data.repository.ProfileRepository
 import com.example.ui.MainViewModel
-import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.MediaImage
 import com.example.ui.components.UserAvatar
-import com.example.ui.theme.SoftLoveBackground
-import com.example.ui.theme.SoftLoveBorder
-import com.example.ui.theme.SoftLoveDarkText
-import com.example.ui.theme.SoftLoveDeepPink
-import com.example.ui.theme.SoftLoveLightPink
-import com.example.ui.theme.SoftLoveSecondaryText
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+
+internal val ProfileBackground=Color(0xFFFFFCF9)
+internal val ProfileInk=Color(0xFF2C2030)
+internal val ProfileAccent=Color(0xFF9C4B67)
+private val ProfileTint=Color(0xFFF6E8EC)
+internal data class ProfileActions(
+    val onBack:()->Unit={},val onEdit:()->Unit={},val onSettings:()->Unit={},val onCreate:()->Unit={},
+    val onPost:(String)->Unit={},val onAvatar:(String)->Unit={},val onConnections:(String,String)->Unit={_,_->},
+    val onShare:(String)->Unit={},val onDashboard:()->Unit={},val onBanners:()->Unit={},val onProfile:(String)->Unit={},
+    val onStory:(List<StoryV2>)->Unit={},val onLegacyStory:(List<Story>)->Unit={}
+)
 
 @Composable
-fun ProfileScreen(
-    viewModel: MainViewModel,
-    me: UserProfile,
-    onEditProfile: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onCreatePost: () -> Unit,
-    onOpenPost: ((String) -> Unit)? = null
-) {
-    val context = LocalContext.current
-    val myPosts by viewModel.myPostsState.collectAsStateWithLifecycle()
-    // Keep the profile grid strictly scoped to posts authored by this profile owner.
-    // Likes are feed interactions and must never populate the profile grid.
-    val profilePosts = remember(myPosts, me.userId) { myPosts.filter { it.authorId == me.userId && FeedMediaPolicy.hasSupportedMedia(it.mediaType,it.mediaUrls) }.distinctBy { it.id } }
-    val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
-    val followRepo = remember(viewModel) { com.example.data.repository.FollowRepository(viewModel.socialRepo.firestoreDb) }
-    val followerFlow = remember(me.userId) { followRepo.ids(me.userId, "followers") }
-    val followingFlow = remember(me.userId) { followRepo.ids(me.userId, "following") }
-    val requestsFlow = remember(me.userId) { followRepo.ids(me.userId, "followRequests") }
-    val followers by followerFlow.collectAsStateWithLifecycle(initialValue = null)
-    val following by followingFlow.collectAsStateWithLifecycle(initialValue = null)
-    val requests by requestsFlow.collectAsStateWithLifecycle(initialValue = null)
-    val directory by viewModel.directoryState.collectAsStateWithLifecycle()
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    var showRequests by remember { mutableStateOf(false) }
-    var responding by remember { mutableStateOf(false) }
-    val savedIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
-    val feed by viewModel.feedPostsState.collectAsStateWithLifecycle()
-    val blocked by viewModel.blockedUsersState.collectAsStateWithLifecycle()
-    var savedTab by rememberSaveable(me.userId) { mutableStateOf(false) }
-    val savedPosts = remember(feed, savedIds, friendships, blocked) {
-        val friendIds = viewModel.friendUidsFrom(friendships)
-        (feed as? UiState.Success)?.data.orEmpty().filter { p -> p.id in savedIds && FeedMediaPolicy.hasSupportedMedia(p.mediaType,p.mediaUrls) && blocked.none { it.blockedUid == p.authorId } &&
-            (p.authorId == me.userId || p.audience == "public" || (p.audience == "friends" && p.authorId in friendIds)) }
+internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:ProfileActions){
+    val mine by viewModel.myPostsState.collectAsStateWithLifecycle()
+    ProfileBody(viewModel,me,DirectoryEntry(userId=me.userId,fullName=me.fullName,username=me.username,photoUrl=me.photoUrl,bio=me.bio,
+        links=me.links,banners=me.banners,category=me.category,privateProfile=me.privateProfile),mine,actions)
+}
+
+@Composable internal fun ProfileBody(vm:MainViewModel,me:UserProfile,entry:DirectoryEntry,source:List<Post>,actions:ProfileActions,otherActions:@Composable ()->Unit={}){
+    val uid=entry.userId;val own=uid==me.userId
+    val scope=rememberCoroutineScope();val context=LocalContext.current
+    val followRepo=remember(vm){FollowRepository(vm.socialRepo.firestoreDb)}
+    val repo=remember(vm){ProfileRepository(vm.socialRepo.firestoreDb)}
+    val followerFlow=remember(uid){followRepo.ids(uid,"followers")};val followingFlow=remember(uid){followRepo.ids(uid,"following")}
+    val followers by followerFlow.collectAsStateWithLifecycle(initialValue=null);val following by followingFlow.collectAsStateWithLifecycle(initialValue=null)
+    val requestFlow=remember(uid,own){if(own)followRepo.ids(uid,"followRequests")else flowOf(emptySet<String>())}
+    val requests by requestFlow.collectAsStateWithLifecycle(initialValue=null)
+    val friendships by vm.friendshipsState.collectAsStateWithLifecycle();val friends=vm.friendUidsFrom(friendships)
+    val blocked by vm.blockedUsersState.collectAsStateWithLifecycle();val blockedIds=blocked.map{it.blockedUid}.toSet()
+    val directory by vm.directoryState.collectAsStateWithLifecycle()
+    val feed by vm.feedPostsState.collectAsStateWithLifecycle()
+    val legacy by vm.storiesState.collectAsStateWithLifecycle()
+    var now by remember{mutableLongStateOf(System.currentTimeMillis())}
+    LaunchedEffect(uid){while(true){now=System.currentTimeMillis();delay(15_000)}}
+    var storyRetry by remember(uid){mutableIntStateOf(0)}
+    val storyFlow=remember(uid,me.userId,friends,storyRetry){vm.storyV2Repo.observeForProfile(me.userId,uid,uid in friends)
+        .map<List<StoryV2>,UiState<List<StoryV2>>>{UiState.Success(it)}.catch{if(it is CancellationException)throw it;emit(UiState.Error("Story ring could not sync."))}}
+    val storyState by storyFlow.collectAsStateWithLifecycle(initialValue=UiState.Loading)
+    val stories=(storyState as? UiState.Success)?.data.orEmpty().filter{it.authorId==uid&&it.isActive(now)}
+    val oldStories=legacy.filter{it.authorId==uid&&it.expiresAtMillis>now&&(own||it.audience=="public"||uid in friends)}
+    val active=stories.isNotEmpty()||oldStories.isNotEmpty()
+    fun avatar(){
+        val fresh=System.currentTimeMillis()
+        val valid=stories.filter{it.isActive(fresh)}
+        val older=oldStories.filter{it.expiresAtMillis>fresh}
+        when{valid.isNotEmpty()->actions.onStory(valid);older.isNotEmpty()->actions.onLegacyStory(older);storyState is UiState.Loading->vm.showToast("Loading stories. Try again in a moment.");else->actions.onAvatar(uid)}
     }
-    val displayedPosts = if (savedTab) savedPosts else profilePosts
-
-    var selectedPost by remember { mutableStateOf<Post?>(null) }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFFF4F1EA)),
-        contentAlignment = Alignment.TopCenter
-    ) {
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(3),
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 600.dp),
-            contentPadding = PaddingValues(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            item(span = { GridItemSpan(3) }) {
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = Color.White,
-                    border = BorderStroke(1.dp, SoftLoveBorder),
-                    modifier = Modifier.padding(bottom = 8.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            IconButton(
-                                onClick = onOpenSettings,
-                                modifier = Modifier.testTag("profile_settings_button")
-                            ) {
-                                Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = SoftLoveDarkText)
-                            }
-                        }
-
-                        UserAvatar(
-                            name = me.fullName,
-                            photoUrl = me.photoUrl,
-                            size = 92.dp,
-                            showStoryRing = true
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = me.fullName,
-                            style = MaterialTheme.typography.headlineLarge,
-                            color = SoftLoveDarkText
-                        )
-                        Text(
-                            text = "@${me.username}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = SoftLoveSecondaryText
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = SoftLoveLightPink,
-                            modifier = Modifier.clickable {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("Friend Code", me.friendCode))
-                                viewModel.showToast("Friend Code copied!")
-                            }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Text(me.friendCode, style = MaterialTheme.typography.labelMedium, color = SoftLoveDeepPink)
-                                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy", tint = SoftLoveDeepPink, modifier = Modifier.size(13.dp))
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly
-                        ) {
-                            ProfileStat("Posts", profilePosts.size.toString())
-                            ProfileStat("Followers", followers?.size?.toString() ?: "—")
-                            ProfileStat("Following", following?.size?.toString() ?: "—")
-                        }
-                        TextButton(onClick = { showRequests = true }) { Text("Follow requests (${requests?.size ?: 0})") }
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Button(
-                                onClick = onEditProfile,
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = SoftLoveDeepPink),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("edit_profile_button")
-                            ) {
-                                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Edit Profile")
-                            }
-                            OutlinedButton(
-                                onClick = onOpenSettings,
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, SoftLoveBorder),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Filled.Settings, contentDescription = null, tint = SoftLoveDarkText, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Settings", color = SoftLoveDarkText)
-                            }
-                        }
-
-                        if (me.bio.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(me.bio, style = MaterialTheme.typography.bodyMedium, color = SoftLoveDarkText)
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "${me.gender} • ${me.maritalStatus}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SoftLoveSecondaryText
-                            )
-                        }
-                        if (me.location.isNotBlank() || me.dateOfBirth.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (me.location.isNotBlank()) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Filled.LocationOn, contentDescription = null, tint = SoftLoveDeepPink, modifier = Modifier.size(13.dp))
-                                        Text(me.location, style = MaterialTheme.typography.bodySmall, color = SoftLoveSecondaryText)
-                                    }
-                                }
-                                if (me.dateOfBirth.isNotBlank()) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Filled.Cake, contentDescription = null, tint = SoftLoveDeepPink, modifier = Modifier.size(13.dp))
-                                        Text(me.dateOfBirth, style = MaterialTheme.typography.bodySmall, color = SoftLoveSecondaryText)
-                                    }
-                                }
-                            }
+    fun canSee(post:Post):Boolean=post.authorId !in blockedIds&&FeedMediaPolicy.hasSupportedMedia(post.mediaType,post.mediaUrls)&&
+        (post.authorId==me.userId||post.audience=="public"||(post.audience=="friends"&&post.authorId in friends))
+    val authoredFlow=remember(uid,me.userId,friends){repo.observeProfilePosts(me.userId,uid,uid in friends)}
+    val directPosts by authoredFlow.collectAsStateWithLifecycle(initialValue=emptyList())
+    val authored=(source+directPosts).filter{it.authorId==uid&&canSee(it)}.distinctBy{it.id}.sortedByDescending{it.createdAt?.seconds?:0}
+    val repostFlow=remember(uid){repo.observeReposts(uid)}
+    val reposts by repostFlow.collectAsStateWithLifecycle(initialValue=emptyList())
+    val taggedFlow=remember(uid,me.userId){repo.observeTagged(uid,me.userId)}
+    val directTagged by taggedFlow.collectAsStateWithLifecycle(initialValue=emptyList())
+    val tagged=(directTagged+(feed as? UiState.Success)?.data.orEmpty()+source).filter{uid in it.taggedUserIds&&canSee(it)}.distinctBy{it.id}.sortedByDescending{it.createdAt?.seconds?:0}
+    var tab by rememberSaveable(uid){mutableIntStateOf(0)}
+    val displayed=when(tab){1->authored.filter{it.mediaType=="video"};2->reposts.filter{it.audience=="public"&&canSee(it)};3->tagged;else->authored}
+    fun launchLink(raw:String){val safe=ProfileLinks.safeLink(raw)?:return;try{context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(safe)))}catch(_:Exception){vm.showToast("No browser is available.")}}
+    fun whatsapp(){val phone=ProfileLinks.phone(me.whatsappPhone);if(phone.isNullOrBlank()){actions.onEdit();return}
+        val uri=Uri.parse("https://wa.me/$phone")
+        try{context.startActivity(Intent(Intent.ACTION_VIEW,uri).setPackage("com.whatsapp"))}catch(_:Exception){
+            try{context.startActivity(Intent(Intent.ACTION_VIEW,uri))}catch(_:Exception){vm.showToast("WhatsApp or browser unavailable.")}
+        }
+    }
+    LazyVerticalGrid(columns=GridCells.Fixed(3),modifier=Modifier.fillMaxSize().background(ProfileBackground),contentPadding=PaddingValues(bottom=16.dp),horizontalArrangement=Arrangement.spacedBy(3.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+        item(span={GridItemSpan(3)}){
+            Column(Modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                Row(Modifier.fillMaxWidth().height(56.dp),verticalAlignment=Alignment.CenterVertically){
+                    IconButton(onClick=if(own)actions.onCreate else actions.onBack){Icon(if(own)Icons.Filled.AddCircleOutline else Icons.AutoMirrored.Filled.ArrowBack,if(own)"Create" else "Back",tint=ProfileInk)}
+                    Text("@"+entry.username,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold,color=ProfileInk,modifier=Modifier.weight(1f),maxLines=1)
+                    if(own){IconButton(onClick=::whatsapp,modifier=Modifier.testTag("profile_whatsapp")){Icon(Icons.Filled.Chat,"Open WhatsApp",tint=Color(0xFF16805C))}
+                        IconButton(onClick=actions.onSettings,modifier=Modifier.testTag("profile_settings_button")){Icon(Icons.Filled.Menu,"Settings and activity",tint=ProfileInk)}}
+                    else IconButton(onClick={actions.onShare(uid)}){Icon(Icons.Filled.Share,"Share profile",tint=ProfileInk)}
+                }
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
+                    Box{
+                        UserAvatar(entry.fullName,entry.photoUrl,size=88.dp,showStoryRing=active,modifier=Modifier.clickable{avatar()}.testTag("profile_avatar"))
+                        if(own)Surface(shape=CircleShape,color=ProfileAccent,modifier=Modifier.align(Alignment.BottomEnd).size(28.dp).clickable{actions.onCreate()}){Box(contentAlignment=Alignment.Center){Icon(Icons.Filled.Add,"Add story or media",tint=Color.White,modifier=Modifier.size(18.dp))}}
+                    }
+                    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                        Text(entry.fullName,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold,color=ProfileInk)
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(2.dp)){
+                            ProfileMetric("Posts",authored.size.toString(),Modifier.weight(1f))
+                            ProfileMetric("Followers",followers?.size?.toString()?:"—",Modifier.weight(1f)){actions.onConnections(uid,"followers")}
+                            ProfileMetric("Following",following?.size?.toString()?:"—",Modifier.weight(1f)){actions.onConnections(uid,"following")}
                         }
                     }
                 }
-            }
-
-            item(span = { GridItemSpan(3) }) {
-                com.example.ui.screens.stories.StoryHighlightsRow(viewModel.storyV2Repo,me.userId,me.userId,true)
-            }
-            item(span = { GridItemSpan(3) }) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (savedTab) OutlinedButton(onClick = { savedTab = false }, modifier = Modifier.weight(1f)) { Text("Posts") }
-                    else Button(onClick = { savedTab = false }, modifier = Modifier.weight(1f)) { Text("Posts") }
-                    if (savedTab) Button(onClick = { savedTab = true }, modifier = Modifier.weight(1f)) { Text("Saved") }
-                    else OutlinedButton(onClick = { savedTab = true }, modifier = Modifier.weight(1f)) { Text("Saved") }
+                if(storyState is UiState.Error)Row(verticalAlignment=Alignment.CenterVertically){Text("Stories unavailable.",color=ProfileAccent,modifier=Modifier.weight(1f));TextButton(onClick={storyRetry++}){Text("Retry")};TextButton(onClick={actions.onAvatar(uid)}){Text("Avatar")}}
+                if(entry.category.isNotBlank())Text(entry.category,color=ProfileAccent,style=MaterialTheme.typography.labelMedium)
+                if(entry.bio.isNotBlank())Text(entry.bio,color=ProfileInk,style=MaterialTheme.typography.bodyMedium)
+                val mentions=Regex("@([A-Za-z0-9._]{2,40})").findAll(entry.bio).map{it.groupValues[1]}.distinct().take(5).toList()
+                if(mentions.isNotEmpty())Row(Modifier.horizontalScroll(rememberScrollState())){mentions.forEach{handle->TextButton(onClick={directory.firstOrNull{it.username.equals(handle,true)}?.let{actions.onProfile(it.userId)}?:vm.showToast("Profile unavailable")}){Text("@$handle")}}}
+                entry.links.mapNotNull(ProfileLinks::safeLink).take(3).forEach{url->Surface(shape=RoundedCornerShape(18.dp),color=ProfileTint,modifier=Modifier.clickable{launchLink(url)}){Row(Modifier.padding(horizontal=10.dp,vertical=7.dp),verticalAlignment=Alignment.CenterVertically){Icon(Icons.Filled.Link,"External link",modifier=Modifier.size(16.dp),tint=ProfileAccent);Spacer(Modifier.width(5.dp));Text(url.removePrefix("https://"),maxLines=1,color=ProfileAccent,style=MaterialTheme.typography.labelMedium)}}}
+                if(entry.banners.isNotEmpty()||own)Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(7.dp)){
+                    entry.banners.take(3).forEach{label->Surface(shape=RoundedCornerShape(9.dp),color=ProfileTint){Text(label,Modifier.padding(8.dp),color=ProfileInk)}}
+                    if(own)OutlinedButton(onClick=actions.onBanners){Text("+ Add banners")}
                 }
+                if(own){
+                    Surface(shape=RoundedCornerShape(16.dp),color=ProfileTint,modifier=Modifier.fillMaxWidth().clickable(onClick=actions.onDashboard)){
+                        Row(Modifier.padding(13.dp),verticalAlignment=Alignment.CenterVertically){Icon(Icons.Filled.BarChart,null,tint=ProfileAccent);Spacer(Modifier.width(9.dp));Column(Modifier.weight(1f)){Text("Your dashboard",fontWeight=FontWeight.SemiBold,color=ProfileInk);Text("Post opens & engagement",style=MaterialTheme.typography.labelMedium,color=ProfileAccent)};Icon(Icons.Filled.ChevronRight,"Open dashboard",tint=ProfileAccent)}
+                    }
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        Button(onClick=actions.onEdit,modifier=Modifier.weight(1f).testTag("edit_profile_button"),colors=ButtonDefaults.buttonColors(containerColor=ProfileAccent),shape=RoundedCornerShape(12.dp)){Text("Edit profile")}
+                        OutlinedButton(onClick={actions.onShare(uid)},modifier=Modifier.weight(1f),shape=RoundedCornerShape(12.dp)){Text("Share profile")}
+                    }
+                    TextButton(onClick={actions.onConnections(uid,"followRequests")}){Text("Follow requests (${requests?.size?:"—"})")}
+                }else otherActions()
+                com.example.ui.screens.stories.StoryHighlightsRow(vm.storyV2Repo,uid,me.userId,own)
             }
-            if (displayedPosts.isEmpty()) {
-                item(span = { GridItemSpan(3) }) {
-                    if (savedTab) Text("No saved posts yet", modifier = Modifier.padding(20.dp))
-                    else EmptyStateCard(
-                        title = "No posts yet",
-                        subtitle = "Capture your favorite moments to fill your grid.",
-                        actionLabel = "Share a Post",
-                        onAction = onCreatePost
-                    )
-                }
-            } else {
-                items(displayedPosts, key = { it.id }) { post ->
-                    Box(
-                        modifier = Modifier
-                            .aspectRatio(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White)
-                            .clickable {
-                                if (onOpenPost != null) onOpenPost(post.id) else selectedPost = post
-                            }
-                    ) {
-                        if (post.mediaType == "video") Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("▶ Clip") }
-                        else if (post.mediaUrls.isNotEmpty()) {
-                            MediaImage(
-                                mediaUrl = post.mediaUrls.first(),
-                                contentDescription = post.caption,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Brush.linearGradient(listOf(SoftLoveLightPink, Color(0xFFFFE5EE))))
-                                    .padding(8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = post.caption,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = SoftLoveDarkText,
-                                    maxLines = 4,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(4.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color.Black.copy(alpha = 0.4f))
-                                .padding(horizontal = 5.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Icon(Icons.Filled.Favorite, contentDescription = null, tint = Color.White, modifier = Modifier.size(10.dp))
-                            Text(post.likesCount.toString(), color = Color.White, style = MaterialTheme.typography.labelSmall)
+        }
+        item(span={GridItemSpan(3)}){
+            Column{
+                HorizontalDivider(color=ProfileTint)
+                Row(Modifier.fillMaxWidth()){
+                    listOf("Posts","Clips","Reposts","Tagged").forEachIndexed{i,label->
+                        Column(Modifier.weight(1f).clickable{tab=i}.padding(top=11.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                            Text(label,style=MaterialTheme.typography.labelMedium,color=if(tab==i)ProfileAccent else ProfileInk,fontWeight=if(tab==i)FontWeight.Bold else FontWeight.Normal)
+                            Spacer(Modifier.height(9.dp));Box(Modifier.fillMaxWidth().height(3.dp).background(if(tab==i)ProfileAccent else Color.Transparent))
                         }
                     }
                 }
             }
         }
-    }
-
-    if (showRequests) AlertDialog(onDismissRequest = { if (!responding) showRequests = false }, title = { Text("Follow requests") },
-        text = {
-            val ids = requests.orEmpty().toList()
-            if (ids.isEmpty()) Text(if (requests == null) "Could not load requests" else "No pending requests")
-            else androidx.compose.foundation.lazy.LazyColumn(Modifier.height(260.dp)) {
-                items(ids.size) { index ->
-                    val uid = ids[index]
-                    val user = directory.firstOrNull { it.userId == uid }
-                    Column(Modifier.padding(vertical = 6.dp)) {
-                        Text(user?.fullName ?: "For You user")
-                        Row {
-                            TextButton(enabled = !responding, onClick = { responding = true; scope.launch {
-                                followRepo.respond(me.userId, uid, true).onFailure { viewModel.showToast("Could not accept request") }
-                                responding = false
-                            } }) { Text("Accept") }
-                            TextButton(enabled = !responding, onClick = { responding = true; scope.launch {
-                                followRepo.respond(me.userId, uid, false).onFailure { viewModel.showToast("Could not decline request") }
-                                responding = false
-                            } }) { Text("Decline") }
-                        }
-                    }
-                }
-            }
-        }, confirmButton = { TextButton(onClick = { showRequests = false }, enabled = !responding) { Text("Close") } })
-    selectedPost?.let { post ->
-        AlertDialog(
-            onDismissRequest = { selectedPost = null },
-            containerColor = Color.White,
-            title = { Text(me.fullName, color = SoftLoveDarkText) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (post.mediaUrls.isNotEmpty()) {
-                        MediaImage(
-                            mediaUrl = post.mediaUrls.first(),
-                            contentDescription = post.caption,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                        )
-                    }
-                    Text(post.caption, color = SoftLoveDarkText)
-                    Text(
-                        "${post.likesCount} likes • ${post.commentsCount} comments",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SoftLoveSecondaryText
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { selectedPost = null }) { Text("Close", color = SoftLoveDeepPink) }
-            }
-        )
+        if(displayed.isEmpty())item(span={GridItemSpan(3)}){Column(Modifier.fillMaxWidth().padding(30.dp),horizontalAlignment=Alignment.CenterHorizontally){Text(listOf("No posts yet","No clips yet","No public reposts yet","No tagged posts yet")[tab],color=ProfileInk);if(own&&tab==0)TextButton(onClick=actions.onCreate){Text("Create a post")}}}
+        else items(displayed,key={it.id}){post->ProfileMediaTile(post){actions.onPost(post.id)}}
     }
 }
-
-@Composable
-private fun ProfileStat(label: String, value: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = SoftLoveDarkText)
-        Text(label, style = MaterialTheme.typography.bodySmall, color = SoftLoveSecondaryText)
+@Composable internal fun ProfileMetric(label:String,value:String,modifier:Modifier=Modifier,onClick:(()->Unit)?=null){
+    Column(modifier.then(if(onClick!=null)Modifier.clickable(onClick=onClick)else Modifier),horizontalAlignment=Alignment.CenterHorizontally){
+        Text(value,fontWeight=FontWeight.Bold,color=ProfileInk,style=MaterialTheme.typography.titleMedium)
+        Text(label,color=ProfileInk,style=MaterialTheme.typography.labelSmall,maxLines=1)
+    }
+}
+@Composable internal fun ProfileMediaTile(post:Post,onOpen:()->Unit){
+    Box(Modifier.aspectRatio(1f).background(Color(0xFF473B48)).clickable(onClick=onOpen)){
+        if(post.mediaType!="video"&&post.mediaUrls.isNotEmpty())MediaImage(post.mediaUrls.first(),post.caption,Modifier.fillMaxSize())
+        else Icon(Icons.Filled.PlayCircleOutline,"Video clip",tint=Color.White,modifier=Modifier.align(Alignment.Center).size(32.dp))
+        if(post.mediaType=="video"||post.mediaUrls.size>1)Icon(if(post.mediaType=="video")Icons.Filled.PlayArrow else Icons.Filled.Collections,"Media type",tint=Color.White,modifier=Modifier.align(Alignment.TopEnd).padding(5.dp).size(19.dp))
+        if(post.viewCount>0)Text("${post.viewCount} opens",color=Color.White,style=MaterialTheme.typography.labelSmall,modifier=Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha=.55f)).padding(4.dp))
     }
 }
