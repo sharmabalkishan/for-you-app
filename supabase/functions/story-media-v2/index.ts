@@ -47,8 +47,9 @@ Deno.serve(async (req) => {
     if(appCheck) headers["X-Firebase-AppCheck"]=appCheck;
     const root="https://firestore.googleapis.com/v1/projects/"+project+"/databases/(default)/documents/";
     const highlightAction=action==="highlight_read"||action==="highlight_delete";
+    const postAction=["post_upload","post_read","post_delete"].includes(action??"");
     const archiveAction=["archive_read","archive_delete","highlight_from_archive"].includes(action??"");
-    const doc=await fetch(root+(highlightAction?"storyHighlightsV2/":archiveAction?"storyArchiveV2/":"storiesV2/")+id,{headers});
+    const doc=await fetch(root+(postAction?(action==="post_read"?"posts/":"postVideoUploads/"):highlightAction?"storyHighlightsV2/":archiveAction?"storyArchiveV2/":"storiesV2/")+id,{headers});
     if(!doc.ok) return response(doc.status===404?404:403,{error:"unavailable"});
     const f=(await doc.json()).fields??{};
     const author=f.authorId?.stringValue??""; const state=f.state?.stringValue;
@@ -57,6 +58,36 @@ Deno.serve(async (req) => {
     const prefix=highlightAction?"highlight/":archiveAction?"archive/":"story/";
     const path=prefix+author+"."+id+"."+part+"."+ext;
     const store=storage.from(bucket);
+    if(postAction){
+      const path="post-video/"+author+"."+id+".mp4";
+      if(action==="post_read"){
+        // The Firestore GET above used the caller's Firebase token and enforces the current post audience.
+        const media=f.mediaUrls?.arrayValue?.values??[];
+        if(f.mediaType?.stringValue!=="video"||media.length!==1||media[0]?.stringValue!=="https://foryou.invalid/post-video/"+id)return response(403,{error:"invalid video reference"});
+        const {data,error}=await store.createSignedUrl(path,60);
+        return error||!data?response(404,{error:"video unavailable"}):response(200,{url:data.signedUrl});
+      }
+      if(author!==uid)return response(403,{error:"owner required"});
+      if(action==="post_delete"){
+        // State "deleting" is only available after the coupled post deletion.
+        if(!["draft","deleting"].includes(state))return response(403,{error:"delete post first"});
+        const {error}=await store.remove([path]);return response(error?503:200,{ok:!error});
+      }
+      const age=Date.now()-Date.parse(f.createdAt?.timestampValue??"");
+      if(state!=="draft"||!Number.isFinite(age)||age>900000||age< -60000)return response(403,{error:"fresh upload draft required"});
+      const length=Number(req.headers.get("content-length"));
+      if(!Number.isInteger(length)||length<=0||length>15*1024*1024||req.headers.get("content-type")!=="video/mp4")return response(413,{error:"video size/type"});
+      const bytes=new Uint8Array(await req.arrayBuffer());
+      if(bytes.length!==length||bytes.length<13||String.fromCharCode(...bytes.slice(4,8))!=="ftyp")return response(400,{error:"invalid video"});
+      const {data,error}=await store.list("post-video",{limit:100,search:author+"."});
+      if(error)return response(503,{error:"storage unavailable"});
+      const other=(data??[]).filter(x=>x.name.startsWith(author+".")&&x.name!==author+"."+id+".mp4");
+      if(other.length>=20)return response(409,{error:"video storage full"});
+      // A retry uses exactly the same immutable uploaded object. Never overwrite a published file.
+      if((data??[]).some(x=>x.name===author+"."+id+".mp4"))return response(200,{ok:true});
+      const result=await store.upload(path,bytes,{contentType:"video/mp4",upsert:false,cacheControl:"0"});
+      return response(result.error?503:200,{ok:!result.error});
+    }
     if(action==="archive_create"){
       if(author!==uid||state!=="active"||Date.parse(f.expiresAt?.timestampValue??"")<=Date.now())return response(403,{error:"owner and active story required"});
       const draft=await fetch(root+"storyArchiveV2/"+id,{headers});

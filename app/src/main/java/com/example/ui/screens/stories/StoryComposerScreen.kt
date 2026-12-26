@@ -53,12 +53,21 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
     val ctx=LocalContext.current; val scope=rememberCoroutineScope()
     var selected by rememberSaveable { mutableStateOf(initialUri) }; var video by rememberSaveable { mutableStateOf(initialVideo) }
     var capture by rememberSaveable { mutableStateOf("") }
+    var videoDuration by remember(selected,video){mutableLongStateOf(0L)}
+    var trimStart by rememberSaveable(selected,video){mutableLongStateOf(0L)}
+    var trimLength by rememberSaveable(selected,video){mutableLongStateOf(15_000L)}
     var thumbnail by remember(selected,video){mutableStateOf<Bitmap?>(null)}
-    LaunchedEffect(selected,video){if(video&&selected.isNotBlank())thumbnail=withContext(Dispatchers.IO){
+    LaunchedEffect(selected,video){
+        if(video&&selected.isNotBlank())videoDuration=withContext(Dispatchers.IO){
+            val r=MediaMetadataRetriever();try{r.setDataSource(ctx,Uri.parse(selected));r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L}catch(_:Exception){0L}finally{r.release()}
+        }
+    }
+    val trimWindow=com.example.core.StoryClipTrim.window(videoDuration,trimStart,trimLength)
+    LaunchedEffect(selected,video,trimWindow.first){if(video&&selected.isNotBlank()){kotlinx.coroutines.delay(120);thumbnail=withContext(Dispatchers.IO){
         val r=MediaMetadataRetriever()
-        try{r.setDataSource(ctx,Uri.parse(selected));if(android.os.Build.VERSION.SDK_INT>=27)r.getScaledFrameAtTime(0,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,360,640)else r.getFrameAtTime(0)}
+        try{r.setDataSource(ctx,Uri.parse(selected));if(android.os.Build.VERSION.SDK_INT>=27)r.getScaledFrameAtTime(trimWindow.first*1000L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,360,640)else r.getFrameAtTime(trimWindow.first*1000L)}
         catch(_:Exception){null}finally{r.release()}
-    }}
+    }}}
     DisposableEffect(thumbnail){val bitmap=thumbnail;onDispose{bitmap?.recycle()}}
     var overlaySize by remember{mutableStateOf(IntSize.Zero)}
     var audience by rememberSaveable { mutableStateOf("followers_only") }; var fill by rememberSaveable { mutableStateOf(true) }
@@ -123,8 +132,8 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
         val content=if(text.isNotBlank())text else if(repostId.isNotBlank())"Shared story" else ""
         val overlays=layers+if(content.isBlank())emptyList() else listOf(currentOverlay().copy(text=content))
         return if(video&&uri!=null){
-            try{StoryMediaProcessor.video(ctx,uri,fill,hd,overlays,strokes.toList(),tone)}
-            catch(e:CancellationException){throw e}catch(e:Exception){if(!hd)throw e;stage="Retrying at 720p";hd=false;StoryMediaProcessor.video(ctx,uri,fill,false,overlays,strokes.toList(),tone)}
+            try{StoryMediaProcessor.video(ctx,uri,fill,hd,overlays,strokes.toList(),tone,trimStart,trimLength)}
+            catch(e:CancellationException){throw e}catch(e:Exception){if(!hd)throw e;stage="Retrying at 720p";hd=false;StoryMediaProcessor.video(ctx,uri,fill,false,overlays,strokes.toList(),tone,trimStart,trimLength)}
         }else StoryMediaProcessor.photo(ctx,uri,fill,overlays,palette.first.toArgb() to palette.second.toArgb(),zoom,dx,dy,hd,strokes.toList(),tone)
     }
     fun valid()=selected.isNotBlank()||text.isNotBlank()||layers.isNotEmpty()||strokes.isNotEmpty()||repostId.isNotBlank()||interactive!=null
@@ -168,8 +177,8 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
                 AsyncImage(model=Uri.parse(selected),contentDescription="Selected media",colorFilter=storyToneFilter(tone),contentScale=if(fill) ContentScale.Crop else ContentScale.Fit,modifier=Modifier.fillMaxSize().graphicsLayer { scaleX=zoom;scaleY=zoom;translationX=dx*size.width;translationY=dy*size.height }.pointerInput(busy){detectTransformGestures { _,pan,z,_ -> if(!busy){zoom=(zoom*z).coerceIn(1f,3f);dx=(dx+pan.x/size.width).coerceIn(-.5f,.5f);dy=(dy+pan.y/size.height).coerceIn(-.5f,.5f)} }})
             }
             if(video) {
-                thumbnail?.let{Image(it.asImageBitmap(),"Video first frame",Modifier.fillMaxSize(),contentScale=if(fill)ContentScale.Crop else ContentScale.Fit,colorFilter=storyToneFilter(tone))}
-                Text("Video · first 15s · MP4",color=Color.White,modifier=Modifier.align(Alignment.BottomCenter).padding(8.dp))
+                thumbnail?.let{Image(it.asImageBitmap(),"Selected video frame",Modifier.fillMaxSize(),contentScale=if(fill)ContentScale.Crop else ContentScale.Fit,colorFilter=storyToneFilter(tone))}
+                Text("Video · selected clip · MP4",color=Color.White,modifier=Modifier.align(Alignment.BottomCenter).padding(8.dp))
             }
             if(panel=="text") Box(Modifier.fillMaxSize().padding(start=pw*.055f,end=pw*.055f,top=ph*.14f,bottom=ph*.18f).border(1.dp,Color.White.copy(alpha=.6f),RoundedCornerShape(8.dp)))
             if(panel=="text") Text("Keep text inside this area",color=Color.White,fontSize=10.sp,modifier=Modifier.align(Alignment.TopCenter).padding(8.dp))
@@ -218,7 +227,20 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
             TextButton(onClick={if(strokes.isNotEmpty()){strokes.removeAt(strokes.lastIndex);draft=""}},enabled=!busy&&strokes.isNotEmpty()){Text("Undo stroke")}
         }
         if(panel=="tone") Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){listOf("Natural","Apricot","Blue hour","Mono").forEachIndexed{i,name->FilterChip(selected=tone==i,onClick={tone=i;draft=""},label={Text(name)},enabled=!busy)}}
-        if(video) Text("Long videos are trimmed to the first 15 seconds. HD automatically falls back to 720p if needed.",style=MaterialTheme.typography.bodySmall)
+        if(video){
+            if(videoDuration>0){
+                fun seconds(ms:Long)=String.format(java.util.Locale.US,"%.1fs",ms/1000.0)
+                Text("Trim clip · ${seconds(trimWindow.first)} – ${seconds(trimWindow.second)}",style=MaterialTheme.typography.titleSmall)
+                val maxStart=(videoDuration-1000L).coerceAtLeast(0L)
+                if(maxStart>0)Slider(value=trimWindow.first.toFloat(),onValueChange={trimStart=it.toLong();draft=""},valueRange=0f..maxStart.toFloat(),enabled=!busy)
+                val maxLength=minOf(15_000L,videoDuration-trimWindow.first)
+                if(maxLength>1000L){
+                    Text("Length: ${seconds(trimWindow.second-trimWindow.first)}")
+                    Slider(value=(trimWindow.second-trimWindow.first).toFloat(),onValueChange={trimLength=it.toLong();draft=""},valueRange=1000f..maxLength.toFloat(),enabled=!busy)
+                }
+                Text("Selected segment only · maximum 15 seconds. Lower quality is used if HD export fails.",style=MaterialTheme.typography.bodySmall)
+            }else Text("Reading video duration…",style=MaterialTheme.typography.bodySmall)
+        }
         Row(verticalAlignment=Alignment.CenterVertically){Text("Fill media",Modifier.weight(1f));Switch(fill,{fill=it;draft=""},enabled=!busy)}
         Row(verticalAlignment=Alignment.CenterVertically){Text("1080 × 1920 HD (more data)",Modifier.weight(1f));Switch(hd,{hd=it;draft=""},enabled=!busy)}
         Text("Audience",style=MaterialTheme.typography.titleMedium)

@@ -22,13 +22,14 @@ import java.io.File
 internal fun PostVideoPlayer(mediaUrl: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var source by remember(mediaUrl) { mutableStateOf<Uri?>(null) }
-    var failure by remember(mediaUrl) { mutableStateOf(false) }
+    var retry by remember(mediaUrl){mutableStateOf(0)}
+    var source by remember(mediaUrl,retry) { mutableStateOf<Uri?>(null) }
+    var failure by remember(mediaUrl,retry) { mutableStateOf(false) }
     var temporary by remember(mediaUrl) { mutableStateOf<File?>(null) }
     var player by remember(mediaUrl) { mutableStateOf<VideoView?>(null) }
-    LaunchedEffect(mediaUrl) {
+    LaunchedEffect(mediaUrl,retry) {
         try {
-            if (mediaUrl.startsWith("https://")) source = Uri.parse(mediaUrl)
+            if (mediaUrl.startsWith("https://")) source = Uri.parse(com.example.core.StoryMediaClient.resolvePostVideo(mediaUrl))
             else if (mediaUrl.startsWith("data:video/") && mediaUrl.length <= 1_400_000) {
                 val file = withContext(Dispatchers.IO) {
                     File.createTempFile("post-clip-", ".mp4", context.cacheDir).apply {
@@ -41,13 +42,13 @@ internal fun PostVideoPlayer(mediaUrl: String, modifier: Modifier = Modifier) {
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { failure = true }
     }
-    DisposableEffect(lifecycle, mediaUrl) {
+    DisposableEffect(lifecycle, mediaUrl,retry) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) player?.pause() }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer); player?.stopPlayback(); temporary?.delete() }
     }
     when {
-        failure -> Text("Clip unavailable")
+        failure -> TextButton(onClick={retry++}){Text("Clip unavailable · Retry")}
         source == null -> CircularProgressIndicator()
         else -> AndroidView(
             modifier = modifier,

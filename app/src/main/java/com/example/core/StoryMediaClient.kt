@@ -41,6 +41,12 @@ object StoryMediaClient {
         request(id,"upload","thumbnail",prepared.thumbnail) { progress(.9f+it*.1f) }
     }
     suspend fun url(id:String, thumbnail:Boolean=false): String = request(id,"read",if(thumbnail) "thumbnail" else "media").getString("url")
+    suspend fun uploadPostVideo(id:String,file:File,progress:(Float)->Unit={}) {request(id,"post_upload","media",file,progress)}
+    suspend fun resolvePostVideo(reference:String):String {
+        val id=PostVideoReference.id(reference)?:return reference
+        return request(id,"post_read").getString("url")
+    }
+    suspend fun removePostVideo(id:String){request(id,"post_delete")}
     suspend fun createArchive(id:String){request(id,"archive_create")}
     suspend fun archiveUrl(id:String,thumbnail:Boolean=false):String=request(id,"archive_read",if(thumbnail)"thumbnail" else "media").getString("url")
     suspend fun deleteArchive(id:String){request(id,"archive_delete")}

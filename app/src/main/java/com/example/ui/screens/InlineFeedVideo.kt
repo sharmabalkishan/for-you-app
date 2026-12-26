@@ -48,11 +48,21 @@ internal fun InlineFeedVideo(url: String, muted: Boolean, paused: Boolean, modif
             var retry by remember(url) { mutableIntStateOf(0) }
             var failed by remember(url, retry) { mutableStateOf(false) }
             var ready by remember(url, retry) { mutableStateOf(false) }
-            val player = remember(url, retry) {
+            var resolved by remember(url,retry){mutableStateOf("")}
+            LaunchedEffect(url,retry){
+                try{resolved=com.example.core.StoryMediaClient.resolvePostVideo(url)}
+                catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){failed=true}
+            }
+            if(resolved.isBlank()){
+                if(failed)TextButton(onClick={retry++}){Text("Video unavailable · Retry",color=Color.White)}
+                else CircularProgressIndicator(color=Color.White,modifier=Modifier.size(30.dp))
+                return@Box
+            }
+            val player = remember(resolved, retry) {
                 ExoPlayer.Builder(context).build().apply {
                     volume = 0f
                     repeatMode = Player.REPEAT_MODE_ONE
-                    setMediaItem(MediaItem.fromUri(url))
+                    setMediaItem(MediaItem.fromUri(resolved))
                 }
             }
             DisposableEffect(player) {

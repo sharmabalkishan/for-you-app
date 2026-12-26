@@ -41,12 +41,13 @@ private object ProfileFrames {
         workers.withPermit {
             if (!FeedMediaPolicy.validReference(url, "video")) return@withPermit null
             val key = MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).joinToString("") { "%02x".format(it) }
-            cache.get(key)?.let { return@withPermit it }
+            val managed=com.example.core.PostVideoReference.id(url)!=null
+            if(!managed)cache.get(key)?.let { return@withPermit it }
             if (System.currentTimeMillis() - (misses.get(key) ?: 0L) < 60_000L) return@withPermit null
             var temp: File? = null
             val retriever = MediaMetadataRetriever()
             try {
-                if (url.startsWith("https://")) retriever.setDataSource(url, emptyMap<String, String>())
+                if (url.startsWith("https://")) retriever.setDataSource(com.example.core.StoryMediaClient.resolvePostVideo(url), emptyMap<String, String>())
                 else {
                     temp = File.createTempFile("profile-frame-", ".mp4", cacheDir)
                     temp.writeBytes(Base64.decode(url.substringAfter(','), Base64.DEFAULT))
@@ -59,7 +60,7 @@ private object ProfileFrames {
                     val ratio = minOf(1f, 320f / maxOf(it.width, it.height))
                     if (ratio == 1f) it else Bitmap.createScaledBitmap(it, (it.width * ratio).toInt().coerceAtLeast(1), (it.height * ratio).toInt().coerceAtLeast(1), true).also { scaled -> if (scaled !== it) it.recycle() }
                 }
-                if (frame != null) cache.put(key, frame) else misses.put(key, System.currentTimeMillis())
+                if (frame != null && !managed) cache.put(key, frame) else if(frame==null)misses.put(key, System.currentTimeMillis())
                 frame
             } catch (e: CancellationException) { throw e }
               catch (_: Exception) { misses.put(key, System.currentTimeMillis()); null }

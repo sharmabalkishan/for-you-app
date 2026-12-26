@@ -1418,3 +1418,25 @@ test("Notes can explicitly target mutual accepted follows without widening legac
   await testEnv.withSecurityRulesDisabled(async ctx=>ctx.firestore().doc("users/"+ALICE+"/blockedUsers/"+BOB).set({blockedUid:BOB,createdAt:pastTs()}));
   await assertFails(b.doc("inboxNotes/"+ALICE).get());
 });
+
+
+test("Managed video posts require paired upload draft, exact ID and atomic deletion",async()=>{
+  const a=testEnv.authenticatedContext(ALICE).firestore(),b=testEnv.authenticatedContext(BOB).firestore();
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const ts=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
+  const id="clip_test",marker=a.doc("postVideoUploads/"+id),post=a.doc("posts/"+id);
+  const data={authorId:ALICE,authorName:"Alice",authorUsername:"alice",caption:"Clip",mediaType:"video",mediaUrls:["https://foryou.invalid/post-video/"+id],audience:"private",likesCount:0,commentsCount:0,createdAt:ts,updatedAt:ts};
+  const draft={authorId:ALICE,state:"draft",createdAt:ts};
+  await assertFails(post.set(data));
+  await assertFails(b.doc("postVideoUploads/"+id).set(draft));
+  await assertSucceeds(marker.set(draft));
+  await assertFails(b.doc("postVideoUploads/"+id).get());
+  await assertFails(post.set(data));await assertFails(marker.update({state:"active"}));
+  const pair=a.batch();pair.set(post,data);pair.update(marker,{state:"active"});
+  await assertSucceeds(pair.commit());await assertSucceeds(a.doc("posts/"+id).get());
+  await assertFails(b.doc("posts/"+id).get());
+  await assertFails(marker.update({state:"deleting"}));await assertFails(marker.delete());
+  await assertFails(a.doc("posts/forged_clip").set(data));
+  const del=a.batch();del.delete(post);del.update(marker,{state:"deleting"});await assertSucceeds(del.commit());
+  await assertSucceeds(marker.delete());
+});

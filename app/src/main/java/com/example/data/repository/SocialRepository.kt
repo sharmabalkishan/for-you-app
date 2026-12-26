@@ -504,7 +504,8 @@ class SocialRepository(
         audience: String,
         postType: String = "post",
         category: String = "",
-        taggedUserIds:List<String> = emptyList()
+        taggedUserIds:List<String> = emptyList(),
+        managedVideoId:String=""
     ): Result<String> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val cleanCaption = caption.trim().take(2000)
@@ -515,7 +516,8 @@ class SocialRepository(
         }
         val cleanPostType = if (postType == "shayari") "shayari" else "post"
         return try {
-            val ref = db.collection("posts").document()
+            val ref = if(managedVideoId.isBlank())db.collection("posts").document() else db.collection("posts").document(managedVideoId)
+            if(managedVideoId.isNotBlank())require(mediaType=="video"&&mediaDataUris==listOf(com.example.core.PostVideoReference.of(managedVideoId)))
             val payload = mutableMapOf<String, Any>(
                 "authorId" to uid,
                 "authorName" to me.fullName.take(80),
@@ -538,7 +540,13 @@ class SocialRepository(
             )
             val tags=taggedUserIds.filter{com.example.core.PostLinks.validId(it)&&it!=uid}.distinct().take(5)
             if(tags.isNotEmpty())payload["taggedUserIds"]=tags
-            ref.set(payload).await()
+            if(managedVideoId.isBlank())ref.set(payload).await()
+            else {
+                val batch=db.batch()
+                batch.set(ref,payload)
+                batch.update(db.collection("postVideoUploads").document(managedVideoId),"state","active")
+                batch.commit().await()
+            }
             Result.success(ref.id)
         } catch (e: CancellationException) {
             throw e
@@ -548,10 +556,44 @@ class SocialRepository(
         }
     }
 
+    suspend fun createManagedVideoPost(me:UserProfile,id:String,prepared:com.example.core.PreparedStory,caption:String,
+        location:String,audience:String,postType:String,category:String,tags:List<String>,progress:(Float)->Unit):Result<String>{
+        val uid=try{requireUserId()}catch(e:Exception){return Result.failure(e)}
+        return try {
+            check(uid==me.userId)
+            require(prepared.type=="video"&&prepared.media.length() in 1..com.example.data.model.StorySpec.MAX_VIDEO_BYTES)
+            val marker=db.collection("postVideoUploads").document(id)
+            val existing=marker.get(com.google.firebase.firestore.Source.SERVER).await()
+            if(existing.getString("state")=="active")return Result.success(id)
+            if(!existing.exists())marker.set(mapOf("authorId" to uid,"state" to "draft","createdAt" to FieldValue.serverTimestamp())).await()
+            com.example.core.StoryMediaClient.uploadPostVideo(id,prepared.media,progress)
+            createPost(me,caption,listOf(com.example.core.PostVideoReference.of(id)),"video",location,audience,postType,category,tags,id)
+        }catch(e:CancellationException){throw e}catch(e:Exception){Result.failure(e)}
+    }
+    suspend fun abandonManagedVideo(id:String) {
+        val marker=db.collection("postVideoUploads").document(id)
+        val data=marker.get(com.google.firebase.firestore.Source.SERVER).await()
+        if(data.exists()&&data.getString("state")=="draft"){
+            com.example.core.StoryMediaClient.removePostVideo(id)
+            marker.delete().await()
+        }
+    }
+
     suspend fun deletePost(postId: String): Result<Unit> {
         try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         return try {
-            db.collection("posts").document(postId).delete().await()
+            val ref=db.collection("posts").document(postId)
+            val post=ref.get().await().toObject(Post::class.java)
+            val managed=post?.mediaUrls?.firstOrNull()?.let{com.example.core.PostVideoReference.id(it)}==postId
+            if(managed){
+                val batch=db.batch();batch.delete(ref)
+                batch.update(db.collection("postVideoUploads").document(postId),"state","deleting")
+                batch.commit().await()
+            }else ref.delete().await()
+            if(managed){
+                try{com.example.core.StoryMediaClient.removePostVideo(postId);db.collection("postVideoUploads").document(postId).delete().await()}
+                catch(e:CancellationException){throw e}catch(_:Exception){android.util.Log.w("PostMedia","Deleted post; private media cleanup needs retry")}
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

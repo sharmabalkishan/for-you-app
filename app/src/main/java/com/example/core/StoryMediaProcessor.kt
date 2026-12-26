@@ -123,7 +123,7 @@ object StoryMediaProcessor {
             PreparedStory(media,thumb,if(uri==null) "text" else "image",5,w,h)
         } catch(e: Throwable) { media.delete(); thumb.delete(); throw e }
     }
-    suspend fun video(ctx: Context, uri: Uri, fill: Boolean, hd: Boolean, overlays: List<StoryOverlay> = emptyList(), strokes:List<StoryStroke> = emptyList(), tone:Int=0): PreparedStory {
+    suspend fun video(ctx: Context, uri: Uri, fill: Boolean, hd: Boolean, overlays: List<StoryOverlay> = emptyList(), strokes:List<StoryStroke> = emptyList(), tone:Int=0, trimStartMs:Long=0L, trimLengthMs:Long=15_000L): PreparedStory {
         val w = if(hd) 1080 else 720; val h = if(hd) 1920 else 1280
         data class SourceInfo(val duration:Long,val width:Int,val height:Int,val start:Int,val end:Int)
         val source = withContext(Dispatchers.IO) {
@@ -134,7 +134,8 @@ object StoryMediaProcessor {
                 val rawW=r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
                 val rawH=r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
                 val rotation=r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                val frame=if(Build.VERSION.SDK_INT>=27)r.getScaledFrameAtTime(0,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,24,24)else null
+                val startMs=StoryClipTrim.window(duration,trimStartMs,trimLengthMs).first
+                val frame=if(Build.VERSION.SDK_INT>=27)r.getScaledFrameAtTime(startMs*1000L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,24,24)else null
                 val start=frame?.getPixel(0,0)?:0xFF2C2926.toInt()
                 val end=frame?.getPixel(frame.width-1,frame.height-1)?:0xFF56504D.toInt()
                 frame?.recycle()
@@ -143,7 +144,7 @@ object StoryMediaProcessor {
         }
         val duration=source.duration
         require(duration > 0 && source.width > 0 && source.height > 0) { "Invalid video" }
-        val end = min(15_000L,duration)
+        val (start,end)=StoryClipTrim.window(duration,trimStartMs,trimLengthMs)
         val output = cache(ctx,".mp4").also { it.delete() }; val thumb=cache(ctx,".jpg")
         val overlayBitmap = if(overlays.isEmpty()&&strokes.isEmpty()&&fill) null else withContext(Dispatchers.Default) {
             val top=canvas(null,w,h,false,overlays,Color.TRANSPARENT to Color.TRANSPARENT,1f,0f,0f,true,strokes=strokes)
@@ -164,7 +165,7 @@ object StoryMediaProcessor {
         try {
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine<Unit> { cont ->
-                    val item = MediaItem.Builder().setUri(uri).setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setEndPositionMs(end).build()).build()
+                    val item = MediaItem.Builder().setUri(uri).setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(start).setEndPositionMs(end).build()).build()
                     val presentation=Presentation.createForWidthAndHeight(w,h,if(fill) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP else Presentation.LAYOUT_SCALE_TO_FIT)
                     val videoEffects=mutableListOf<androidx.media3.common.Effect>(presentation)
                     when(tone){1->videoEffects.add(androidx.media3.effect.RgbAdjustment.Builder().setRedScale(1.08f).setBlueScale(.88f).build());2->videoEffects.add(androidx.media3.effect.RgbAdjustment.Builder().setRedScale(.88f).setBlueScale(1.08f).build());3->videoEffects.add(androidx.media3.effect.RgbFilter.createGrayscaleFilter())}

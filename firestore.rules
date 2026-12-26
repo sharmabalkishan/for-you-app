@@ -734,6 +734,673 @@ service cloud.firestore {
       return after.updatedAt == request.time && after.commentMutationId == commentId &&
         after.commentsCount == (adding ? before.commentsCount + 1 : decrementCount(before.commentsCount));
     }
+    function managedVideoRef(id) { return 'https://foryou.invalid/post-video/'+id; }
+    function validManagedVideo(p,id) {
+      return p.mediaType!='video' || !p.mediaUrls[0].matches('^https://foryou[.]invalid/post-video/.*
+      allow get: if isSignedIn() && isValidId(postId) &&
+        ((!exists(/databases/$(database)/documents/posts/$(postId)) && postId.matches('^daily_(sanvi|jordan)_[0-9]{4}_[0-9]{2}_[0-9]{2}$')) ||
+         postAudience(existing(),request.auth.uid));
+      allow list: if isSignedIn() && postAudience(resource.data,request.auth.uid);
+      allow create: if isSignedIn() && isValidId(postId) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().likesCount == 0 &&
+        incoming().commentsCount == 0 && incoming().get('shareCount',0) == 0 && incoming().get('viewCount',0)==0 && incoming().get('repostCount',0)==0 &&
+        isValidPost(incoming()) && isValidMediaOnlyPost(incoming()) && validManagedVideo(incoming(),postId) &&
+        isValidTs(incoming().createdAt) && isValidTs(incoming().updatedAt) &&
+        incoming().keys().hasAll(['authorId', 'authorName', 'authorUsername', 'caption', 'mediaType', 'audience', 'likesCount', 'commentsCount', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['authorId', 'authorName', 'authorUsername', 'authorPhotoUrl', 'caption', 'mediaUrls', 'mediaType', 'location', 'audience', 'postType', 'category', 'botPost', 'botId', 'dailyKey', 'likesCount', 'commentsCount', 'shareCount','viewCount','repostCount','audioTitle','audioArtist','taggedUserIds', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() && isValidId(postId) &&
+        isValidPost(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTs(incoming().updatedAt) &&
+        (
+          (existing().authorId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'location', 'audience', 'postType', 'category','taggedUserIds', 'updatedAt'])) ||
+          (postAudience(existing(),request.auth.uid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) && pairedPostLike(postId)) ||
+          (postAudience(existing(),request.auth.uid) && isValidId(incoming().get('commentMutationId','')) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount','commentMutationId','updatedAt']) && pairedPostComment(postId)) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['viewCount','updatedAt']) && existing().audience=='public' && existing().authorId!=request.auth.uid && incoming().viewCount==existing().get('viewCount',0)+1 && !exists(/databases/$(database)/documents/posts/$(postId)/uniqueOpens/$(request.auth.uid)) && existsAfter(/databases/$(database)/documents/posts/$(postId)/uniqueOpens/$(request.auth.uid))) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['repostCount','updatedAt']) && pairedRepost(postId)) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['shareCount', 'updatedAt']) &&
+            existing().audience != 'private' && postAudience(existing(),request.auth.uid) && incoming().shareCount == existing().get('shareCount',0) + 1 &&
+            !exists(/databases/$(database)/documents/posts/$(postId)/shares/$(request.auth.uid)) &&
+            existsAfter(/databases/$(database)/documents/posts/$(postId)/shares/$(request.auth.uid)))
+        );
+      allow delete: if isSignedIn() && isValidId(postId) && existing().authorId == request.auth.uid;
+
+      match /dailyAnalyticsViewers/{viewer} {
+        allow get: if isOwner(viewer);
+        allow create: if isOwner(viewer) && validAnalyticsMarker(postId,viewer);
+        allow update: if isOwner(viewer) && validAnalyticsMarker(postId,viewer) &&
+          incoming().dayStart > existing().dayStart;
+      }
+      match /uniqueOpens/{viewer} {
+        allow get: if isOwner(viewer);
+        allow create: if isOwner(viewer) && incoming().keys().hasOnly(['createdAt']) && incoming().createdAt==request.time &&
+          get(/databases/$(database)/documents/posts/$(postId)).data.audience=='public' &&
+          get(/databases/$(database)/documents/posts/$(postId)).data.authorId!=viewer &&
+          getAfter(/databases/$(database)/documents/posts/$(postId)).data.viewCount == get(/databases/$(database)/documents/posts/$(postId)).data.get('viewCount',0)+1;
+      }
+      match /shares/{userId} {
+        allow get: if isOwner(userId);
+        allow create: if isOwner(userId) && canReadPost(postId) && incoming().userId == userId &&
+          incoming().keys().hasOnly(['userId','createdAt']) && incoming().createdAt == request.time &&
+          get(/databases/$(database)/documents/posts/$(postId)).data.audience != 'private' &&
+          getAfter(/databases/$(database)/documents/posts/$(postId)).data.shareCount ==
+            get(/databases/$(database)/documents/posts/$(postId)).data.get('shareCount',0) + 1;
+      }
+
+      match /likes/{userId} {
+        allow get, list: if canReadPost(postId);
+        allow create: if isOwner(userId) && isValidId(userId) && canReadPost(postId) &&
+          incoming().userId == userId && isValidTs(incoming().createdAt) &&
+          incoming().keys().hasOnly(['userId', 'createdAt']) && likeCounterMoved(postId,true);
+        allow delete: if isOwner(userId) && isValidId(userId) && canReadPost(postId) && likeCounterMoved(postId,false);
+      }
+
+      match /reactions/{userId} {
+        allow get, list: if canReadPost(postId);
+        allow create, update: if isOwner(userId) && isValidId(userId) && canReadPost(postId) &&
+          incoming().userId == userId &&
+          incoming().emoji in ['❤️', '😍', '😂', '🥹', '🔥', '👏', '💯', '✨'] &&
+          isValidTs(incoming().createdAt) &&
+          incoming().keys().hasOnly(['userId', 'emoji', 'actorName', 'createdAt']);
+        allow delete: if isOwner(userId) && isValidId(userId) && canReadPost(postId);
+      }
+
+      match /comments/{commentId} {
+        allow get, list: if canReadPost(postId);
+        allow create: if canReadPost(postId) && isValidId(commentId) &&
+          incoming().authorId == request.auth.uid &&
+          isValidComment(incoming()) && isValidTs(incoming().createdAt) &&
+          incoming().keys().hasAll(['authorId', 'authorName', 'text', 'createdAt']) &&
+          incoming().keys().hasOnly(['authorId', 'authorName', 'authorPhotoUrl', 'text', 'botComment', 'botId', 'parentCommentId', 'likesCount', 'createdAt']) &&
+          incoming().get('likesCount',0) == 0 && commentCounterMoved(postId,commentId,true);
+        allow delete: if canReadPost(postId) && isValidId(commentId) &&
+          (existing().authorId == request.auth.uid || get(/databases/$(database)/documents/posts/$(postId)).data.authorId == request.auth.uid) &&
+          commentCounterMoved(postId,commentId,false);
+        allow update: if canReadPost(postId) && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) &&
+          incoming().likesCount is int && incoming().likesCount >= 0 &&
+          ((!exists(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)/likes/$(request.auth.uid)) &&
+            existsAfter(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)/likes/$(request.auth.uid)) &&
+            incoming().likesCount == existing().get('likesCount',0)+1) ||
+           (exists(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)/likes/$(request.auth.uid)) &&
+            !existsAfter(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)/likes/$(request.auth.uid)) &&
+            incoming().likesCount == existing().get('likesCount',0)-1));
+        match /likes/{userId} {
+          allow get: if isOwner(userId) && canReadPost(postId);
+          allow create: if isOwner(userId) && canReadPost(postId) && incoming().userId == userId &&
+            incoming().keys().hasOnly(['userId','createdAt']) && incoming().createdAt == request.time &&
+            getAfter(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.likesCount ==
+              get(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.get('likesCount',0)+1;
+          allow delete: if isOwner(userId) && canReadPost(postId) &&
+            getAfter(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.likesCount ==
+              get(/databases/$(database)/documents/posts/$(postId)/comments/$(commentId)).data.get('likesCount',0)-1;
+        }
+      }
+    }
+
+    // 6. Stories (24h expiry enforced client-side + timestamp bounds)
+    match /stories/{storyId} {
+      allow get: if isSignedIn() && isValidId(storyId) &&
+        (existing().authorId == request.auth.uid || existing().audience in ['public', 'friends']);
+      allow list: if isSignedIn() &&
+        (resource.data.authorId == request.auth.uid || resource.data.audience in ['public', 'friends']);
+      allow create: if isSignedIn() && isValidId(storyId) &&
+        incoming().authorId == request.auth.uid &&
+        isValidStory(incoming()) && isValidTs(incoming().createdAt) &&
+        incoming().keys().hasAll(['authorId', 'authorName', 'authorUsername', 'audience', 'expiresAtMillis', 'createdAt']) &&
+        incoming().keys().hasOnly(['authorId', 'authorName', 'authorUsername', 'authorPhotoUrl', 'mediaUrl', 'caption', 'audience', 'expiresAtMillis', 'createdAt']);
+      allow delete: if isSignedIn() && isValidId(storyId) && existing().authorId == request.auth.uid;
+
+      match /reactions/{userId} {
+        allow get: if isSignedIn() && (request.auth.uid == userId ||
+          get(/databases/$(database)/documents/stories/$(storyId)).data.authorId == request.auth.uid);
+        allow list: if isSignedIn() &&
+          get(/databases/$(database)/documents/stories/$(storyId)).data.authorId == request.auth.uid;
+        allow create, update: if isSignedIn() && request.auth.uid == userId &&
+          incoming().userId == request.auth.uid &&
+          incoming().emoji in ['❤️', '😍', '😂', '🔥', '👏'] &&
+          incoming().actorName is string && incoming().actorName.size() >= 1 && incoming().actorName.size() <= 80 &&
+          isOptString(incoming(), 'actorPhotoUrl', 350000) &&
+          isValidTs(incoming().createdAt) &&
+          incoming().keys().hasOnly(['userId', 'emoji', 'actorName', 'actorPhotoUrl', 'createdAt']);
+        allow delete: if isSignedIn() && request.auth.uid == userId;
+      }
+    }
+
+    // Story V2 uses the existing mutual friendship model. Private media is served
+    // only after a live authorized document GET, never from a permanent public URL.
+    function v2Friend(a,b) {
+      let pair = canonicalPair(a,b);
+      let friendship = get(/databases/$(database)/documents/friendships/$(pair)).data;
+      let accepted = get(/databases/$(database)/documents/friendRequests/$("req_" + pair)).data;
+      return friendship.participantUids.hasAll([a,b]) && friendship.participantUids.size() == 2 &&
+        accepted.status == 'accepted' && accepted.participantUids.hasAll([a,b]) && accepted.participantUids.size() == 2;
+    }
+    // New audience uses the approved directional follow edges. Legacy 'followers'
+    // meant mutual friends: never broaden existing stories or highlights.
+    function v2Follower(author,viewer) {
+      return exists(/databases/$(database)/documents/users/$(viewer)/following/$(author)) &&
+        exists(/databases/$(database)/documents/users/$(author)/followers/$(viewer)) &&
+        !exists(/databases/$(database)/documents/users/$(author)/blockedUsers/$(viewer)) &&
+        !exists(/databases/$(database)/documents/users/$(viewer)/blockedUsers/$(author));
+    }
+    function v2Audience(s,uid) {
+      return s.authorId == uid || s.audience == 'public' ||
+        (s.audience == 'followers' && v2Friend(s.authorId,uid)) ||
+        (s.audience == 'close_friends' && v2Friend(s.authorId,uid) &&
+         exists(/databases/$(database)/documents/users/$(s.authorId)/closeFriends/$(uid))) ||
+        (s.audience == 'followers_only' && v2Follower(s.authorId,uid));
+    }
+    function v2Live(s) {
+      return s.state == 'active' && s.expiresAt is timestamp && s.expiresAt > request.time;
+    }
+    function v2CanRead(s,uid) {
+      return v2Live(s) && v2Audience(s,uid) &&
+        !exists(/databases/$(database)/documents/users/$(s.authorId)/blockedUsers/$(uid)) &&
+        !exists(/databases/$(database)/documents/users/$(uid)/blockedUsers/$(s.authorId));
+    }
+    function zeroStickerStats() {
+      return {'total':0,'option0':0,'option1':0,'option2':0,'option3':0,'sliderSum':0};
+    }
+    function validStickerOption(v) { return v is string && v.size()>0 && v.size()<=45; }
+    function validStickerOptions(o) {
+      return o is list && o.size()>=2 && o.size()<=4 && o.toSet().size()==o.size() &&
+        validStickerOption(o[0]) && validStickerOption(o[1]) &&
+        (o.size()<3 || validStickerOption(o[2])) && (o.size()<4 || validStickerOption(o[3]));
+    }
+    function validInteractiveSticker(k) {
+      return k is map && k.keys().hasAll(['kind','prompt','options','correctIndex','url','endsAtMillis']) &&
+        k.keys().hasOnly(['kind','prompt','options','correctIndex','url','endsAtMillis']) &&
+        k.kind in ['poll','quiz','question','slider','countdown','link'] &&
+        k.prompt is string && k.prompt.size()>0 && k.prompt.size()<=100 &&
+        k.correctIndex is int && k.endsAtMillis is int && k.url is string &&
+        ((k.kind in ['poll','quiz'] && validStickerOptions(k.options) &&
+           ((k.kind=='poll' && k.correctIndex==-1) || (k.kind=='quiz' && k.correctIndex>=0 && k.correctIndex<k.options.size()))) ||
+         (!(k.kind in ['poll','quiz']) && k.options==[] && k.correctIndex==-1)) &&
+        ((k.kind=='link' && k.url.size()<=250 && k.url.matches('^https://[^ ]+$')) || (k.kind!='link' && k.url=='')) &&
+        ((k.kind=='countdown' && k.endsAtMillis>request.time.toMillis() && k.endsAtMillis<=request.time.toMillis()+604800000) ||
+         (k.kind!='countdown' && k.endsAtMillis==0));
+    }
+    function validStickerDraft(s) {
+      return (!('interactiveSticker' in s) && !('stickerStats' in s)) ||
+        ('interactiveSticker' in s && 'stickerStats' in s && validInteractiveSticker(s.interactiveSticker) && s.stickerStats==zeroStickerStats());
+    }
+    function validStickerResponse(s,r,uid) {
+      return 'interactiveSticker' in s && 'stickerStats' in s &&
+        r.keys().hasAll(['viewerId','kind','optionIndex','text','sliderValue','createdAt']) &&
+        r.keys().hasOnly(['viewerId','kind','optionIndex','text','sliderValue','createdAt']) &&
+        r.viewerId==uid && r.kind==s.interactiveSticker.kind && r.createdAt==request.time &&
+        r.optionIndex is int && r.sliderValue is int && r.text is string &&
+        ((r.kind in ['poll','quiz'] && r.optionIndex>=0 && r.optionIndex<s.interactiveSticker.options.size() && r.text=='' && r.sliderValue==0) ||
+         (r.kind=='question' && r.optionIndex==-1 && r.text.size()>0 && r.text.size()<=250 && r.sliderValue==0) ||
+         (r.kind=='slider' && r.optionIndex==-1 && r.text=='' && r.sliderValue>=0 && r.sliderValue<=100));
+    }
+    function correctStickerStats(before,after,r) {
+      return after is map && after.keys().hasAll(['total','option0','option1','option2','option3','sliderSum']) &&
+        after.keys().hasOnly(['total','option0','option1','option2','option3','sliderSum']) &&
+        after.total==before.total+1 &&
+        after.option0==before.option0+(r.optionIndex==0 ? 1 : 0) &&
+        after.option1==before.option1+(r.optionIndex==1 ? 1 : 0) &&
+        after.option2==before.option2+(r.optionIndex==2 ? 1 : 0) &&
+        after.option3==before.option3+(r.optionIndex==3 ? 1 : 0) &&
+        after.sliderSum==before.sliderSum+(r.kind=='slider' ? r.sliderValue : 0);
+    }
+    function pairedStickerResponse(storyId) {
+      let marker = /databases/$(database)/documents/storiesV2/$(storyId)/stickerResponses/$(request.auth.uid);
+      return !exists(marker) && existsAfter(marker) &&
+        validStickerResponse(existing(),getAfter(marker).data,request.auth.uid) &&
+        correctStickerStats(existing().stickerStats,incoming().stickerStats,getAfter(marker).data);
+    }
+    function validV2Draft(s) {
+      return s.keys().hasAll(['authorId','authorName','authorUsername','authorAvatar','mediaType','fitMode','width','height','durationSec','audience','state','allowShare','allowReshare','mentionedUserIds','repostStoryId','viewCount','shareCount','createdAt']) &&
+        s.keys().hasOnly(['authorId','authorName','authorUsername','authorAvatar','mediaType','fitMode','width','height','durationSec','audience','state','allowShare','allowReplies','allowReshare','mentionedUserIds','repostStoryId','viewCount','shareCount','createdAt','interactiveSticker','stickerStats']) &&
+        s.authorId == request.auth.uid && s.state == 'draft' && s.createdAt == request.time &&
+        isOptString(s,'authorName',80) && isOptString(s,'authorUsername',40) && isOptString(s,'authorAvatar',150000) &&
+        s.mediaType in ['image','video','text'] && s.fitMode in ['contain','cover'] &&
+        ((s.width == 720 && s.height == 1280) || (s.width == 1080 && s.height == 1920)) &&
+        s.durationSec is int && ((s.mediaType == 'video' && s.durationSec >= 1 && s.durationSec <= 15) || (s.mediaType != 'video' && s.durationSec == 5)) &&
+        s.audience in ['public','followers','followers_only','close_friends'] && s.allowShare is bool && s.allowReshare is bool && isOptBool(s,'allowReplies') &&
+        s.mentionedUserIds is list && s.mentionedUserIds.size() <= 15 && isOptString(s,'repostStoryId',128) &&
+        s.viewCount == 0 && s.shareCount == 0 && validStickerDraft(s);
+    }
+    function v2RepostAllowed(s) {
+      return s.repostStoryId == '' || v2RepostSourceAllowed(s,get(/databases/$(database)/documents/storiesV2/$(s.repostStoryId)).data);
+    }
+    function v2RepostSourceAllowed(s,source) {
+      return v2CanRead(source,request.auth.uid) &&
+        (source.allowReshare == true || request.auth.uid in source.mentionedUserIds) &&
+        // Reposts contain only an opaque reference, never the original media.
+        (source.audience == 'public' || s.audience == source.audience || s.audience == 'close_friends');
+    }
+    match /users/{uid}/closeFriends/{friendId} {
+      allow get: if isSignedIn() && (request.auth.uid == uid || request.auth.uid == friendId);
+      allow list: if isOwner(uid);
+      allow create, update: if isOwner(uid) && v2Friend(uid,friendId) &&
+        incoming().keys().hasOnly(['createdAt']) && incoming().createdAt == request.time;
+      allow delete: if isOwner(uid);
+    }
+    match /users/{uid}/mutedStoryUsers/{authorId} {
+      allow read, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid) && incoming().keys().hasOnly(['createdAt']) && incoming().createdAt == request.time;
+    }
+    match /storiesV2/{storyId} {
+      allow get: if isSignedIn() && isValidId(storyId) &&
+        (!exists(/databases/$(database)/documents/storiesV2/$(storyId)) ||
+        isOwner(existing().authorId) || v2CanRead(existing(),request.auth.uid));
+      // Queries return discovery metadata only. The viewer and media relay
+      // enforce server-side expiry and blocks on each actual story access.
+      allow list: if isSignedIn() && resource.data.state == 'active' && v2Audience(resource.data,request.auth.uid);
+      allow create: if isSignedIn() && isValidId(storyId) && validV2Draft(incoming()) && v2RepostAllowed(incoming());
+      allow delete: if isOwner(existing().authorId);
+      allow update: if isSignedIn() && (
+        (isOwner(existing().authorId) && existing().state == 'draft' && incoming().state == 'active' &&
+         existing().createdAt + duration.value(15,'m') >= request.time &&
+         incoming().expiresAt == existing().createdAt + duration.value(24,'h') &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['state','expiresAt']) && v2RepostAllowed(incoming())) ||
+        (request.auth.uid != existing().authorId && v2CanRead(existing(),request.auth.uid) &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['viewCount']) &&
+         incoming().viewCount == existing().viewCount + 1 &&
+         !exists(/databases/$(database)/documents/storiesV2/$(storyId)/views/$(request.auth.uid)) &&
+         existsAfter(/databases/$(database)/documents/storiesV2/$(storyId)/views/$(request.auth.uid))) ||
+        (request.auth.uid!=existing().authorId && v2CanRead(existing(),request.auth.uid) &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['stickerStats']) && pairedStickerResponse(storyId)) ||
+        (v2CanRead(existing(),request.auth.uid) && existing().allowShare == true &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['shareCount']) && incoming().shareCount == existing().shareCount + 1 &&
+         !exists(/databases/$(database)/documents/storiesV2/$(storyId)/shares/$(request.auth.uid)) &&
+         existsAfter(/databases/$(database)/documents/storiesV2/$(storyId)/shares/$(request.auth.uid)))
+      );
+      match /views/{viewerId} {
+        function parentStory() { return get(/databases/$(database)/documents/storiesV2/$(storyId)).data; }
+        allow get: if isSignedIn() && (isOwner(viewerId) || isOwner(parentStory().authorId));
+        allow list: if isOwner(parentStory().authorId);
+        allow create: if isOwner(viewerId) && viewerId != parentStory().authorId && v2CanRead(parentStory(),viewerId) &&
+          incoming().keys().hasAll(['viewerId','viewerName','viewerAvatar','viewedAt','reaction']) &&
+          incoming().keys().hasOnly(['viewerId','viewerName','viewerAvatar','viewedAt','reaction']) &&
+          incoming().viewerId == viewerId && isOptString(incoming(),'viewerName',80) && isOptString(incoming(),'viewerAvatar',150000) &&
+          incoming().viewedAt == request.time && incoming().reaction == '' &&
+          getAfter(/databases/$(database)/documents/storiesV2/$(storyId)).data.viewCount == parentStory().viewCount + 1;
+        allow update: if isOwner(viewerId) && v2CanRead(parentStory(),viewerId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['reaction','liked']) &&
+          incoming().reaction in ['', '❤️','🔥','😍','😂','😮','👏','😢'] &&
+          (!('liked' in incoming()) || incoming().liked is bool);
+        allow delete: if false;
+      }
+      // One private response per viewer, with an atomic aggregate on the story.
+      match /stickerResponses/{uid} {
+        function parentStory() { return get(/databases/$(database)/documents/storiesV2/$(storyId)).data; }
+        allow get: if isSignedIn() && (isOwner(uid) || isOwner(parentStory().authorId)) && v2CanRead(parentStory(),request.auth.uid);
+        allow list: if isOwner(parentStory().authorId) && v2Live(parentStory());
+        allow create: if isOwner(uid) && uid!=parentStory().authorId && v2CanRead(parentStory(),uid) &&
+          validStickerResponse(parentStory(),incoming(),uid) &&
+          correctStickerStats(parentStory().stickerStats,getAfter(/databases/$(database)/documents/storiesV2/$(storyId)).data.stickerStats,incoming());
+        allow update,delete: if false;
+      }
+      // Comments are audience-visible; the existing allowReplies setting controls
+      // commenting as well. Private DMs remain separate. No media or profile data is copied.
+      match /comments/{commentId} {
+        function parentStory() { return get(/databases/$(database)/documents/storiesV2/$(storyId)).data; }
+        function mayComment() {
+          return isSignedIn() && v2CanRead(parentStory(),request.auth.uid) &&
+            parentStory().get('allowReplies',true)==true;
+        }
+        allow get,list: if mayComment();
+        allow create: if mayComment() && isValidId(commentId) &&
+          incoming().keys().hasAll(['authorId','text','createdAt']) &&
+          incoming().keys().hasOnly(['authorId','text','createdAt']) &&
+          incoming().authorId==request.auth.uid && incoming().text is string &&
+          incoming().text.size()>0 && incoming().text.size()<=500 &&
+          incoming().createdAt==request.time;
+        allow delete: if isSignedIn() &&
+          (isOwner(existing().authorId) || isOwner(parentStory().authorId));
+      }
+      match /shares/{uid} {
+        function parentStory() { return get(/databases/$(database)/documents/storiesV2/$(storyId)).data; }
+        allow get: if isOwner(uid) || isOwner(parentStory().authorId);
+        allow create: if isOwner(uid) && v2CanRead(parentStory(),uid) && parentStory().allowShare == true &&
+          incoming().keys().hasOnly(['sharedAt']) && incoming().sharedAt == request.time &&
+          getAfter(/databases/$(database)/documents/storiesV2/$(storyId)).data.shareCount == parentStory().shareCount + 1;
+      }
+    }
+    // Private archive never widens story visibility; the media relay checks the same document.
+    function archiveSource(id) {
+      return get(/databases/$(database)/documents/storyArchiveV2/$(id)).data;
+    }
+    function validArchiveDraft(a,id) {
+      let original=get(/databases/$(database)/documents/storiesV2/$(id)).data;
+      return a.keys().hasAll(['authorId','authorName','mediaType','audience','state','originalCreatedAt','expiresAt','createdAt']) &&
+        a.keys().hasOnly(['authorId','authorName','mediaType','audience','state','originalCreatedAt','expiresAt','createdAt']) &&
+        original.authorId==request.auth.uid && a.authorId==original.authorId &&
+        v2Live(original) && a.authorName==original.authorName && a.mediaType==original.mediaType &&
+        a.audience==original.audience && a.state=='draft' && a.createdAt==request.time &&
+        a.originalCreatedAt==original.createdAt && a.expiresAt==original.createdAt+duration.value(30,'d');
+    }
+    match /storyArchiveV2/{id} {
+      allow get: if isSignedIn() && isValidId(id) &&
+        (!exists(/databases/$(database)/documents/storyArchiveV2/$(id)) || isOwner(existing().authorId));
+      allow list: if isOwner(resource.data.authorId);
+      allow create: if isSignedIn() && isValidId(id) && validArchiveDraft(incoming(),id);
+      allow update: if isOwner(existing().authorId) && existing().state=='draft' &&
+        incoming().state=='active' && incoming().diff(existing()).affectedKeys().hasOnly(['state']) &&
+        v2Live(get(/databases/$(database)/documents/storiesV2/$(id)).data);
+      allow delete: if isOwner(existing().authorId);
+    }
+    function highlightSource(id) {
+      return get(/databases/$(database)/documents/storiesV2/$(id)).data;
+    }
+    function validHighlightAlbum(h) {
+      return !('album' in h) || (h.album is string && h.album.size()>0 && h.album.size()<=40);
+    }
+    function matchingHighlight(h,original) {
+      return original.authorId==h.authorId && h.authorName==original.authorName &&
+        h.mediaType==original.mediaType && h.audience==original.audience;
+    }
+    function validHighlightSource(h,id) {
+      return (exists(/databases/$(database)/documents/storiesV2/$(id)) &&
+        v2Live(highlightSource(id)) && matchingHighlight(h,highlightSource(id))) ||
+        (exists(/databases/$(database)/documents/storyArchiveV2/$(id)) &&
+        v2Live(archiveSource(id)) && matchingHighlight(h,archiveSource(id)));
+    }
+    function validHighlightDraft(h,id) {
+      return h.keys().hasAll(['authorId','authorName','mediaType','audience','state','createdAt']) &&
+        h.keys().hasOnly(['authorId','authorName','mediaType','audience','state','createdAt','album']) &&
+        h.authorId==request.auth.uid && h.state=='draft' && h.createdAt==request.time &&
+        validHighlightAlbum(h) && validHighlightSource(h,id);
+    }
+    function canReadHighlight(h,uid) {
+      return h.state == 'active' && v2Audience(h,uid) &&
+        !exists(/databases/$(database)/documents/users/$(h.authorId)/blockedUsers/$(uid)) &&
+        !exists(/databases/$(database)/documents/users/$(uid)/blockedUsers/$(h.authorId));
+    }
+    match /storyHighlightsV2/{id} {
+      allow get: if isSignedIn() && isValidId(id) &&
+        (!exists(/databases/$(database)/documents/storyHighlightsV2/$(id)) ||
+          isOwner(existing().authorId) || canReadHighlight(existing(),request.auth.uid));
+      allow list: if isSignedIn() && resource.data.state == 'active' && v2Audience(resource.data,request.auth.uid);
+      allow create: if isSignedIn() && isValidId(id) && validHighlightDraft(incoming(),id);
+      allow update: if isOwner(existing().authorId) && validHighlightAlbum(incoming()) && (
+        (existing().state=='draft' && incoming().state=='active' &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['state','album']) && validHighlightSource(incoming(),id)) ||
+        (existing().state=='active' && incoming().diff(existing()).affectedKeys().hasOnly(['album']))
+      );
+      allow delete: if isOwner(existing().authorId);
+    }
+    function validStoryMessage(s) {
+      return s is map && s.keys().hasAll(['storyId','storyAuthorId','storyAuthorName','storyExpiresAt','audience']) &&
+        s.keys().hasOnly(['storyId','storyAuthorId','storyAuthorName','storyExpiresAt','audience']) &&
+        isValidId(s.storyId) && isValidId(s.storyAuthorId) && s.storyAuthorName == '' &&
+        s.storyExpiresAt is timestamp && s.audience in ['public','followers','followers_only','close_friends'];
+    }
+    // Story messages have a narrower wire format than generic media/chat messages.
+    // Validate the actual payload without evaluating unrelated optional fields;
+    // the general validator + audience checks exceeded Firestore's expression limit.
+    function validStoryChatMessage(m) {
+      return m.keys().hasAll(['messageId','senderId','receiverId','participantUids','type','text','storyShare','createdAt']) &&
+        m.keys().hasOnly(['messageId','senderId','receiverId','participantUids','type','text','storyShare','createdAt','deliveredBy','readBy']) &&
+        isValidId(m.senderId) && isValidId(m.receiverId) && isValidId(m.messageId) &&
+        m.participantUids is list && m.participantUids.size()==2 &&
+        m.text is string && m.text.size()<=2000 &&
+        validStoryMessage(m.storyShare) && isValidTs(m.createdAt) &&
+        (!('deliveredBy' in m) || (m.deliveredBy is list && m.deliveredBy.size()<=2 && m.participantUids.hasAll(m.deliveredBy))) &&
+        (!('readBy' in m) || (m.readBy is list && m.readBy.size()<=2 && m.participantUids.hasAll(m.readBy)));
+    }
+    function canCreateStoryMessage(messageId,m) {
+      let s = get(/databases/$(database)/documents/storiesV2/$(m.storyShare.storyId)).data;
+      return m.messageId == messageId && v2CanRead(s,m.senderId) &&
+        s.authorId == m.storyShare.storyAuthorId && s.expiresAt == m.storyShare.storyExpiresAt && s.audience == m.storyShare.audience &&
+        ((m.type == 'story_reply' && m.receiverId == s.authorId && s.get('allowReplies',true)==true) ||
+         (m.type == 'story_share' && s.allowShare == true && v2CanRead(s,m.receiverId)));
+    }
+
+    // Private inbox settings and friends-only expiring notes.
+    match /users/{uid}/inboxPreferences/{chatId} {
+      allow get, list, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid) && isValidId(chatId) &&
+        uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantUids &&
+        incoming().keys().hasOnly(['pinned','general','markedUnread','hiddenAt']) &&
+        isOptBool(incoming(),'pinned') && isOptBool(incoming(),'general') &&
+        isOptBool(incoming(),'markedUnread') &&
+        (!('hiddenAt' in incoming()) || isValidTs(incoming().hiddenAt));
+    }
+    function validInboxNoteDraft(data) {
+      return data.keys().hasAll(['text','track','artist','state','createdAt']) &&
+        data.keys().hasOnly(['text','track','artist','state','createdAt','audience']) &&
+        (!('audience' in data) || data.audience in ['friends','mutual_followers']) &&
+        data.text is string && data.text.size() <= 60 &&
+        data.track is string && data.track.size() <= 100 &&
+        data.artist is string && data.artist.size() <= 100 &&
+        (data.text.size() > 0 || data.track.size() > 0) &&
+        data.state == 'draft' && data.createdAt == request.time;
+    }
+    function noteMutual(uid,viewer) { return v2Follower(uid,viewer) && v2Follower(viewer,uid); }
+    match /inboxNotes/{uid} {
+      allow get: if isOwner(uid) || (isSignedIn() &&
+        !exists(/databases/$(database)/documents/users/$(uid)/blockedUsers/$(request.auth.uid)) &&
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid)/blockedUsers/$(uid)) &&
+        ((!exists(/databases/$(database)/documents/inboxNotes/$(uid)) && (v2Friend(uid,request.auth.uid) || noteMutual(uid,request.auth.uid))) ||
+          (exists(/databases/$(database)/documents/inboxNotes/$(uid)) && v2Live(existing()) &&
+          ((existing().get('audience','friends')=='friends' && v2Friend(uid,request.auth.uid)) ||
+           (existing().get('audience','friends')=='mutual_followers' && noteMutual(uid,request.auth.uid))))));
+      allow create: if isOwner(uid) && validInboxNoteDraft(incoming());
+      allow update: if isOwner(uid) && (validInboxNoteDraft(incoming()) ||
+        (existing().state == 'draft' && incoming().state == 'active' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['state','expiresAt']) &&
+          incoming().expiresAt == existing().createdAt + duration.value(24,'h')));
+      allow delete: if isOwner(uid);
+    }
+
+    function currentReadMap(data) {
+      return 'readAt' in data ? data.readAt : {};
+    }
+    function validOwnReadReceipt() {
+      let before = currentReadMap(existing());
+      let after = currentReadMap(incoming());
+      return !incoming().diff(existing()).affectedKeys().hasAny(['readAt']) ||
+        (after is map && after.keys().hasOnly(existing().participantUids) &&
+          after.diff(before).affectedKeys().hasOnly([request.auth.uid]) &&
+          request.auth.uid in after && after[request.auth.uid] == request.time);
+    }
+    function canSendInChat(chatId,data) {
+      let chat = getAfter(/databases/$(database)/documents/chats/$(chatId)).data;
+      return data.participantUids.toSet() == chat.participantUids.toSet() &&
+        request.auth.uid in chat.participantUids &&
+        (chat.status == 'active' || (chat.status == 'request' && chat.requestedBy == request.auth.uid)) &&
+        (!('receiverId' in data) || (data.receiverId in chat.participantUids && data.receiverId != request.auth.uid));
+    }
+
+    // 7. Direct Chats + Messages (denormalized participantUids)
+    match /chats/{chatId} {
+      allow get: if isSignedIn() && isValidId(chatId) && (!exists(/databases/$(database)/documents/chats/$(chatId)) || request.auth.uid in existing().participantUids);
+      allow list: if isSignedIn() && request.auth.uid in resource.data.participantUids;
+      allow create: if isSignedIn() && isValidId(chatId) &&
+        request.auth.uid in incoming().participantUids &&
+        isValidChat(incoming()) &&
+        incoming().participantUids[0] != incoming().participantUids[1] &&
+        chatId == canonicalPair(incoming().participantUids[0],incoming().participantUids[1]) &&
+        ((incoming().status == 'request' && incoming().requestedBy == request.auth.uid) ||
+         (incoming().status == 'active' && v2Friend(incoming().participantUids[0],incoming().participantUids[1]))) &&
+        isValidTs(incoming().createdAt) && isValidTs(incoming().updatedAt) &&
+        incoming().keys().hasAll(['participantUids', 'theme', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['participantUids', 'lastMessage', 'lastSenderId', 'theme', 'status', 'requestedBy', 'unreadBy', 'unreadCounts', 'mutedBy', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() && isValidId(chatId) &&
+        isValidChat(incoming()) &&
+        request.auth.uid in existing().participantUids &&
+        incoming().participantUids == existing().participantUids &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTs(incoming().updatedAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderId', 'theme', 'status', 'unreadBy', 'unreadCounts', 'mutedBy', 'updatedAt', 'readAt']) &&
+        validOwnReadReceipt() &&
+        (incoming().status == existing().status ||
+         (existing().status == 'request' && incoming().status == 'active' &&
+          existing().requestedBy != request.auth.uid));
+      allow delete: if isSignedIn() && isValidId(chatId) && request.auth.uid in existing().participantUids;
+
+      match /messages/{messageId} {
+        // Chat membership on the parent document is authoritative. This keeps
+        // legacy message documents readable even if they predate participantUids.
+        allow get: if isSignedIn() && isValidId(messageId) &&
+          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantUids;
+        allow list: if isSignedIn() &&
+          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantUids;
+        allow create: if isSignedIn() && incoming().type in ['story_reply','story_share'] &&
+          incoming().senderId==request.auth.uid && validStoryChatMessage(incoming()) &&
+          canSendInChat(chatId,incoming()) &&
+          !exists(/databases/$(database)/documents/users/$(incoming().receiverId)/blockedUsers/$(request.auth.uid)) &&
+          canCreateStoryMessage(messageId,incoming());
+        allow create: if isSignedIn() && !(incoming().type in ['story_reply','story_share']) && isValidId(messageId) &&
+          incoming().senderId == request.auth.uid &&
+          request.auth.uid in incoming().participantUids &&
+          canSendInChat(chatId,incoming()) &&
+          (!('receiverId' in incoming()) || incoming().receiverId == '' || !exists(/databases/$(database)/documents/users/$(incoming().receiverId)/blockedUsers/$(request.auth.uid))) &&
+          isValidChatMessage(incoming()) &&
+          (incoming().type != 'shared_post' || canCreateSharedPost(chatId, messageId, incoming())) &&
+          isValidTs(incoming().createdAt) &&
+          incoming().keys().hasAll(['senderId', 'participantUids', 'type', 'text', 'createdAt']) &&
+          incoming().keys().hasOnly(['senderId', 'receiverId', 'participantUids', 'type', 'text', 'mediaUrl', 'clientMessageId', 'mediaSizeBytes', 'durationSeconds', 'lat', 'lng', 'locationLabel', 'gameType', 'gameSessionId', 'gameStatus', 'deliveredBy', 'readBy', 'replyToMessageId', 'replyToText', 'edited', 'deleted', 'createdAt', 'sharedPost', 'storyShare', 'messageId']);
+        allow update: if isSignedIn() && isValidId(messageId) &&
+          isValidChatMessage(incoming()) &&
+          request.auth.uid in existing().participantUids &&
+          incoming().senderId == existing().senderId &&
+          incoming().participantUids == existing().participantUids &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['deliveredBy', 'readBy', 'gameStatus']) ||
+            (request.auth.uid == existing().senderId && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'deleted']))
+          );
+        allow delete: if isSignedIn() && isValidId(messageId) && request.auth.uid in existing().participantUids;
+      }
+    }
+
+    // 8. Multiplayer Game Sessions
+    match /games/{sessionId} {
+      allow get: if isSignedIn() && isValidId(sessionId) && request.auth.uid in existing().playerUids;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.playerUids;
+      allow create: if isSignedIn() && isValidId(sessionId) &&
+        request.auth.uid in incoming().playerUids &&
+        isValidGameSession(incoming()) &&
+        isValidTs(incoming().createdAt) && isValidTs(incoming().updatedAt) &&
+        incoming().keys().hasAll(['chatId', 'gameType', 'playerUids', 'status', 'currentTurnUid', 'boardState', 'round', 'movesCount', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['chatId', 'gameType', 'playerUids', 'playerNames', 'status', 'currentTurnUid', 'winnerUid', 'drawGame', 'boardState', 'scores', 'round', 'movesCount', 'lastDice', 'createdAt', 'updatedAt']);
+      allow update: if isSignedIn() && isValidId(sessionId) &&
+        isValidGameSession(incoming()) &&
+        request.auth.uid in existing().playerUids &&
+        incoming().playerUids == existing().playerUids &&
+        incoming().chatId == existing().chatId &&
+        incoming().gameType == existing().gameType &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTs(incoming().updatedAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'currentTurnUid', 'winnerUid', 'drawGame', 'boardState', 'scores', 'round', 'movesCount', 'lastDice', 'updatedAt']);
+    }
+
+    // 9. Safety Reports
+    match /reports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && existing().reporterId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.reporterId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(reportId) &&
+        incoming().reporterId == request.auth.uid &&
+        isValidReport(incoming()) && isValidTs(incoming().createdAt) &&
+        incoming().keys().hasAll(['reporterId', 'targetType', 'targetId', 'reason', 'createdAt']) &&
+        incoming().keys().hasOnly(['reporterId', 'targetType', 'targetId', 'reason', 'createdAt']);
+    }
+
+    // 11. Peer-to-peer audio/video call signaling.
+    // Media is never relayed or stored by Firestore; only SDP/ICE setup metadata is exchanged.
+    match /calls/{callId} {
+      function callChat() {
+        return get(/databases/$(database)/documents/chats/$(incoming().chatId)).data;
+      }
+      function isCallParticipant() {
+        return isSignedIn() && request.auth.uid in existing().participantUids;
+      }
+      allow get, list: if isCallParticipant();
+      allow create: if isSignedIn() && isValidId(callId) &&
+        incoming().callerId == request.auth.uid &&
+        incoming().participantUids is list &&
+        incoming().participantUids.size() == 2 &&
+        incoming().receiverId in incoming().participantUids &&
+        request.auth.uid in incoming().participantUids &&
+        incoming().receiverId != request.auth.uid &&
+        incoming().chatId is string &&
+        incoming().callType == 'audio' &&
+        incoming().status == 'ringing' &&
+        isValidTs(incoming().createdAt) &&
+        isValidTs(incoming().updatedAt) &&
+        callChat().participantUids.size() == 2 && callChat().participantUids.hasAll(incoming().participantUids) &&
+        incoming().keys().hasOnly(['chatId', 'callerId', 'receiverId', 'participantUids', 'callType', 'status', 'createdAt', 'updatedAt']);
+      allow update: if isCallParticipant() &&
+        incoming().participantUids == existing().participantUids &&
+        incoming().callerId == existing().callerId &&
+        incoming().receiverId == existing().receiverId &&
+        incoming().chatId == existing().chatId &&
+        incoming().callType == existing().callType &&
+        incoming().createdAt == existing().createdAt &&
+        isValidTs(incoming().updatedAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        (
+          (request.auth.uid == existing().receiverId && incoming().status in ['accepted', 'rejected']) ||
+          (request.auth.uid == existing().callerId && incoming().status in ['cancelled', 'ended']) ||
+          (request.auth.uid in existing().participantUids && incoming().status == 'ended')
+        );
+      allow delete: if false;
+
+      match /signals/{signalId} {
+        allow get, list: if isSignedIn() &&
+          request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.participantUids;
+        allow create: if isSignedIn() && isValidId(signalId) &&
+          request.auth.uid in incoming().participantUids &&
+          incoming().participantUids == get(/databases/$(database)/documents/calls/$(callId)).data.participantUids &&
+          incoming().senderId == request.auth.uid &&
+          incoming().type in ['offer', 'answer', 'candidate'] &&
+          incoming().payload is string && incoming().payload.size() <= 20000 &&
+          isValidTs(incoming().createdAt) &&
+          incoming().keys().hasOnly(['senderId', 'participantUids', 'type', 'payload', 'createdAt']);
+        allow update, delete: if false;
+      }
+    }
+
+    // 10. Real-Time User Presence & Ephemeral Typing Indicators
+    match /userPresence/{userId} {
+      allow get, list: if isSignedIn() && isValidId(userId);
+      allow create: if isOwner(userId) && isValidId(userId) &&
+        incoming().userId == request.auth.uid &&
+        isValidUserPresence(incoming()) &&
+        isValidTs(incoming().updatedAt) &&
+        incoming().keys().hasAll(['userId', 'online', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'online', 'showOnline', 'showLastSeen', 'typingInChatId', 'typingUntilMillis', 'lastSeenAt', 'updatedAt']);
+      allow update: if isOwner(userId) && isValidId(userId) &&
+        incoming().userId == existing().userId &&
+        isValidUserPresence(incoming()) &&
+        isValidTs(incoming().updatedAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['online', 'showOnline', 'showLastSeen', 'typingInChatId', 'typingUntilMillis', 'lastSeenAt', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+  }
+}
+
+) ||
+        (p.mediaUrls==[managedVideoRef(id)] &&
+          get(/databases/$(database)/documents/postVideoUploads/$(id)).data.state=='draft' &&
+          getAfter(/databases/$(database)/documents/postVideoUploads/$(id)).data.authorId==request.auth.uid &&
+          getAfter(/databases/$(database)/documents/postVideoUploads/$(id)).data.state=='active');
+    }
+    match /postVideoUploads/{id} {
+      allow get: if isSignedIn() && isValidId(id) &&
+        (!exists(/databases/$(database)/documents/postVideoUploads/$(id)) || isOwner(existing().authorId));
+      allow create: if isSignedIn() && isValidId(id) && incoming().keys().hasAll(['authorId','state','createdAt']) &&
+        incoming().keys().hasOnly(['authorId','state','createdAt']) && incoming().authorId==request.auth.uid &&
+        incoming().state=='draft' && incoming().createdAt==request.time;
+      allow update: if isOwner(existing().authorId) && incoming().diff(existing()).affectedKeys().hasOnly(['state']) && (
+        (existing().state=='draft' && incoming().state=='active' &&
+         getAfter(/databases/$(database)/documents/posts/$(id)).data.authorId==request.auth.uid &&
+         getAfter(/databases/$(database)/documents/posts/$(id)).data.mediaType=='video' &&
+         getAfter(/databases/$(database)/documents/posts/$(id)).data.mediaUrls==[managedVideoRef(id)]) ||
+        (existing().state=='active' && incoming().state=='deleting' && !existsAfter(/databases/$(database)/documents/posts/$(id)))
+      );
+      allow delete: if isOwner(existing().authorId) &&
+        (existing().state=='draft' || !exists(/databases/$(database)/documents/posts/$(id)));
+    }
     match /posts/{postId} {
       allow get: if isSignedIn() && isValidId(postId) &&
         ((!exists(/databases/$(database)/documents/posts/$(postId)) && postId.matches('^daily_(sanvi|jordan)_[0-9]{4}_[0-9]{2}_[0-9]{2}$')) ||

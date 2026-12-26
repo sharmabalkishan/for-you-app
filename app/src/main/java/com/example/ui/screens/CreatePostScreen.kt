@@ -64,6 +64,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -140,6 +150,23 @@ fun CreatePostScreen(
     var postType by remember { mutableStateOf("post") }
     var shayariCategory by remember { mutableStateOf(ShayariCategories.first()) }
     var publishing by remember { mutableStateOf(false) }
+    BackHandler(publishing) { }
+    var uploadProgress by remember{mutableStateOf(0f)}
+    var videoDuration by remember(selectedVideoUri){mutableStateOf(0L)}
+    var trimStart by rememberSaveable(selectedVideoUri?.toString()){mutableStateOf(0L)}
+    var trimLength by rememberSaveable(selectedVideoUri?.toString()){mutableStateOf(15_000L)}
+    var uploadId by rememberSaveable(selectedVideoUri?.toString()){mutableStateOf("")}
+    var poster by remember(selectedVideoUri){mutableStateOf<android.graphics.Bitmap?>(null)}
+    val window=com.example.core.StoryClipTrim.window(videoDuration,trimStart,trimLength)
+    LaunchedEffect(selectedVideoUri){
+        val uri=selectedVideoUri?:return@LaunchedEffect
+        videoDuration=withContext(Dispatchers.IO){val r=android.media.MediaMetadataRetriever();try{r.setDataSource(context,uri);r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L}catch(_:Exception){0L}finally{r.release()}}
+    }
+    LaunchedEffect(selectedVideoUri,window.first){
+        val uri=selectedVideoUri?:return@LaunchedEffect;delay(120)
+        poster=withContext(Dispatchers.IO){val r=android.media.MediaMetadataRetriever();try{r.setDataSource(context,uri);if(android.os.Build.VERSION.SDK_INT>=27)r.getScaledFrameAtTime(window.first*1000L,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,360,640)else r.getFrameAtTime(window.first*1000L)}catch(_:Exception){null}finally{r.release()}}
+    }
+    DisposableEffect(poster){val bitmap=poster;onDispose{bitmap?.recycle()}}
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
@@ -171,11 +198,15 @@ fun CreatePostScreen(
         }
     }
 
+    val videoPicker=rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()){uri->
+        if(uri!=null&&!publishing){val previous=uploadId;scope.launch{if(previous.isNotBlank())try{viewModel.socialRepo.abandonManagedVideo(previous)}catch(e:CancellationException){throw e}catch(_:Exception){}}
+            mediaItems.clear();selectedVideoUri=uri;trimStart=0L;trimLength=15_000L;uploadId="";errorMsg=null}
+    }
     val multiPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 3)
     ) { uris ->
         scope.launch {
-            if (uris.isNotEmpty()) selectedVideoUri = null
+            if (uris.isNotEmpty()) {if(uploadId.isNotBlank())try{viewModel.socialRepo.abandonManagedVideo(uploadId)}catch(e:CancellationException){throw e}catch(_:Exception){};uploadId="";selectedVideoUri = null}
             uris.take((3 - mediaItems.size).coerceAtLeast(0)).forEach { addAndCompressUri(it) }
         }
     }
@@ -186,7 +217,7 @@ fun CreatePostScreen(
         val uri = pendingCameraUri
         if (success && uri != null) {
             scope.launch {
-                selectedVideoUri = null
+                if(uploadId.isNotBlank())try{viewModel.socialRepo.abandonManagedVideo(uploadId)}catch(e:CancellationException){throw e}catch(_:Exception){};uploadId="";selectedVideoUri = null
                 addAndCompressUri(uri)
             }
         }
@@ -249,6 +280,7 @@ fun CreatePostScreen(
             ) {
                 IconButton(
                     onClick = onBack,
+                    enabled = !publishing,
                     modifier = Modifier.testTag("new_post_back_button")
                 ) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = SoftLoveDarkText)
@@ -260,24 +292,29 @@ fun CreatePostScreen(
                     modifier = Modifier.weight(1f)
                 )
                 Button(
-                    enabled = !publishing && !loadingInitialMedia && selectedVideoUri == null &&
-                        FeedMediaPolicy.hasSupportedMedia("photo", mediaItems.map { it.dataUri }),
+                    enabled = !publishing && !loadingInitialMedia && (if(selectedVideoUri!=null) videoDuration>0 else
+                        FeedMediaPolicy.hasSupportedMedia("photo", mediaItems.map { it.dataUri })),
                     onClick = {
                         publishing = true
                         errorMsg = null
                         val finalCaption = buildFinalCaption()
                         scope.launch {
-                            val res = viewModel.socialRepo.createPost(
-                                me = me,
-                                caption = finalCaption,
-                                mediaDataUris = mediaItems.map { it.dataUri },
-                                mediaType = "photo",
-                                location = location,
-                                audience = if (postType == "shayari" && audience == "friends") "public" else audience,
-                                postType = postType,
-                                category = if (postType == "shayari") shayariCategory else "",
-                                taggedUserIds=tags.toList()
-                            )
+                            var prepared:com.example.core.PreparedStory?=null
+                            val videoUri=selectedVideoUri
+                            val targetAudience=if(postType=="shayari"&&audience=="friends")"public" else audience
+                            val res=try{
+                                if(videoUri!=null){
+                                    uploadProgress=0f
+                                    val result=com.example.core.StoryMediaProcessor.video(context,videoUri,true,false,trimStartMs=trimStart,trimLengthMs=trimLength)
+                                    prepared=result
+                                    val id=uploadId.ifBlank{java.util.UUID.randomUUID().toString().also{uploadId=it}}
+                                    viewModel.socialRepo.createManagedVideoPost(me,id,result,finalCaption,location,targetAudience,postType,
+                                        if(postType=="shayari")shayariCategory else "",tags.toList()){uploadProgress=it}
+                                }else viewModel.socialRepo.createPost(
+                                    me=me,caption=finalCaption,mediaDataUris=mediaItems.map{it.dataUri},mediaType="photo",location=location,
+                                    audience=targetAudience,postType=postType,category=if(postType=="shayari")shayariCategory else "",taggedUserIds=tags.toList()
+                                )
+                            }catch(e:CancellationException){throw e}catch(e:Exception){Result.failure(e)}finally{prepared?.clear()}
                             publishing = false
                             res.onSuccess {
                                 viewModel.showToast(if (postType == "shayari") "Shayari shared!" else "Post shared!")
@@ -319,6 +356,7 @@ fun CreatePostScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // Hero media preview (captured photo / selected gallery media)
+            if (selectedVideoUri==null) TextButton(onClick={videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))},enabled=!publishing&&!loadingInitialMedia){Text("Choose video / Clip")}
             if (loadingInitialMedia && mediaItems.isEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
@@ -467,20 +505,33 @@ fun CreatePostScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Video selected", style = MaterialTheme.typography.titleSmall, color = SoftLoveDarkText, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Video upload is not available yet. Choose a photo to publish; a caption alone cannot be shared.",
+                                "Publish a short MP4 clip (up to 15 seconds) using the selected audience.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SoftLoveSecondaryText
                             )
                         }
-                        IconButton(onClick = { selectedVideoUri = null }) {
+                        IconButton(onClick = { val previous=uploadId;scope.launch{if(previous.isNotBlank())try{viewModel.socialRepo.abandonManagedVideo(previous)}catch(e:CancellationException){throw e}catch(_:Exception){viewModel.showToast("Could not clean previous draft")}};selectedVideoUri = null;uploadId="" },enabled=!publishing) {
                             Icon(Icons.Filled.Close, contentDescription = "Remove video", tint = SoftLoveSecondaryText)
                         }
                     }
                 }
             }
 
+            if(selectedVideoUri!=null){
+                poster?.let{Image(it.asImageBitmap(),"Selected clip frame",Modifier.fillMaxWidth().height(220.dp).background(Color.Black),contentScale=ContentScale.Fit)}
+                if(videoDuration>0){
+                    Text("Trim · ${window.first/1000f}s – ${window.second/1000f}s")
+                    val maxStart=(videoDuration-1000L).coerceAtLeast(0L)
+                    if(maxStart>0)Slider(window.first.toFloat(),{trimStart=it.toLong()},enabled=!publishing&&uploadId.isBlank(),valueRange=0f..maxStart.toFloat())
+                    val maxLength=minOf(15_000L,videoDuration-window.first)
+                    if(maxLength>1000L)Slider((window.second-window.first).toFloat(),{trimLength=it.toLong()},enabled=!publishing&&uploadId.isBlank(),valueRange=1000f..maxLength.toFloat())
+                }
+                if(publishing){LinearProgressIndicator(progress={uploadProgress},modifier=Modifier.fillMaxWidth());Text("Preparing / uploading clip")}
+                if(errorMsg!=null&&uploadId.isNotBlank()&&!publishing)TextButton(onClick={val previous=uploadId;scope.launch{try{viewModel.socialRepo.abandonManagedVideo(previous);uploadId="";errorMsg=null}catch(e:CancellationException){throw e}catch(_:Exception){viewModel.showToast("Could not clear old draft")}}}){Text("Reset video upload")}
+            }
+
             if (mediaItems.isEmpty() && selectedVideoUri == null) {
-                Text("Choose at least one photo to share a post.",
+                Text("Choose at least one photo or video to share a post.",
                     style = MaterialTheme.typography.bodySmall, color = SoftLoveSecondaryText)
             }
 
