@@ -137,7 +137,10 @@ data class Post(
     val thumbnailUrl: String = "",
     val taggedUserIds: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val repostCount: Long = 0L,
+    val audioTitle: String = "",
+    val audioArtist: String = ""
 )
 
 @Keep

@@ -67,15 +67,32 @@ class ProfileRepository(private val db:FirebaseFirestore){
         return combine(readPosts(base.whereEqualTo("audience","public")),readPosts(base.whereEqualTo("authorId",viewer))){a,b->(a+b).distinctBy{it.id}}
     }
     fun repostIds(uid:String):Flow<Set<String>?> = user(uid).collection("reposts").snapshots().map{it.documents.map{d->d.id}.toSet() as Set<String>?}.catch{if(it is CancellationException)throw it;emit(null)}
-    suspend fun toggleRepost(uid:String,post:Post):Result<Unit> = safe{
+    /** Explicit desired state makes retries and concurrent taps idempotent. */
+    suspend fun setRepost(uid:String,post:Post,desired:Boolean):Result<Unit> = safe{
         require(PostLinks.validId(post.id)&&post.audience=="public"){"Only public posts can be reposted."}
         val mark=user(uid).collection("reposts").document(post.id)
         val source=db.collection("posts").document(post.id)
         db.runTransaction{tx->
-            val existing=tx.get(mark);val item=tx.get(source)
-            if(existing.exists())tx.delete(mark)else{check(item.exists()&&item.getString("audience")=="public"){"Post isn't available for reposting."};tx.set(mark,mapOf("createdAt" to FieldValue.serverTimestamp()))}
+            val existing=tx.get(mark)
+            if(existing.exists()==desired)return@runTransaction Unit
+            // Old markers weren't counted: remove them without touching a newer user's count.
+            if(!desired && existing.getBoolean("counted")!=true){
+                tx.delete(mark)
+                return@runTransaction Unit
+            }
+            val item=tx.get(source)
+            check(item.exists()&&item.getString("audience")=="public"){"Post isn't available for reposting."}
+            val count=(item.getLong("repostCount")?:0L).coerceAtLeast(0L)
+            if(desired)tx.set(mark,mapOf("createdAt" to FieldValue.serverTimestamp(),"counted" to true))
+            else tx.delete(mark)
+            tx.update(source,mapOf("repostCount" to (if(desired)count+1L else (count-1L).coerceAtLeast(0L)),"updatedAt" to FieldValue.serverTimestamp()))
             Unit
         }.await()
+    }
+    // Compatibility for existing callers; feed and share sheet pass an explicit desired state.
+    suspend fun toggleRepost(uid:String,post:Post):Result<Unit> = safe {
+        val marker=user(uid).collection("reposts").document(post.id).get().await()
+        setRepost(uid,post,!marker.exists()).getOrThrow()
     }
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun observeReposts(uid:String):Flow<List<Post>> = repostIds(uid).flatMapLatest{ids->

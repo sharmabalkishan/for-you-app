@@ -1017,8 +1017,18 @@ test("Reposts must reference public posts and unique opens require an atomic vie
  await testEnv.withSecurityRulesDisabled(async c=>{const d=c.firestore();for(const [uid,name] of [[ALICE,"alice"],[BOB,"bob"]])await d.doc("directory/"+uid).set({userId:uid,privateProfile:false});
  const post={authorId:ALICE,authorName:"Alice",authorUsername:"alice",caption:"Hi",mediaType:"photo",mediaUrls:["https://example.com/photo.jpg"],audience:"public",likesCount:0,commentsCount:0,createdAt:pastTs(),updatedAt:pastTs()};await d.doc("posts/p1").set(post);await d.doc("posts/p2").set({...post,audience:"private"});
  });
- await assertSucceeds(b.doc("users/"+BOB+"/reposts/p1").set({createdAt:ts}));
- await assertFails(b.doc("users/"+BOB+"/reposts/p2").set({createdAt:ts}));
+ const mark=b.doc("users/"+BOB+"/reposts/p1"), pub=b.doc("posts/p1");
+ await assertFails(mark.set({createdAt:ts,counted:true}));
+ await assertFails(pub.update({repostCount:1,updatedAt:ts}));
+ let repost=b.batch();repost.set(mark,{createdAt:ts,counted:true});repost.update(pub,{repostCount:1,updatedAt:ts});await assertSucceeds(repost.commit());
+ await assertFails(mark.delete());
+ await assertFails(pub.update({repostCount:2,updatedAt:ts}));
+ await assertFails(a.doc("posts/p1").update({repostCount:99,updatedAt:ts}));
+ let bad=b.batch();bad.set(b.doc("users/"+BOB+"/reposts/p2"),{createdAt:ts,counted:true});bad.update(b.doc("posts/p2"),{repostCount:1,updatedAt:ts});await assertFails(bad.commit());
+ repost=b.batch();repost.delete(mark);repost.update(pub,{repostCount:0,updatedAt:ts});await assertSucceeds(repost.commit());
+ // Legacy markers don't own any increment and must remain removable.
+ await testEnv.withSecurityRulesDisabled(async c=>c.firestore().doc("users/"+BOB+"/reposts/p1").set({createdAt:pastTs()}));
+ await assertSucceeds(mark.delete());
  await assertFails(b.doc("posts/p1").update({viewCount:1,updatedAt:ts}));
  let batch=b.batch();batch.set(b.doc("posts/p1/uniqueOpens/"+BOB),{createdAt:ts});batch.update(b.doc("posts/p1"),{viewCount:1,updatedAt:ts});await assertSucceeds(batch.commit());
  await assertFails(a.doc("posts/p1/uniqueOpens/"+BOB).get());

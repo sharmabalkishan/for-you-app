@@ -187,6 +187,8 @@ service cloud.firestore {
         data.commentsCount is int && data.commentsCount >= 0 &&
         (!('shareCount' in data) || (data.shareCount is int && data.shareCount >= 0)) &&
         (!('viewCount' in data) || (data.viewCount is int && data.viewCount >= 0)) &&
+        (!('repostCount' in data) || (data.repostCount is int && data.repostCount >= 0)) &&
+        isOptString(data,'audioTitle',160) && isOptString(data,'audioArtist',160) &&
         (!('commentMutationId' in data) || isValidId(data.commentMutationId)) && validTagIds(data) &&
         isOptString(data, 'authorPhotoUrl', 350000) &&
         isOptString(data, 'location', 120) &&
@@ -470,9 +472,11 @@ service cloud.firestore {
     }
     match /users/{uid}/reposts/{postId} {
       allow get,list: if isSignedIn() && (request.auth.uid==uid || (publicFollowProfile(uid) && followUnblocked(request.auth.uid,uid)));
-      allow create: if isOwner(uid) && isValidId(postId) && incoming().keys().hasOnly(['createdAt']) &&
-        incoming().createdAt==request.time && get(/databases/$(database)/documents/posts/$(postId)).data.audience=='public';
-      allow delete: if isOwner(uid);
+      allow create: if isOwner(uid) && isValidId(postId) && incoming().keys().hasOnly(['createdAt','counted']) &&
+        incoming().createdAt==request.time && incoming().counted==true && repostCounterMoved(postId,true);
+      allow delete: if isOwner(uid) && (existing().get('counted',false)==false ||
+        !exists(/databases/$(database)/documents/posts/$(postId)) ||
+        repostCounterMoved(postId,false));
     }
     // Directional follow graph. Legacy friend documents remain intact.
     function followUnblocked(from, to) {
@@ -664,6 +668,21 @@ service cloud.firestore {
     function decrementCount(n) {
       return n > 0 ? n - 1 : 0;
     }
+    function repostCounterMoved(postId,adding) {
+      let path = /databases/$(database)/documents/posts/$(postId);
+      let before = get(path).data;
+      let after = getAfter(path).data;
+      return before.audience=='public' && after.updatedAt==request.time &&
+        after.get('repostCount',0)==(adding ? before.get('repostCount',0)+1 : decrementCount(before.get('repostCount',0)));
+    }
+    function pairedRepost(postId) {
+      let marker = /databases/$(database)/documents/users/$(request.auth.uid)/reposts/$(postId);
+      return existing().audience=='public' && incoming().updatedAt==request.time &&
+        ((!exists(marker) && existsAfter(marker) && getAfter(marker).data.counted==true &&
+          incoming().repostCount==existing().get('repostCount',0)+1) ||
+         (exists(marker) && get(marker).data.get('counted',false)==true && !existsAfter(marker) &&
+          incoming().repostCount==decrementCount(existing().get('repostCount',0))));
+    }
     function pairedPostLike(postId) {
       let path = /databases/$(database)/documents/posts/$(postId)/likes/$(request.auth.uid);
       return incoming().updatedAt == request.time &&
@@ -701,11 +720,11 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(postId) &&
         incoming().authorId == request.auth.uid &&
         incoming().likesCount == 0 &&
-        incoming().commentsCount == 0 && incoming().get('shareCount',0) == 0 && incoming().get('viewCount',0)==0 &&
+        incoming().commentsCount == 0 && incoming().get('shareCount',0) == 0 && incoming().get('viewCount',0)==0 && incoming().get('repostCount',0)==0 &&
         isValidPost(incoming()) && isValidMediaOnlyPost(incoming()) &&
         isValidTs(incoming().createdAt) && isValidTs(incoming().updatedAt) &&
         incoming().keys().hasAll(['authorId', 'authorName', 'authorUsername', 'caption', 'mediaType', 'audience', 'likesCount', 'commentsCount', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['authorId', 'authorName', 'authorUsername', 'authorPhotoUrl', 'caption', 'mediaUrls', 'mediaType', 'location', 'audience', 'postType', 'category', 'botPost', 'botId', 'dailyKey', 'likesCount', 'commentsCount', 'shareCount','viewCount','taggedUserIds', 'createdAt', 'updatedAt']);
+        incoming().keys().hasOnly(['authorId', 'authorName', 'authorUsername', 'authorPhotoUrl', 'caption', 'mediaUrls', 'mediaType', 'location', 'audience', 'postType', 'category', 'botPost', 'botId', 'dailyKey', 'likesCount', 'commentsCount', 'shareCount','viewCount','repostCount','audioTitle','audioArtist','taggedUserIds', 'createdAt', 'updatedAt']);
       allow update: if isSignedIn() && isValidId(postId) &&
         isValidPost(incoming()) &&
         incoming().authorId == existing().authorId &&
@@ -718,6 +737,7 @@ service cloud.firestore {
           (postAudience(existing(),request.auth.uid) && isValidId(incoming().get('commentMutationId','')) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount','commentMutationId','updatedAt']) && pairedPostComment(postId)) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['viewCount','updatedAt']) && existing().audience=='public' && existing().authorId!=request.auth.uid && incoming().viewCount==existing().get('viewCount',0)+1 && !exists(/databases/$(database)/documents/posts/$(postId)/uniqueOpens/$(request.auth.uid)) && existsAfter(/databases/$(database)/documents/posts/$(postId)/uniqueOpens/$(request.auth.uid))) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['repostCount','updatedAt']) && pairedRepost(postId)) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['shareCount', 'updatedAt']) &&
             existing().audience != 'private' && postAudience(existing(),request.auth.uid) && incoming().shareCount == existing().get('shareCount',0) + 1 &&
             !exists(/databases/$(database)/documents/posts/$(postId)/shares/$(request.auth.uid)) &&
