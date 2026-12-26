@@ -134,6 +134,7 @@ data class Post(
     val commentsCount: Long = 0L,
     val shareCount: Long = 0L,
     val viewCount: Long = 0L,
+    val thumbnailUrl: String = "",
     val taggedUserIds: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null

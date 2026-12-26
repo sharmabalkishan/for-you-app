@@ -137,7 +137,7 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
                 }
                 if(own){
                     Surface(shape=RoundedCornerShape(16.dp),color=ProfileTint,modifier=Modifier.fillMaxWidth().clickable(onClick=actions.onDashboard)){
-                        Row(Modifier.padding(13.dp),verticalAlignment=Alignment.CenterVertically){Icon(Icons.Filled.BarChart,null,tint=ProfileAccent);Spacer(Modifier.width(9.dp));Column(Modifier.weight(1f)){Text("Your dashboard",fontWeight=FontWeight.SemiBold,color=ProfileInk);Text("Post opens & engagement",style=MaterialTheme.typography.labelMedium,color=ProfileAccent)};Icon(Icons.Filled.ChevronRight,"Open dashboard",tint=ProfileAccent)}
+                        Row(Modifier.padding(13.dp),verticalAlignment=Alignment.CenterVertically){Icon(Icons.Filled.BarChart,null,tint=ProfileAccent);Spacer(Modifier.width(9.dp));Column(Modifier.weight(1f)){Text("Your dashboard",fontWeight=FontWeight.SemiBold,color=ProfileInk);Text("Views, reach & engagement",style=MaterialTheme.typography.labelMedium,color=ProfileAccent)};Icon(Icons.Filled.ChevronRight,"Open dashboard",tint=ProfileAccent)}
                     }
                     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         Button(onClick=actions.onEdit,modifier=Modifier.weight(1f).testTag("edit_profile_button"),colors=ButtonDefaults.buttonColors(containerColor=ProfileAccent),shape=RoundedCornerShape(12.dp)){Text("Edit profile")}
@@ -174,7 +174,7 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
 @Composable internal fun ProfileMediaTile(post:Post,onOpen:()->Unit){
     Box(Modifier.aspectRatio(1f).background(Color(0xFF473B48)).clickable(onClick=onOpen)){
         if(post.mediaType!="video"&&post.mediaUrls.isNotEmpty())MediaImage(post.mediaUrls.first(),post.caption,Modifier.fillMaxSize())
-        else Icon(Icons.Filled.PlayCircleOutline,"Video clip",tint=Color.White,modifier=Modifier.align(Alignment.Center).size(32.dp))
+        else ProfileVideoThumbnail(post, Modifier.fillMaxSize())
         if(post.mediaType=="video"||post.mediaUrls.size>1)Icon(if(post.mediaType=="video")Icons.Filled.PlayArrow else Icons.Filled.Collections,"Media type",tint=Color.White,modifier=Modifier.align(Alignment.TopEnd).padding(5.dp).size(19.dp))
         if(post.viewCount>0)Text("${post.viewCount} opens",color=Color.White,style=MaterialTheme.typography.labelSmall,modifier=Modifier.align(Alignment.BottomStart).background(Color.Black.copy(alpha=.55f)).padding(4.dp))
     }
