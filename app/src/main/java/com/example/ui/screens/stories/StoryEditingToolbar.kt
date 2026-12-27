@@ -17,7 +17,7 @@ import com.example.core.StoryEditorPolicy
     onSelect: (String) -> Unit, onStickers: () -> Unit
 ) {
     val labels = mapOf("text" to "Aa", "draw" to "Draw", "tone" to "Tones",
-        "trim" to "Trim", "media" to "Media", "privacy" to "Privacy")
+        "trim" to "Trim", "sound" to "Sound", "media" to "Media", "privacy" to "Privacy")
     val colors = FilterChipDefaults.filterChipColors(
         containerColor = Color(0xFF30313B), labelColor = Color.White,
         selectedContainerColor = Color(0xFFFFB5CE), selectedLabelColor = Color(0xFF23151C)

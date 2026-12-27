@@ -1,6 +1,7 @@
 package com.example.ui.screens.stories
 
 import android.net.Uri
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -67,6 +68,19 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
         durationRead=true
     }
     val trimWindow=com.example.core.StoryClipTrim.window(videoDuration,trimStart,trimLength)
+    var audioMode by rememberSaveable(selected,video){mutableStateOf(ReelAudioMode.ORIGINAL)}
+    var audioUri by rememberSaveable(selected,video){mutableStateOf("")}
+    var audioStart by rememberSaveable(selected,video){mutableLongStateOf(0L)}
+    var audioGain by rememberSaveable(selected,video){mutableFloatStateOf(1f)}
+    var audioDuration by remember(audioUri){mutableLongStateOf(0L)}
+    var audioRead by remember(audioUri){mutableStateOf(false)}
+    LaunchedEffect(audioUri){
+        if(audioUri.isNotBlank())audioDuration=withContext(Dispatchers.IO){
+            val r=MediaMetadataRetriever();try{r.setDataSource(ctx,Uri.parse(audioUri));if(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO).equals("yes",true))r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L else 0L}catch(_:Exception){0L}finally{r.release()}
+        }
+        audioRead=true
+    }
+    val audioWindow=ReelEditPolicy.audioWindow(audioDuration,audioStart,trimWindow.second-trimWindow.first)
     LaunchedEffect(selected,video,trimWindow.first){if(video&&selected.isNotBlank()){kotlinx.coroutines.delay(120);thumbnail=withContext(Dispatchers.IO){
         val r=MediaMetadataRetriever()
         try{r.setDataSource(ctx,Uri.parse(selected));if(android.os.Build.VERSION.SDK_INT>=27)r.getScaledFrameAtTime(trimWindow.first*1000L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,360,640)else r.getFrameAtTime(trimWindow.first*1000L)}
@@ -82,6 +96,9 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
     var textColor by rememberSaveable { mutableIntStateOf(android.graphics.Color.WHITE) }; var pill by rememberSaveable { mutableStateOf(true) }
     var font by rememberSaveable { mutableIntStateOf(0) }; var alignment by rememberSaveable { mutableIntStateOf(1) }
     var draft by rememberSaveable { mutableStateOf("") }
+    val audioPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null){try{ctx.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}catch(_:SecurityException){};audioUri=uri.toString();audioStart=0L;audioMode=ReelAudioMode.REPLACE;draft=""}
+    }
     var panel by rememberSaveable { mutableStateOf(StoryEditorPolicy.initialPanel(initialText,initialUri.isNotBlank(),repostId.isNotBlank())) }
     var tone by rememberSaveable { mutableIntStateOf(initialTone.coerceIn(0,3)) }
     val strokes=remember{mutableStateListOf<StoryStroke>()}
@@ -139,11 +156,15 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
         val content=if(text.isNotBlank())text else if(repostId.isNotBlank())"Shared story" else ""
         val overlays=layers+if(content.isBlank())emptyList() else listOf(currentOverlay().copy(text=content))
         return if(video&&uri!=null){
-            try{StoryMediaProcessor.video(ctx,uri,fill,hd,overlays,strokes.toList(),tone,trimStart,trimLength)}
-            catch(e:CancellationException){throw e}catch(e:Exception){if(!hd)throw e;stage="Retrying at 720p";hd=false;StoryMediaProcessor.video(ctx,uri,fill,false,overlays,strokes.toList(),tone,trimStart,trimLength)}
+            val replacement=if(audioMode==ReelAudioMode.REPLACE){require(audioWindow!=null){"Choose an audio segment long enough for your clip"};Uri.parse(audioUri)}else null
+            val originalGain=if(audioMode==ReelAudioMode.ORIGINAL)audioGain else 0f
+            suspend fun export(quality:Boolean)=StoryMediaProcessor.video(ctx,uri,fill,quality,overlays,strokes.toList(),tone,trimStart,trimLength,
+                originalAudioGain=originalGain,replacementAudio=replacement,replacementAudioStartMs=audioWindow?.first?:0L,replacementAudioGain=audioGain)
+            try{export(hd)}
+            catch(e:CancellationException){throw e}catch(e:Exception){if(!hd)throw e;stage="Retrying at 720p";hd=false;export(false)}
         }else StoryMediaProcessor.photo(ctx,uri,fill,overlays,palette.first.toArgb() to palette.second.toArgb(),zoom,dx,dy,hd,strokes.toList(),tone)
     }
-    fun valid()=(!video || (selected.isNotBlank() && durationRead && videoDuration>0L)) && (selected.isNotBlank()||text.isNotBlank()||layers.isNotEmpty()||strokes.isNotEmpty()||repostId.isNotBlank()||interactive!=null)
+    fun valid()=(!video || (selected.isNotBlank() && durationRead && videoDuration>0L && (audioMode!=ReelAudioMode.REPLACE||audioWindow!=null))) && (selected.isNotBlank()||text.isNotBlank()||layers.isNotEmpty()||strokes.isNotEmpty()||repostId.isNotBlank()||interactive!=null)
     fun saveEdited(){
         if(busy||!valid()){error="Choose media or add text first.";return}
         busy=true;stage="Saving edited media";progress=0f;error="";saved=""
@@ -170,7 +191,7 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
         }
     }
     androidx.activity.compose.BackHandler(enabled=busy||panel.isNotBlank()){if(!busy)panel=""}
-    LaunchedEffect(video,panel){if(panel=="trim"&&!video)panel=""}
+    LaunchedEffect(video,panel){if(panel.isNotBlank()&&panel !in StoryEditorPolicy.panels(video))panel=""}
     Column(Modifier.fillMaxSize().background(Color(0xFF191A20)).imePadding(),verticalArrangement=Arrangement.spacedBy(2.dp)) {
         Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
             TextButton(onClick={if(panel.isNotBlank())panel="" else onBack()},enabled=!busy,colors=ButtonDefaults.textButtonColors(contentColor=Color.White),modifier=Modifier.testTag("story_editor_back")){Text(if(panel.isNotBlank())"Done" else "Close")}
@@ -186,7 +207,7 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
                 AsyncImage(model=Uri.parse(selected),contentDescription="Selected media",colorFilter=storyToneFilter(tone),contentScale=if(fill) ContentScale.Crop else ContentScale.Fit,modifier=Modifier.fillMaxSize().graphicsLayer { scaleX=zoom;scaleY=zoom;translationX=dx*size.width;translationY=dy*size.height }.pointerInput(busy){detectTransformGestures { _,pan,z,_ -> if(!busy){zoom=(zoom*z).coerceIn(1f,3f);dx=(dx+pan.x/size.width).coerceIn(-.5f,.5f);dy=(dy+pan.y/size.height).coerceIn(-.5f,.5f);draft=""} }})
             }
             if(video&&selected.isNotBlank()) {
-                if(trimWindow.second>trimWindow.first) StoryVideoPreview(selected,trimWindow.first,trimWindow.second,fill,tone,busy,panel!="draw",thumbnail,Modifier.fillMaxSize())
+                if(trimWindow.second>trimWindow.first) StoryVideoPreview(selected,trimWindow.first,trimWindow.second,fill,tone,busy,panel!="draw",thumbnail,Modifier.fillMaxSize(),originalAudio=audioMode==ReelAudioMode.ORIGINAL,gain=audioGain)
                 else Box(Modifier.fillMaxSize().background(Color.Black),contentAlignment=Alignment.Center){
                     if(!durationRead) CircularProgressIndicator(color=Color.White)
                     else Text("Cannot read clip length. Choose another video from Media.",color=Color.White,modifier=Modifier.padding(16.dp))
@@ -250,6 +271,30 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
                 Text("Selected segment only · maximum 15 seconds. Lower quality is used if HD export fails.",style=MaterialTheme.typography.bodySmall)
             }else Text(if(durationRead) "Cannot read video duration. Choose another clip." else "Reading video duration…",style=MaterialTheme.typography.bodySmall)
         }
+                if(panel=="sound"&&video){
+                    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                        listOf(ReelAudioMode.ORIGINAL to "Original",ReelAudioMode.MUTED to "Mute",ReelAudioMode.REPLACE to "Replace").forEach{(mode,label)->
+                            FilterChip(selected=audioMode==mode,onClick={audioMode=mode;draft=""},enabled=!busy,label={Text(label)})
+                        }
+                    }
+                    if(audioMode==ReelAudioMode.REPLACE){
+                        OutlinedButton(onClick={audioPicker.launch(arrayOf("audio/*"))},enabled=!busy,modifier=Modifier.fillMaxWidth()){Text(if(audioUri.isBlank())"Choose audio file" else "Change audio")}
+                        Text("Select audio you own or have permission to share. Replaces original sound in the exported story.",style=MaterialTheme.typography.bodySmall)
+                        if(audioUri.isNotBlank()){
+                            if(audioWindow==null)Text(if(!audioRead)"Reading audio…" else "Audio needs to be at least as long as the selected clip.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+                            else{
+                                Text("Start at "+String.format(java.util.Locale.US,"%.1fs",audioWindow.first/1000.0))
+                                val maxAudioStart=audioDuration-(trimWindow.second-trimWindow.first)
+                                if(maxAudioStart>0)Slider(audioWindow.first.toFloat(),{audioStart=it.toLong();draft=""},valueRange=0f..maxAudioStart.toFloat(),enabled=!busy)
+                                Text("Video preview is silent in Replace mode; Save exports the selected soundtrack.",style=MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    if(audioMode!=ReelAudioMode.MUTED){
+                        Text("Volume · "+(audioGain*100).toInt()+"%")
+                        Slider(audioGain,{audioGain=it;draft=""},valueRange=0f..1f,enabled=!busy)
+                    }
+                }
                 if(panel=="media"){
         Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
             OutlinedButton(onClick={picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))},enabled=!busy){Text("Gallery")}

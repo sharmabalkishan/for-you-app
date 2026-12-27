@@ -4,7 +4,7 @@ package com.example.core
 object StoryEditorPolicy {
     private val basePanels = listOf("text", "draw", "tone", "media", "privacy")
     fun panels(video: Boolean): List<String> =
-        if (video) listOf("text", "draw", "tone", "trim", "media", "privacy") else basePanels
+        if (video) listOf("text", "draw", "tone", "trim", "sound", "media", "privacy") else basePanels
     fun initialPanel(textMode: Boolean, hasMedia: Boolean, repost: Boolean): String =
         when {
             textMode -> "text"
@@ -18,6 +18,7 @@ object StoryEditorPolicy {
         "draw" -> "Drawing"
         "tone" -> "Color effects"
         "trim" -> "Clip trim"
+        "sound" -> "Soundtrack"
         "media" -> "Media & quality"
         "privacy" -> "Audience & privacy"
         else -> "Edit"

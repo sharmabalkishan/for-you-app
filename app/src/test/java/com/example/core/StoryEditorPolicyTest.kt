@@ -13,6 +13,8 @@ class StoryEditorPolicyTest {
     @Test fun trimOnlyAppliesToVideo() {
         assertFalse("trim" in StoryEditorPolicy.panels(false))
         assertTrue("trim" in StoryEditorPolicy.panels(true))
+        assertFalse("sound" in StoryEditorPolicy.panels(false))
+        assertTrue("sound" in StoryEditorPolicy.panels(true))
         assertEquals("",StoryEditorPolicy.toggle("draw","trim",false))
         assertEquals("trim",StoryEditorPolicy.toggle("draw","trim",true))
     }
