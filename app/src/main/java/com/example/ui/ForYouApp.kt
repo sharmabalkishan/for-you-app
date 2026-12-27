@@ -1,13 +1,8 @@
 package com.example.ui
 
-import android.Manifest
 import android.app.Application
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -57,7 +52,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -450,17 +444,11 @@ private fun ForYouMainShell(
     val backStack = rememberSaveable(me.userId, saver=overlayStackSaver) { mutableStateListOf<AppOverlay>() }
     val chatStateHolder = rememberSaveableStateHolder()
 
-    val notifPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { /* Gracefully continue regardless of grant */ }
-
+    LaunchedEffect(me.userId) {
+        ForYouMessagingService.syncFcmToken(context)
+    }
     LaunchedEffect(me.userId) {
         viewModel.ensureDailyBotShayari(me)
-        ForYouMessagingService.syncFcmToken(context)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-            if (!granted) notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
         viewModel.checkAndPlayScheduledGreeting(me)
     }
 

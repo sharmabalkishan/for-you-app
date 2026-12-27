@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 import com.example.core.OperationType
+import com.example.core.ChatPushWork
+import com.google.firebase.FirebaseApp
 import com.example.core.handleFirestoreError
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatThread
@@ -20,16 +22,10 @@ import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 import java.util.UUID
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 
 class ChatRepository(
     private val db: FirebaseFirestore,
@@ -178,7 +174,7 @@ class ChatRepository(
                 else -> text.take(120)
             }
             // Stable message ID + atomic message/preview/counter: a retry can't double-increment unread.
-            val committed=db.runTransaction{tx->
+            db.runTransaction{tx->
                 val thread=tx.get(chatRef)
                 val previous=tx.get(msgRef)
                 val members=thread.get("participantUids") as? List<*>
@@ -197,12 +193,9 @@ class ChatRepository(
                 true
             }.await()
 
-            // Push delivery is best-effort and only attempted for a new committed message.
-            try {
-                if(committed)sendPushNotification(chatId, msgRef.id)
-            } catch (e: CancellationException){throw e} catch (_: Exception) {
-                // The Firestore message remains sent; push can be retried independently.
-            }
+            // Transport work survives leaving the chat; the existing message transaction is the receipt.
+            // The relay independently deduplicates by message path and token.
+            scheduleChatPush(uid,chatId,msgRef.id)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -242,7 +235,7 @@ class ChatRepository(
                 "unreadBy" to FieldValue.arrayUnion(otherUid), "unreadCounts.$otherUid" to FieldValue.increment(1L),
                 "updatedAt" to FieldValue.serverTimestamp()))
             batch.commit().await()
-            try { sendPushNotification(chatId, message.id) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            scheduleChatPush(uid,chatId,message.id)
             Result.success(Unit)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { handleFirestoreError(e, OperationType.CREATE, "chats/$chatId/messages"); Result.failure(e) }
@@ -261,7 +254,7 @@ class ChatRepository(
             val message=chatRef.collection("messages").document(clientMessageId)
             val type=if(reply)"story_reply" else "story_share"
             val preview=if(reply)"Replied to your story" else "Shared a story"
-            val committed=db.runTransaction{tx->
+            db.runTransaction{tx->
                 val thread=tx.get(chatRef)
                 if(thread.exists()){
                     check((thread.get("participantUids") as? List<*>)?.toSet()==setOf(uid,otherUid)){"Chat unavailable"}
@@ -296,45 +289,15 @@ class ChatRepository(
                 tx.set(message,payload)
                 true
             }.await()
-            // Push transport is best-effort, not the Firestore delivery receipt.
-            // In the account controller it runs independently of the UI send state.
-            if(committed){
-                if(notificationScope!=null)notificationScope.launch{
-                    try{if(auth.currentUser?.uid==uid)sendPushNotification(chatId,message.id)}
-                    catch(e:CancellationException){throw e}catch(_:Exception){}
-                }else try{sendPushNotification(chatId,message.id)}catch(e:CancellationException){throw e}catch(_:Exception){}
-            }
+            scheduleChatPush(uid,chatId,message.id)
             Result.success(Unit)
         }catch(e:CancellationException){throw e}catch(e:Exception){
             Result.failure(e)
         }
     }
 
-    private suspend fun sendPushNotification(chatId: String, messageId: String) {
-        val user = auth.currentUser ?: return
-        val idToken = user.getIdToken(false).await().token ?: return
-        withContext(Dispatchers.IO) {
-            val connection = (URL("https://jazewxhaendzxqqnnxyb.supabase.co/functions/v1/send-chat-push")
-                .openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 8_000
-                readTimeout = 8_000
-                doOutput = true
-                setRequestProperty("Authorization", "Bearer $idToken")
-                setRequestProperty("Content-Type", "application/json")
-            }
-            try {
-                val body = JSONObject()
-                    .put("chatId", chatId)
-                    .put("messageId", messageId)
-                    .toString()
-                connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                val stream = if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream
-                stream?.use { input -> while (input.read() != -1) { /* drain response */ } }
-            } finally {
-                connection.disconnect()
-            }
-        }
+    private fun scheduleChatPush(uid:String,chatId:String,messageId:String){
+        runCatching { ChatPushWork.enqueueMessage(FirebaseApp.getInstance().applicationContext,uid,chatId,messageId) }
     }
 
     suspend fun markChatRead(chat: ChatThread, shareReadReceipt: Boolean = false): Result<Unit> {

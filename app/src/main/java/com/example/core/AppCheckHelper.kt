@@ -22,7 +22,11 @@ fun getAppCheckDebugSecret(context: Context): String? {
     ).getString(DEBUG_SECRET_KEY, null)
 }
 
+private var appCheckConfigured = false
+
+@Synchronized
 fun configureAppCheck(context: Context) {
+    if (appCheckConfigured) return
     try {
         if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
@@ -36,6 +40,7 @@ fun configureAppCheck(context: Context) {
             FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                 DebugAppCheckProviderFactory.getInstance()
             )
+            appCheckConfigured = true
             Log.d(TAG, "DebugAppCheckProviderFactory installed.")
         } else {
             val resId = context.resources.getIdentifier(
@@ -49,6 +54,7 @@ fun configureAppCheck(context: Context) {
                     FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                         RecaptchaAppCheckProviderFactory.getInstance(siteKey)
                     )
+                    appCheckConfigured = true
                     Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
                 } else {
                     Log.w(TAG, "recaptcha_site_key is blank or pending publish.")

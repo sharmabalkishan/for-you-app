@@ -49,3 +49,5 @@ jobs:
       - run: deno check supabase/functions/story-media-v2/index.ts
       - run: deno test supabase/functions/story-media-v2/carousel-policy.test.ts supabase/functions/story-media-v2/carousel-handler.test.ts
       - run: deno check supabase/functions/send-chat-push/index.ts
+      - run: deno check supabase/functions/poll-legacy-chat-push/index.ts
+      - run: deno test supabase/functions/_shared/chat-push-policy.test.ts

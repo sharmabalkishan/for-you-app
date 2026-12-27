@@ -136,6 +136,7 @@ dependencies {
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.auth)
   implementation(libs.firebase.messaging)
+  implementation("androidx.work:work-runtime-ktx:2.11.2")
   implementation(libs.webrtc)
   implementation("androidx.media3:media3-transformer:1.8.0")
   implementation("androidx.media3:media3-effect:1.8.0")

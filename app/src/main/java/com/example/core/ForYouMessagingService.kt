@@ -13,15 +13,8 @@ import com.example.MainActivity
 import com.example.R
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
 
 /**
  * Handles incoming Firebase Cloud Messaging (FCM) notifications for chat messages and social updates.
@@ -33,10 +26,8 @@ class ForYouMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
         super.onNewToken(token)
         Log.d(TAG, "FCM token refreshed")
-        val ctx = applicationContext
-        CoroutineScope(Dispatchers.IO).launch {
-            persistTokenToUser(ctx, token)
-        }
+        val uid = Firebase.auth.currentUser?.uid ?: return
+        ChatPushWork.enqueueToken(applicationContext, uid, force = true, tokenChanged = true)
     }
 
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
@@ -60,7 +51,6 @@ class ForYouMessagingService : FirebaseMessagingService() {
 
         val uid = Firebase.auth.currentUser?.uid ?: return
         if (data["type"] != "chat_message") return
-        if (!data["recipientId"].isNullOrBlank() && data["recipientId"] != uid) return
         if (!getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("enabled_$uid", true)) return
         if (!androidx.core.app.NotificationManagerCompat.from(this).areNotificationsEnabled()) return
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -69,8 +59,8 @@ class ForYouMessagingService : FirebaseMessagingService() {
         val chatId = data["chatId"].orEmpty()
         val otherUid = data["senderId"].orEmpty()
         val messageId = data["messageId"].orEmpty()
-        if (!chatId.matches(Regex("[A-Za-z0-9_-]{1,260}")) || !PostLinks.validId(otherUid) ||
-            !PostLinks.validId(messageId) || otherUid == uid) return
+        if (!ChatPushPolicy.acceptsRecipient(uid, otherUid, chatId, data["recipientId"], messageId)) return
+        if (!isMessageChannelEnabled(this)) return
         showChatMessageNotification(chatId, otherUid, messageId, title, body, uid)
     }
 
@@ -108,7 +98,21 @@ class ForYouMessagingService : FirebaseMessagingService() {
             .build()
 
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(notifId, notification)
+        synchronized(receiptLock) {
+            if (Firebase.auth.currentUser?.uid != recipientId ||
+                !getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("enabled_$recipientId", true) ||
+                !isMessageChannelEnabled(this)) return
+            val receipts = getSharedPreferences("chat_push_receipts", Context.MODE_PRIVATE)
+            val recent = receipts.getString("recent", "").orEmpty().split('\n').filter { it.isNotBlank() }.takeLast(512)
+            val key = ChatPushPolicy.key(recipientId, chatId, messageId)
+            if (key in recent) return
+            try {
+                nm.notify("chat:$recipientId", notifId, notification)
+                receipts.edit().putString("recent", (recent + key).takeLast(512).joinToString("\n")).apply()
+            } catch (_: SecurityException) {
+                Log.w(TAG, "Message notification permission unavailable")
+            }
+        }
     }
 
     private fun showIncomingCallNotification(
@@ -176,6 +180,21 @@ class ForYouMessagingService : FirebaseMessagingService() {
         const val EXTRA_CALL_ID = "call_id"
         const val EXTRA_NOTIFICATION_RECIPIENT = "notification_recipient"
         private const val PREFS = "chat_notification_preferences"
+        private val receiptLock = Any()
+        fun isMessageChannelEnabled(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < 26) return true
+            ensureChannels(context)
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            return manager.getNotificationChannel(CHANNEL_MESSAGES)?.importance != NotificationManager.IMPORTANCE_NONE
+        }
+
+        fun clearOtherChatNotifications(context: Context, uid: String?) {
+            synchronized(receiptLock) {
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                manager.activeNotifications.filter { it.tag?.startsWith("chat:") == true && it.tag != "chat:$uid" }
+                    .forEach { manager.cancel(it.tag, it.id) }
+            }
+        }
         fun cacheChatPreference(context: Context, uid: String, enabled: Boolean) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("enabled_$uid", enabled).apply()
         }
@@ -220,30 +239,7 @@ class ForYouMessagingService : FirebaseMessagingService() {
         }
 
         suspend fun syncFcmToken(context: Context) {
-            try {
-                val token = FirebaseMessaging.getInstance().token.await()
-                persistTokenToUser(context, token)
-            } catch (e: Exception) {
-                Log.d(TAG, "FCM token sync deferred: ${e.message}")
-            }
-        }
-
-        private suspend fun persistTokenToUser(context: Context, token: String) {
-            val uid = Firebase.auth.currentUser?.uid ?: return
-            if (token.isBlank()) return
-            try {
-                val dbId = context.getString(R.string.firestore_database_id)
-                val db = if (dbId.isBlank() || dbId == "(default)") FirebaseFirestore.getInstance() else FirebaseFirestore.getInstance(dbId)
-                db.collection("users").document(uid)
-                    .update(
-                        mapOf(
-                            "fcmToken" to token,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
-            } catch (e: Exception) {
-                Log.d(TAG, "Unable to persist FCM token yet: ${e.message}")
-            }
+            Firebase.auth.currentUser?.uid?.let { ChatPushWork.enqueueToken(context, it) }
         }
     }
 }

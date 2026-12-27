@@ -1,3 +1,4 @@
+import { classifyFcm } from "../_shared/chat-push-policy.ts";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { importPKCS8, createRemoteJWKSet, jwtVerify, SignJWT } from "https://deno.land/x/jose@v5.9.6/index.ts";
@@ -76,14 +77,9 @@ async function sendDataPush(accessToken: string, deviceToken: string, data: Reco
     }),
   });
   const fcmData = await fcmRes.json().catch(() => ({}));
-  if (fcmRes.ok) return "sent";
-  const code = fcmData?.error?.status;
-  if (fcmRes.status === 400 && (code === "UNREGISTERED" || code === "INVALID_ARGUMENT")) return "invalid_token";
-  console.error("FCM delivery failed", fcmRes.status, code ?? "unknown");
-  if (fcmRes.status === 429 || fcmRes.status >= 500 || fcmRes.status === 401 || fcmRes.status === 403) {
-    throw new Error(`FCM delivery failed (${fcmRes.status})`);
-  }
-  return "invalid_token";
+  const result = classifyFcm(fcmRes.ok, fcmRes.status, fcmData);
+  if (result === "retry") throw new Error(`FCM delivery failed (${fcmRes.status})`);
+  return result;
 }
 
 Deno.serve(async (req: Request) => {
@@ -94,11 +90,21 @@ Deno.serve(async (req: Request) => {
     const match = authHeader.match(/^Bearer\s+(.+)$/i);
     if (!match) return response(401, { error: "Firebase ID token required" });
 
-    const { payload } = await jwtVerify(match[1], GOOGLE_JWKS, {
-      issuer: FIREBASE_ISSUER,
-      audience: PROJECT_ID,
-    });
-    const uid = typeof payload.sub === "string" ? payload.sub : "";
+    let uid: string;
+    try {
+      const { payload } = await jwtVerify(match[1], GOOGLE_JWKS, {
+        issuer: FIREBASE_ISSUER,
+        audience: PROJECT_ID,
+      });
+      uid = typeof payload.sub === "string" ? payload.sub : "";
+    } catch (error) {
+      // Only known token validation failures are 401; key fetch outages must remain retryable.
+      const code = (error as { code?: string })?.code;
+      if (code && ["ERR_JWT_EXPIRED", "ERR_JWT_CLAIM_VALIDATION_FAILED", "ERR_JWT_INVALID", "ERR_JWS_INVALID", "ERR_JWS_SIGNATURE_VERIFICATION_FAILED", "ERR_JOSE_ALG_NOT_ALLOWED", "ERR_JWKS_NO_MATCHING_KEY"].includes(code)) {
+        return response(401, { error: "Invalid Firebase ID token" });
+      }
+      throw error;
+    }
     if (!uid) return response(401, { error: "Invalid Firebase user" });
 
     const body = await req.json();

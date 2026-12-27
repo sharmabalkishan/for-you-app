@@ -539,10 +539,21 @@ private fun PrivacyNotificationContent(viewModel: MainViewModel, me: UserProfile
     var pending by remember(me.userId) { mutableStateOf(mapOf<String, Boolean>()) }
     fun deviceEnabled(): Boolean = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
     var allowed by remember { mutableStateOf(deviceEnabled()) }
+    var channelEnabled by remember { mutableStateOf(com.example.core.ForYouMessagingService.isMessageChannelEnabled(context)) }
+    var registration by remember(me.userId) { mutableStateOf(com.example.core.ChatPushWork.registrationStatus(context, me.userId)) }
+    LaunchedEffect(me.userId, notificationsPage) {
+        if (notificationsPage) while (true) {
+            registration = com.example.core.ChatPushWork.registrationStatus(context, me.userId)
+            kotlinx.coroutines.delay(2_000)
+        }
+    }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed = deviceEnabled() }
     androidx.compose.runtime.DisposableEffect(lifecycle, context) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) allowed = deviceEnabled()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                allowed = deviceEnabled()
+                channelEnabled = com.example.core.ForYouMessagingService.isMessageChannelEnabled(context)
+            }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
@@ -574,6 +585,12 @@ private fun PrivacyNotificationContent(viewModel: MainViewModel, me: UserProfile
                 "newPosts" !in pending)
             HorizontalDivider()
             Text(if (allowed) "Android notifications: allowed" else "Android notifications: disabled", style = MaterialTheme.typography.titleMedium)
+            Text(if (channelEnabled) "Message channel: enabled" else "Message channel: disabled in Android settings")
+            Text(registration, style = MaterialTheme.typography.bodyMedium)
+            OutlinedButton(onClick = {
+                com.example.core.ChatPushWork.enqueueToken(context, me.userId, force = true)
+                registration = com.example.core.ChatPushWork.registrationStatus(context, me.userId)
+            }) { Text("Retry registration") }
             if (!allowed && android.os.Build.VERSION.SDK_INT >= 33) {
                 OutlinedButton(onClick = { permissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow notifications") }
             }

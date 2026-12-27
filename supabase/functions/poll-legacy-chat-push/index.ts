@@ -1,3 +1,4 @@
+import { classifyFcm, legacyEligible } from "../_shared/chat-push-policy.ts";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { importPKCS8, SignJWT } from "https://deno.land/x/jose@v5.9.6/index.ts";
@@ -126,14 +127,9 @@ async function sendDataPush(accessToken: string, deviceToken: string, data: Reco
     body: JSON.stringify({ message: { token: deviceToken, data, android: { priority: "HIGH", ttl: "86400s" } } }),
   });
   const payload = await response.json().catch(() => ({}));
-  if (response.ok) return "sent";
-  const code = payload?.error?.status;
-  if (response.status === 400 && (code === "UNREGISTERED" || code === "INVALID_ARGUMENT")) return "invalid_token";
-  console.error("FCM delivery failed", response.status, code ?? "unknown");
-  if (response.status === 429 || response.status >= 500 || response.status === 401 || response.status === 403) {
-    throw new Error(`Temporary FCM delivery failure (${response.status})`);
-  }
-  return "invalid_token";
+  const result = classifyFcm(response.ok, response.status, payload);
+  if (result === "retry") throw new Error(`FCM delivery failed (${response.status})`);
+  return result;
 }
 
 Deno.serve(async (req: Request) => {
@@ -257,7 +253,7 @@ Deno.serve(async (req: Request) => {
 
             const senderId = str(mf.senderId);
             const receiverId = str(mf.receiverId);
-            if (!senderId || !receiverId || senderId === receiverId ||
+            if (!/^[A-Za-z0-9_-]{1,128}$/.test(senderId) || !/^[A-Za-z0-9_-]{1,128}$/.test(receiverId) || senderId === receiverId ||
                 !participants.includes(senderId) || !participants.includes(receiverId) ||
                 strings(chatFields.mutedBy).includes(receiverId) || strings(mf.readBy).includes(receiverId)) {
               await advance(createdAt, docName);
@@ -270,6 +266,22 @@ Deno.serve(async (req: Request) => {
               getCachedDoc(`users/${senderId}`),
             ]);
             const recipientFields = fields(recipient);
+            if (!recipient || recipientFields.notificationsEnabled?.booleanValue === false) {
+              await advance(createdAt, docName);
+              skipped++;
+              continue;
+            }
+            const [recipientBlock, senderBlock, preference] = await Promise.all([
+              getCachedDoc(`users/${receiverId}/blockedUsers/${senderId}`),
+              getCachedDoc(`users/${senderId}/blockedUsers/${receiverId}`),
+              getCachedDoc(`users/${receiverId}/inboxPreferences/${chatId}`),
+            ]);
+            if (!legacyEligible(!!recipient, recipientFields.notificationsEnabled?.booleanValue,
+              !!recipientBlock || !!senderBlock, str(chatFields.status), fields(preference).declinedRequest?.booleanValue === true)) {
+              await advance(createdAt, docName);
+              skipped++;
+              continue;
+            }
             const deviceTokens = [...new Set([
               str(recipientFields.fcmToken),
               ...strings(recipientFields.fcmTokens),
@@ -300,7 +312,7 @@ Deno.serve(async (req: Request) => {
             };
             const body = (messageText || fallback[messageType] || "New message").slice(0, 180);
             const senderFields = fields(sender);
-            const title = (str(senderFields.displayName) || str(senderFields.name) || "For You").slice(0, 80);
+            const title = (str(senderFields.fullName) || str(senderFields.displayName) || str(senderFields.name) || "For You").slice(0, 80);
 
             for (const deviceToken of deviceTokens) {
               const tokenHash = await sha256(deviceToken);
@@ -309,6 +321,7 @@ Deno.serve(async (req: Request) => {
                 chatId,
                 messageId,
                 senderId,
+                recipientId: receiverId,
                 title,
                 body,
                 type: "chat_message",

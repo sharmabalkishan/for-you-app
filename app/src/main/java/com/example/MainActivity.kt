@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
     private val deepLinkState = mutableStateOf<LaunchDeepLink?>(null)
     private val debugTokenState = mutableStateOf<String?>(null)
     private val authStateListener = FirebaseAuth.AuthStateListener { auth ->
+        ForYouMessagingService.clearOtherChatNotifications(applicationContext, auth.currentUser?.uid)
         if (auth.currentUser != null) {
             lifecycleScope.launch(Dispatchers.IO) {
                 ForYouMessagingService.syncFcmToken(applicationContext)
@@ -135,10 +136,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch(Dispatchers.IO) { ForYouMessagingService.syncFcmToken(applicationContext) }
+    }
+
     private fun requestChatNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
+            val prefs = getSharedPreferences("notification_permission_prompt", MODE_PRIVATE)
+            if (prefs.getBoolean("asked", false)) return
+            prefs.edit().putBoolean("asked", true).apply()
             ActivityCompat.requestPermissions(
                 this,
                 arrayOf(Manifest.permission.POST_NOTIFICATIONS),
