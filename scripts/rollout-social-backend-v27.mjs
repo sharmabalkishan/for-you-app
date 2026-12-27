@@ -58,6 +58,18 @@ async function verifyPlan(){
   console.log("Billing API disabled; manually verified owner console Spark / no-cost evidence, 16:25 IST. No API enable or billing change.");
 }
 await verifyPlan();
+// Confirm only the permissions required for the reviewed deployment. Allow IAM propagation
+// after the owner's requested change; never grant permissions or modify IAM from this workflow.
+const requiredPermissions=["datastore.indexes.create","datastore.indexes.get","datastore.indexes.list","firebaserules.rulesets.create","firebaserules.rulesets.get","firebaserules.releases.get","firebaserules.releases.update"];
+let missing=requiredPermissions;
+for(let attempt=0;attempt<9;attempt++){
+  const permissionResult=await must("https://cloudresourcemanager.googleapis.com/v1/projects/"+project+":testIamPermissions","POST",{permissions:requiredPermissions},"check deployment permissions");
+  missing=requiredPermissions.filter(p=>!(permissionResult.permissions??[]).includes(p));
+  if(!missing.length){console.log("Reviewed deployment permissions: all 7 granted");break;}
+  console.log("Missing deployment permissions:",missing.join(","));
+  if(attempt<8)await sleep(10000);
+}
+if(missing.length)throw Error("Required deployment permission still missing; no mutation");
 let before=await live();
 console.log("Before rules SHA256:",before.hash);
 if(![oldHash,newHash].includes(before.hash))throw Error("Live rules changed since audit; stop");
