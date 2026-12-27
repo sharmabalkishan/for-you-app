@@ -1969,3 +1969,29 @@ test("Activity read and clear transactions are recipient-only and leave unrelate
   const post=await assertSucceeds(a.doc("posts/activity_actual").get());
   if(!post.exists)throw new Error("Source post was deleted");
 });
+
+test("Discovery public query and private filters do not authorize another account's markers",async()=>{
+  const assert=require("node:assert/strict");
+  const a=testEnv.authenticatedContext(ALICE).firestore(),b=testEnv.authenticatedContext(BOB).firestore();
+  await testEnv.withSecurityRulesDisabled(async ctx=>{
+    const db=ctx.firestore();
+    await db.doc("directory/"+BOB).set({userId:BOB,privateProfile:true});
+    for(const audience of ["public","friends","private"])
+      await db.doc("posts/discovery_"+audience).set({authorId:BOB,audience});
+    await db.doc("users/"+ALICE+"/hiddenPosts/discovery_public").set({postId:"discovery_public",createdAt:pastTs()});
+    await db.doc("users/"+ALICE+"/blockedUsers/"+BOB).set({blockedUid:BOB,createdAt:pastTs()});
+  });
+  const publicPosts=await assertSucceeds(a.collection("posts").where("audience","==","public").get());
+  const ids=publicPosts.docs.map(doc=>doc.id);
+  assert.ok(ids.includes("discovery_public"));
+  assert.ok(!ids.includes("discovery_private"));
+  assert.ok(!ids.includes("discovery_friends"));
+  const directory=await assertSucceeds(a.collection("directory").get());
+  assert.ok(directory.docs.some(doc=>doc.id===BOB&&doc.data().privateProfile===true));
+  const hidden=await assertSucceeds(a.collection("users/"+ALICE+"/hiddenPosts").get());
+  const blocked=await assertSucceeds(a.collection("users/"+ALICE+"/blockedUsers").get());
+  assert.ok(hidden.docs.some(doc=>doc.id==="discovery_public"));
+  assert.ok(blocked.docs.some(doc=>doc.id===BOB));
+  await assertFails(b.collection("users/"+ALICE+"/hiddenPosts").get());
+  await assertFails(b.collection("users/"+ALICE+"/blockedUsers").get());
+});
