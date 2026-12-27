@@ -71,10 +71,10 @@ internal fun StoryAvatar(name:String,photo:String,active:Boolean,seen:Boolean=fa
 
 @Composable
 internal fun NotesAndMapTray(me:UserProfile,notes:List<InboxNote>,directory:Map<String,DirectoryEntry>,active:Set<String>,seen:Set<String>,
-    onEdit:()->Unit,onReply:(InboxNote)->Unit,onAvatar:(String)->Unit,onMap:()->Unit){
+    onEdit:()->Unit,onReply:(InboxNote)->Unit,onAvatar:(String)->Unit,onMap:()->Unit,ownNoteReady:Boolean=true){
     val own=notes.firstOrNull{it.id==me.userId}
     LazyRow(contentPadding=PaddingValues(horizontal=T.Gutter,vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)){
-        item(key="own_note"){NoteTile(me.fullName,me.photoUrl,"Your note",own,me.userId in active,me.userId in seen,true,onEdit,{onAvatar(me.userId)})}
+        item(key="own_note"){NoteTile(me.fullName,me.photoUrl,"Your note",own,me.userId in active,me.userId in seen,true,onEdit,{onAvatar(me.userId)},if(ownNoteReady)null else "Sync note")}
         items(notes.filter{it.id!=me.userId && directory.containsKey(it.id)},key={it.id}){note->
             val user=directory.getValue(note.id)
             NoteTile(user.fullName,user.photoUrl,user.username.ifBlank{user.fullName},note,note.id in active,note.id in seen,false,{onReply(note)},{onAvatar(note.id)})
@@ -91,14 +91,14 @@ internal fun NotesAndMapTray(me:UserProfile,notes:List<InboxNote>,directory:Map<
 }
 
 @Composable
-private fun NoteTile(name:String,photo:String,label:String,note:InboxNote?,active:Boolean,seen:Boolean,own:Boolean,onBubble:()->Unit,onAvatar:()->Unit){
+private fun NoteTile(name:String,photo:String,label:String,note:InboxNote?,active:Boolean,seen:Boolean,own:Boolean,onBubble:()->Unit,onAvatar:()->Unit,placeholder:String?=null){
     Column(Modifier.width(104.dp),horizontalAlignment=Alignment.CenterHorizontally){
         Box(Modifier.height(103.dp).fillMaxWidth(),contentAlignment=Alignment.BottomCenter){
             StoryAvatar(name,photo,active,seen,65.dp,onAvatar)
             Surface(modifier=Modifier.align(Alignment.TopCenter).padding(horizontal=2.dp).clickable(onClick=onBubble),
                 shape=RoundedCornerShape(16.dp,16.dp,16.dp,5.dp),shadowElevation=4.dp,color=Color.White){
                 Column(Modifier.padding(horizontal=9.dp,vertical=6.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                    Text(note?.text?.ifBlank{"Music"}?:"Leave a note",color=T.Primary,style=MaterialTheme.typography.labelSmall,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    Text(note?.text?.ifBlank{"Music"}?:placeholder?:"Leave a note",color=T.Primary,style=MaterialTheme.typography.labelSmall,maxLines=2,overflow=TextOverflow.Ellipsis)
                     if(!note?.track.isNullOrBlank()) Text("♫ "+note?.track.orEmpty(),color=T.Accent,style=MaterialTheme.typography.labelSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
                     if(!note?.artist.isNullOrBlank()) Text(note?.artist.orEmpty(),color=T.Secondary,style=MaterialTheme.typography.labelSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }

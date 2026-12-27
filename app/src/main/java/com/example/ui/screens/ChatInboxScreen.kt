@@ -26,6 +26,7 @@ import com.example.ui.theme.InboxTheme as T
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FieldValue
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -39,7 +40,6 @@ fun ChatInboxScreen(
     onOpenStory:(List<StoryV2>,Int)->Unit={_,_->},onOpenLegacyStory:(List<Story>,Int)->Unit={_,_->},
     onOpenProfile:(String)->Unit={},onNavigate:(String)->Unit={}
 ){
-    BackHandler{onBack()}
     val scope=rememberCoroutineScope()
     val repo=viewModel.inboxRepo
     val inboxView by viewModel.inboxViewState.collectAsStateWithLifecycle()
@@ -62,8 +62,17 @@ fun ChatInboxScreen(
         val recent=chats.mapNotNull{InboxPolicy.other(it,me.userId)}.filter{it in eligibleNotePeers}
         (recent+eligibleNotePeers.sorted()).distinct().take(24).toSet()
     }
-    val noteFlow=remember(repo,me.userId,notePeers,generation){repo.notes(me.userId,notePeers)}
-    val notes by noteFlow.collectAsStateWithLifecycle(initialValue=emptyList())
+    var noteGeneration by remember(me.userId){mutableIntStateOf(0)}
+    val noteToken=remember(me.userId,notePeers,generation,noteGeneration){Any()}
+    val noteFlow=remember(noteToken){repo.notesConfirmed(me.userId,notePeers).map{noteToken to it}}
+    val noteSnapshot by noteFlow.collectAsStateWithLifecycle(initialValue=null)
+    val noteReads=noteSnapshot?.takeIf{it.first===noteToken}?.second.orEmpty()
+    var noteTimedOut by remember(noteToken){mutableStateOf(false)}
+    LaunchedEffect(noteToken){delay(InboxNotePolicy.READ_TIMEOUT_MS);noteTimedOut=true}
+    val ownRead=noteReads[me.userId]?:NoteRead()
+    val noteProblem=noteReads.values.any{it.status==NoteReadStatus.FAILED}||
+        (noteTimedOut&&(noteReads.isEmpty()||noteReads.values.any{it.status==NoteReadStatus.LOADING}))
+    fun refreshNotes(){noteGeneration++}
     val stories by viewModel.storyTrayV2State.collectAsStateWithLifecycle()
     val closeFlow=remember(viewModel,me.userId){viewModel.storyV2Repo.closeFriends(me.userId).catch{e->if(e is CancellationException)throw e;emit(emptySet())}}
     val closeFriends by closeFlow.collectAsStateWithLifecycle(initialValue=emptySet())
@@ -81,8 +90,7 @@ fun ChatInboxScreen(
     var query by rememberSaveable{mutableStateOf("")}
     var noteEdit by remember{mutableStateOf(false)}
     var replyNote by remember{mutableStateOf<InboxNote?>(null)}
-    var map by rememberSaveable{mutableStateOf(false)}
-    if(map){FriendsMapScreen(onBack={map=false});return}
+    var map by rememberSaveable(me.userId){mutableStateOf(false)}
     var compose by rememberSaveable{mutableStateOf(false)}
     var composeQuery by rememberSaveable{mutableStateOf("")}
     var message by remember{mutableStateOf("")}
@@ -93,6 +101,22 @@ fun ChatInboxScreen(
     val busy=remember{mutableStateMapOf<String,Boolean>()}
     var noteBusy by remember{mutableStateOf(false)}
     var connecting by remember{mutableStateOf(false)}
+    var editBaseline by remember(me.userId){mutableStateOf<InboxNote?>(null)}
+    var replyAttempt by remember(me.userId){mutableStateOf<String?>(null)}
+    var replyFailure by remember(me.userId){mutableStateOf(false)}
+    var noteFailure by remember(me.userId){mutableStateOf(false)}
+    val notes=noteReads.values.mapNotNull{it.visible(clock)}.filter{
+        InboxNotePolicy.accessible(it,me.userId,friends,mutual,blockedIds,clock)
+    }.sortedByDescending{it.createdAt?.toDate()?.time?:0L}
+    BackHandler{
+        when{
+            map->map=false
+            requestPreviewId!=null->requestPreviewId=null
+            compose->compose=false
+            else->onBack()
+        }
+    }
+    if(map){FriendsMapScreen(onBack={map=false});return}
     fun pref(chat:ChatThread)=preferences[chat.id]?:InboxPreference(id=chat.id)
     fun isBusy(chat:ChatThread)=!inboxView.fresh||busy[chat.id]==true||chat.id in pendingPrefs
     fun update(chat:ChatThread,next:InboxPreference,field:Map<String,Any>){
@@ -135,24 +159,42 @@ fun ChatInboxScreen(
             if(idx>=0){seen=ArrayList((seen+old[idx].id).distinct());onOpenLegacyStory(old,idx)}else fallback()
         }
     }
-    fun connect(uid:String, noteReply:String=""){
+    fun connect(uid:String){
         if(uid==me.userId){onOpenProfile(uid);return}
         if(uid in blockedIds||uid.isBlank()||connecting)return
-        if(noteReply.isNotBlank()){
-            val previous=replyNote
-            val latest=notes.firstOrNull{it.id==uid&&it.createdAt==previous?.createdAt&&it.active(System.currentTimeMillis())}
-            if(latest==null|| (latest.audience=="friends"&&uid !in friends)||(latest.audience=="mutual_followers"&&uid !in mutual)){
-                viewModel.showToast("This note is no longer available.");replyNote=null;return
-            }
-        }
         connecting=true
         scope.launch{
-            try{viewModel.chatRepo.ensureChat(uid,uid in friends).onSuccess{id->
-                if(noteReply.isNotBlank()){
-                    viewModel.chatRepo.sendMessage(id,uid,"text",noteReply,clientMessageId=replyClientId).onSuccess{replyNote=null;message="";replyClientId="";viewModel.showToast("Reply sent")}.onFailure{viewModel.showToast("Reply failed. Retry.")}
-                }else{compose=false;val existing=chats.firstOrNull{it.id==id}
-                    if(existing!=null&&InboxPolicy.incoming(existing,me.userId))requestPreviewId=id else onOpenDirectChat(id,uid)}
-            }.onFailure{viewModel.showToast(it.message?:"Could not open chat")}}finally{connecting=false}
+            try{
+                val result=withTimeoutOrNull(InboxSyncPolicy.WRITE_TIMEOUT_MS){viewModel.chatRepo.ensureChat(uid,uid in friends)}
+                if(result?.isSuccess==true){
+                    val id=result.getOrThrow()
+                    compose=false;val existing=chats.firstOrNull{it.id==id}
+                    if(existing!=null&&InboxPolicy.incoming(existing,me.userId))requestPreviewId=id else onOpenDirectChat(id,uid)
+                }else viewModel.showToast("Could not open chat. Retry.")
+            }finally{connecting=false}
+        }
+    }
+    fun sendNoteReply(note:InboxNote){
+        val now=System.currentTimeMillis()
+        if(connecting||note.id==me.userId||!InboxNotePolicy.accessible(note,me.userId,friends,mutual,blockedIds,now)||
+            notes.none{InboxNotePolicy.sameVersion(note,it)}||message.isBlank())return
+        // Once attempted, the same ID always represents the same immutable body.
+        val body=replyAttempt?:("Reply to note: "+message.trim()).also{replyAttempt=it}
+        val id=replyClientId
+        connecting=true;replyFailure=false
+        scope.launch{
+            try{
+                val sent=withTimeoutOrNull(InboxSyncPolicy.WRITE_TIMEOUT_MS){
+                    val latest=repo.confirmedNote(note.id)
+                    if(!InboxNotePolicy.sameVersion(note,latest)||latest?.active(System.currentTimeMillis())!=true)return@withTimeoutOrNull false
+                    val chat=viewModel.chatRepo.ensureChat(note.id,note.id in friends).getOrThrow()
+                    viewModel.chatRepo.sendMessage(chat,note.id,"text",body,clientMessageId=id).getOrThrow()
+                    true
+                }
+                if(sent==true){replyNote=null;message="";replyClientId="";replyAttempt=null;viewModel.showToast("Reply sent")}
+                else{replyFailure=true;refreshNotes()}
+            }catch(e:CancellationException){throw e}catch(_:Exception){replyFailure=true;refreshNotes()}
+            finally{connecting=false}
         }
     }
     val allowed=if(inboxView.ready)chats.filter{InboxPolicy.allowed(it,me.userId,pref(it),blockedIds)}else emptyList()
@@ -176,7 +218,15 @@ fun ChatInboxScreen(
     }else Column(Modifier.fillMaxSize().background(T.Background).windowInsetsPadding(WindowInsets.safeDrawing)){
         InboxHeader(me.username,onBack,{composeQuery="";compose=true},onOpenSettings)
         InboxSearchBar(query){query=it}
-        NotesAndMapTray(me,notes.filter{it.active(clock)&&it.id !in blockedIds&&(it.id==me.userId||(it.audience=="friends"&&it.id in friends)||(it.audience=="mutual_followers"&&it.id in mutual))},peers,activeAuthors,seenAuthors,{noteEdit=true},{replyNote=it;message="";replyClientId="note_"+java.util.UUID.randomUUID().toString()},{uid->avatar(uid){if(uid==me.userId)onOpenProfile(uid) else connect(uid)}},{map=true})
+        NotesAndMapTray(me,notes,peers,activeAuthors,seenAuthors,
+            {if(ownRead.confirmed&&!noteBusy){editBaseline=ownRead.note;noteFailure=false;noteEdit=true}else refreshNotes()},
+            {replyNote=it;message="";replyClientId="note_"+java.util.UUID.randomUUID().toString();replyAttempt=null;replyFailure=false},
+            {uid->avatar(uid){onOpenProfile(uid)}},
+            {if(!connecting&&!noteBusy)map=true},ownNoteReady=ownRead.confirmed)
+        if(!ownRead.confirmed||noteProblem)Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
+            Text(if(noteProblem)"Notes could not sync. Unconfirmed notes are hidden." else "Syncing notes…",Modifier.weight(1f),color=T.Secondary,style=MaterialTheme.typography.bodySmall)
+            TextButton(onClick=::refreshNotes){Text("Retry")}
+        }
         InboxFilterChips(folder,filter,counts.primary,counts.requests,{folder=it;filter="All";showDeclined=false},{filter=it})
         if(!inboxView.fresh)Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
             Text(inboxView.issue?:if(inboxView.ready)"Showing last synced inbox" else "Syncing messages and private settings…",Modifier.weight(1f),color=T.Secondary)
@@ -230,21 +280,57 @@ fun ChatInboxScreen(
         InboxBottomNav(counts.total.toLong(),me,onNavigate)
     }
     if(noteEdit){
-        val existing=notes.firstOrNull{it.id==me.userId&&it.active(clock)}
-        var text by remember{mutableStateOf(existing?.text.orEmpty())};var track by remember{mutableStateOf(existing?.track.orEmpty())};var artist by remember{mutableStateOf(existing?.artist.orEmpty())};var audience by remember{mutableStateOf(existing?.audience?:"friends")}
+        val existing=editBaseline
+        val compatible=ownRead.confirmed&&InboxNotePolicy.sameVersion(existing,ownRead.note)
+        var text by remember{mutableStateOf(existing?.text.orEmpty())}
+        var track by remember{mutableStateOf(existing?.track.orEmpty())}
+        var artist by remember{mutableStateOf(existing?.artist.orEmpty())}
+        var audience by remember{mutableStateOf(existing?.audience?:"friends")}
+        fun perform(remove:Boolean){
+            if(noteBusy||!compatible)return
+            noteBusy=true;noteFailure=false
+            scope.launch{
+                try{
+                    val complete=withTimeoutOrNull(InboxSyncPolicy.WRITE_TIMEOUT_MS){
+                        if(remove)repo.removeNote(me.userId,existing?:error("Note unavailable"))
+                        else repo.publish(me.userId,text,track,artist,audience,existing)
+                        true
+                    }
+                    if(complete==true){noteEdit=false;viewModel.showToast(if(remove)"Note removed" else "Note posted")}
+                    else noteFailure=true
+                }catch(e:CancellationException){throw e}catch(_:Exception){noteFailure=true}
+                finally{noteBusy=false;refreshNotes()}
+            }
+        }
         AlertDialog(onDismissRequest={if(!noteBusy)noteEdit=false},title={Text("Your 24-hour note")},
-            text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                OutlinedTextField(text,{text=it.take(60)},label={Text("Note · 60 characters")})
-                OutlinedTextField(track,{track=it.take(100)},label={Text("Track title (optional)")})
-                OutlinedTextField(artist,{artist=it.take(100)},label={Text("Artist (optional)")})
+            text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                OutlinedTextField(text,{text=it.take(60)},label={Text("Note · 60 characters")},enabled=!noteBusy)
+                OutlinedTextField(track,{track=it.take(100)},label={Text("Track title (optional)")},enabled=!noteBusy)
+                OutlinedTextField(artist,{artist=it.take(100)},label={Text("Artist (optional)")},enabled=!noteBusy)
                 Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){listOf("friends" to "Friends","mutual_followers" to "Mutual follows").forEach{(key,label)->FilterChip(selected=audience==key,onClick={audience=key},label={Text(label)},enabled=!noteBusy)}}
                 Text("Visible to the selected audience for 24 hours. Music is a text tag; no audio is uploaded.",color=T.Secondary)
-                if(existing!=null)TextButton(enabled=!noteBusy,onClick={noteBusy=true;scope.launch{try{repo.removeNote(me.userId);noteEdit=false}catch(e:CancellationException){throw e}catch(_:Exception){viewModel.showToast("Could not remove note")}finally{noteBusy=false}}}){Text("Remove note")}
+                if(existing?.state=="draft")Text("Unpublished draft. Review and post, or remove it.",color=T.Secondary)
+                if(noteFailure||!compatible){
+                    Text(if(!compatible)"Note state is not confirmed or changed on another device. Reload before editing." else "The last update was not confirmed. Review the synced note before trying again.",color=T.Secondary)
+                    TextButton(enabled=!noteBusy,onClick={refreshNotes();noteEdit=false}){Text("Reload note")}
+                }
+                if(existing!=null)TextButton(enabled=!noteBusy&&compatible&&!noteFailure,onClick={perform(true)}){Text("Remove note")}
             }},
-            confirmButton={TextButton(enabled=!noteBusy&&(text.isNotBlank()||track.isNotBlank()),onClick={noteBusy=true;scope.launch{try{repo.publish(me.userId,text,track,artist,audience);noteEdit=false}catch(e:CancellationException){throw e}catch(_:Exception){viewModel.showToast("Note could not be posted. Retry.")}finally{noteBusy=false}}}){Text(if(noteBusy)"Posting…" else "Post note")}},
+            confirmButton={TextButton(enabled=!noteBusy&&compatible&&!noteFailure&&(text.isNotBlank()||track.isNotBlank()),onClick={perform(false)}){Text(if(noteBusy)"Saving…" else "Post note")}},
             dismissButton={TextButton(onClick={noteEdit=false},enabled=!noteBusy){Text("Cancel")}})
     }
-    replyNote?.let{note->AlertDialog(onDismissRequest={if(!connecting)replyNote=null},title={Text("Reply to "+(peers[note.id]?.fullName?:"note"))},text={Column{Text(note.text);OutlinedTextField(message,{message=it.take(1000)},label={Text("Private reply")})}},confirmButton={TextButton(enabled=message.isNotBlank()&&!connecting&&note.active(clock),onClick={connect(note.id,"Reply to note: "+message)}){Text("Send")}},dismissButton={TextButton(enabled=!connecting,onClick={replyNote=null}){Text("Cancel")}})}
+    replyNote?.let{note->
+        val visible=notes.any{InboxNotePolicy.sameVersion(note,it)}
+        AlertDialog(onDismissRequest={if(!connecting)replyNote=null},title={Text("Reply to "+(peers[note.id]?.fullName?:"note"))},
+            text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                if(visible)Text(note.text) else Text("Note unavailable or no longer shared.")
+                OutlinedTextField(message,{message=it.take(1000)},label={Text("Private reply")},enabled=visible&&!connecting&&replyAttempt==null)
+                if(replyFailure)Text("Delivery was not confirmed. Retry uses the same message; no new copy is created.",color=T.Secondary)
+                if(!visible)TextButton(onClick=::refreshNotes,enabled=!connecting){Text("Retry note sync")}
+            }},
+            confirmButton={TextButton(enabled=visible&&message.isNotBlank()&&!connecting,onClick={sendNoteReply(note)}){Text(if(connecting)"Sending…" else if(replyAttempt!=null)"Retry send" else "Send")}},
+            dismissButton={TextButton(enabled=!connecting,onClick={replyNote=null}){Text(if(replyAttempt!=null)"Close" else "Cancel")}})
+    }
     pendingRemove?.let{chat->
         val request=InboxPolicy.incoming(chat,me.userId)
         AlertDialog(onDismissRequest={pendingRemove=null},title={Text(if(request)"Decline message request?" else "Remove from your inbox?")},

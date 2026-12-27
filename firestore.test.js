@@ -1923,3 +1923,29 @@ test("Inbox preference merge transaction preserves private fields and request un
   assert.equal(data.declinedRequest,false);assert.equal(data.pinned,true);assert.equal(data.general,true);assert.ok(data.hiddenAt);
   assert.equal((await recipientChat.get()).data().unreadCounts[BOB],1);
 });
+
+
+test("Note draft and expired content remain private; owner can recover or delete",async()=>{
+  const a=testEnv.authenticatedContext(ALICE).firestore(),b=testEnv.authenticatedContext(BOB).firestore();
+  const pair=[ALICE,BOB].sort().join("_");
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const fb=firebase.default||firebase;
+  const ts=fb.firestore.FieldValue.serverTimestamp();
+  await testEnv.withSecurityRulesDisabled(async ctx=>{
+    const db=ctx.firestore();
+    await db.doc("friendships/"+pair).set({participantUids:[ALICE,BOB],createdAt:pastTs()});
+    await db.doc("friendRequests/req_"+pair).set({participantUids:[ALICE,BOB],fromUid:ALICE,toUid:BOB,status:"accepted",createdAt:pastTs(),updatedAt:pastTs()});
+  });
+  const ref=a.doc("inboxNotes/"+ALICE),peer=b.doc("inboxNotes/"+ALICE);
+  await assertSucceeds(ref.set({text:"Private draft",track:"",artist:"",audience:"friends",state:"draft",createdAt:ts}));
+  const draft=(await assertSucceeds(ref.get())).data();
+  await assertFails(peer.get());
+  await assertSucceeds(ref.update({state:"active",expiresAt:new fb.firestore.Timestamp(draft.createdAt.seconds+86400,draft.createdAt.nanoseconds)}));
+  await assertSucceeds(peer.get());
+  await testEnv.withSecurityRulesDisabled(async ctx=>ctx.firestore().doc("inboxNotes/"+ALICE).update({expiresAt:pastTs()}));
+  await assertFails(peer.get());
+  await assertSucceeds(ref.get());
+  await assertSucceeds(ref.delete());
+  const absent=await assertSucceeds(peer.get());
+  if(absent.exists)throw new Error("Deleted note unexpectedly exists");
+});

@@ -1,6 +1,10 @@
 package com.example.data.repository
 
 import com.example.data.model.InboxNote
+import com.example.data.model.InboxNotePolicy
+import com.example.data.model.NoteRead
+import com.example.data.model.NoteReadStatus
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.example.data.model.InboxPreference
 import com.example.data.model.InboxSourceSnapshot
 import com.example.data.model.InboxSyncPolicy
@@ -49,35 +53,59 @@ class InboxRepository(private val db: FirebaseFirestore) {
         }.await()
     }
 
-    private fun note(uid: String): Flow<InboxNote?> =
-        db.collection("inboxNotes").document(uid).snapshots().map { it.toObject(InboxNote::class.java) }
-            .retryWhen { cause, attempt ->
-                if (cause is CancellationException) throw cause
-                // An expired or revoked note is not readable. Emit absence and
-                // retry lazily while the inbox is visible; no duplicate listener.
-                emit(null); delay((15_000L * (attempt + 1)).coerceAtMost(120_000L)); true
-            }
+    private fun note(uid:String,owner:Boolean):Flow<NoteRead> =
+        db.collection("inboxNotes").document(uid).snapshots(MetadataChanges.INCLUDE).map{snap->
+            val confirmed=!snap.metadata.isFromCache&&!snap.metadata.hasPendingWrites()
+            InboxNotePolicy.read(confirmed,if(confirmed)snap.toObject(InboxNote::class.java) else null)
+        }.retryWhen{cause,attempt->
+            if(cause is CancellationException)throw cause
+            val denied=cause is FirebaseFirestoreException&&cause.code==FirebaseFirestoreException.Code.PERMISSION_DENIED
+            // Denied peer reads are normal for expired/restricted/draft notes. Never retain content.
+            emit(NoteRead(if(denied&&!owner)NoteReadStatus.RESTRICTED else NoteReadStatus.FAILED))
+            delay((30_000L*(attempt+1)).coerceAtMost(120_000L))
+            true
+        }.onStart{emit(NoteRead())}
 
-    fun notes(uid: String, friends: Set<String>): Flow<List<InboxNote>> =
-        combine((listOf(uid) + friends.sorted().take(24)).distinct().map(::note)) { values ->
-            values.filterNotNull().distinctBy { it.id }.sortedByDescending{it.createdAt?.toDate()?.time?:0L}
-        }
+    fun notesConfirmed(uid:String,peers:Set<String>):Flow<Map<String,NoteRead>>{
+        val ids=(listOf(uid)+peers.sorted().take(24)).distinct()
+        return combine(ids.map{note(it,it==uid)}){values->ids.zip(values).toMap()}
+    }
 
-    suspend fun publish(uid: String, text: String, track: String, artist: String, audience:String="friends") {
-        require(text.isNotBlank() || track.isNotBlank())
+    suspend fun confirmedNote(uid:String):InboxNote? =
+        db.collection("inboxNotes").document(uid).get(Source.SERVER).await().toObject(InboxNote::class.java)
+
+    // Both steps use server transactions. A concurrent edit on another device must not
+    // be silently overwritten or activated as if it were this client's draft.
+    suspend fun publish(uid:String,text:String,track:String,artist:String,audience:String,expected:InboxNote?) {
+        val body=text.trim().take(60);val song=track.trim().take(100);val by=artist.trim().take(100)
+        require(body.isNotBlank()||song.isNotBlank())
         require(audience in setOf("friends","mutual_followers"))
-        val ref = db.collection("inboxNotes").document(uid)
-        ref.set(mapOf("text" to text.trim().take(60), "track" to track.trim().take(100),
-            "artist" to artist.trim().take(100), "audience" to audience, "state" to "draft", "createdAt" to FieldValue.serverTimestamp())).await()
-        db.runTransaction { tx ->
-            val data = tx.get(ref)
-            val created = data.getTimestamp("createdAt") ?: error("Note timestamp not ready")
-            check(data.getString("state") == "draft")
-            tx.update(ref, mapOf("state" to "active", "expiresAt" to Timestamp(created.seconds + 86400, created.nanoseconds)))
+        val ref=db.collection("inboxNotes").document(uid)
+        db.runTransaction{tx->
+            val previous=tx.get(ref).toObject(InboxNote::class.java)
+            check(InboxNotePolicy.sameVersion(expected,previous)){"Note changed. Refresh before editing."}
+            tx.set(ref,mapOf("text" to body,"track" to song,"artist" to by,"audience" to audience,
+                "state" to "draft","createdAt" to FieldValue.serverTimestamp()))
+            Unit
+        }.await()
+        val draft=confirmedNote(uid)?:error("Note draft unavailable")
+        check(draft.state=="draft"&&InboxNotePolicy.samePayload(draft,body,song,by,audience)){"Note changed. Refresh."}
+        db.runTransaction{tx->
+            val current=tx.get(ref).toObject(InboxNote::class.java)
+            check(InboxNotePolicy.sameVersion(draft,current)){"Note changed. Refresh."}
+            val created=draft.createdAt?:error("Note timestamp not ready")
+            tx.update(ref,mapOf("state" to "active","expiresAt" to Timestamp(created.seconds+86400,created.nanoseconds)))
+            Unit
         }.await()
     }
 
-    suspend fun removeNote(uid: String) {
-        db.collection("inboxNotes").document(uid).delete().await()
+    suspend fun removeNote(uid:String,expected:InboxNote) {
+        val ref=db.collection("inboxNotes").document(uid)
+        db.runTransaction{tx->
+            val current=tx.get(ref).toObject(InboxNote::class.java)
+            check(InboxNotePolicy.sameVersion(expected,current)){"Note changed. Refresh."}
+            tx.delete(ref)
+            Unit
+        }.await()
     }
 }

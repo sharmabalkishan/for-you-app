@@ -130,3 +130,21 @@ object InboxSyncPolicy {
         return InboxViewState(chats.verified,data,fresh,problem)
     }
 }
+
+/** Only a server snapshot may expose a note or confirm that the owner's note is absent. */
+enum class NoteReadStatus { LOADING, CONFIRMED, RESTRICTED, FAILED }
+data class NoteRead(val status:NoteReadStatus=NoteReadStatus.LOADING,val note:InboxNote?=null){
+    val confirmed:Boolean get()=status==NoteReadStatus.CONFIRMED
+    fun visible(now:Long):InboxNote?=note?.takeIf{confirmed&&it.active(now)}
+}
+object InboxNotePolicy {
+    const val READ_TIMEOUT_MS=10_000L
+    fun read(confirmed:Boolean,note:InboxNote?)=if(confirmed)NoteRead(NoteReadStatus.CONFIRMED,note) else NoteRead()
+    fun accessible(note:InboxNote,viewer:String,friends:Set<String>,mutual:Set<String>,blocked:Set<String>,now:Long):Boolean =
+        note.active(now)&&note.id !in blocked&&(note.id==viewer||
+            (note.audience=="friends"&&note.id in friends)||(note.audience=="mutual_followers"&&note.id in mutual))
+    fun sameVersion(expected:InboxNote?,actual:InboxNote?):Boolean =
+        expected==actual && (expected==null||expected.createdAt!=null)
+    fun samePayload(note:InboxNote,text:String,track:String,artist:String,audience:String):Boolean =
+        note.text==text&&note.track==track&&note.artist==artist&&note.audience==audience
+}
