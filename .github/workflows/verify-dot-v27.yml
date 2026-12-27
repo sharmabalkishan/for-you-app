@@ -48,6 +48,13 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0 emulator system-images;android-35;google_apis;x86_64'
+      - name: Install emulator host runtime dependency
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpulse0
+          ldd "$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64" | tee "$RUNNER_TEMP/emulator-libs.txt"
+          ! grep -Fq 'not found' "$RUNNER_TEMP/emulator-libs.txt"
       - name: Verify existing permanent signer without generating any key
         shell: bash
         run: |
