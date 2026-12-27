@@ -62,7 +62,8 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
     val generation by vm.feedRefreshGeneration.collectAsStateWithLifecycle()
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     val followerFlow=remember(uid,generation){followRepo.ids(uid,"followers")};val followingFlow=remember(uid,generation){followRepo.ids(uid,"following")}
-    val followers by followerFlow.collectAsStateWithLifecycle(initialValue=null);val following by followingFlow.collectAsStateWithLifecycle(initialValue=null)
+    val followers by key(uid,me.userId,generation){followerFlow.collectAsStateWithLifecycle(initialValue=null)}
+    val following by key(uid,me.userId,generation){followingFlow.collectAsStateWithLifecycle(initialValue=null)}
     val friends by vm.feedFriendIdsState.collectAsStateWithLifecycle()
     val myFollowing by vm.followingIdsState.collectAsStateWithLifecycle()
     val followsAuthor=uid in myFollowing.orEmpty()

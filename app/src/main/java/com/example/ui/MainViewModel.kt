@@ -4,6 +4,10 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.VoiceGreetingManager
+import com.example.core.FollowRead
+import com.example.core.FollowAction
+import com.example.core.FollowPhase
+import com.example.core.FollowControlPolicy
 import com.example.data.model.AppNotification
 import com.example.data.model.BlockedUser
 import com.example.data.model.ChatThread
@@ -36,10 +40,14 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(
@@ -235,11 +243,83 @@ class MainViewModel(
     val followerIdsState:StateFlow<Set<String>?> = refreshGeneration.flatMapLatest {
         followRepo.ids(currentUserId,"followers")
     }.toSafeStateFlow("Followers",null)
-    // One shared relationship listener per distinct author, released when not displayed.
-    private val followStates = mutableMapOf<String, StateFlow<String?>>()
-    fun followRelationshipState(target: String): StateFlow<String?> = followStates.getOrPut(target) {
-        refreshGeneration.flatMapLatest { followRepo.relationship(currentUserId, target) }
-            .toSafeStateFlow("Follow relationship", null)
+    // A generation tags server reads so a refresh never acknowledges with a stale cached state.
+    private val followReads=mutableMapOf<String,StateFlow<FollowRead>>()
+    fun followReadState(target:String):StateFlow<FollowRead> = followReads.getOrPut(target){
+        refreshGeneration.flatMapLatest{generation->
+            followRepo.relationship(currentUserId,target).map{FollowRead(it,generation)}
+                .onStart{emit(FollowRead(null,generation))}
+        }.toSafeStateFlow("Follow relationship",FollowRead(null,refreshGeneration.value))
+    }
+    // Legacy consumers observe the same shared read, not a second Firestore listener.
+    private val followStates=mutableMapOf<String,StateFlow<String?>>()
+    fun followRelationshipState(target:String):StateFlow<String?> = followStates.getOrPut(target){
+        followReadState(target).map{it.relationship}.toSafeStateFlow("Follow relationship projection",null)
+    }
+    private val _followActions=MutableStateFlow<Map<String,FollowAction>>(emptyMap())
+    val followActionsState=_followActions.asStateFlow()
+    private fun setFollowAction(target:String,action:FollowAction?){
+        _followActions.value=if(action==null)_followActions.value-target else _followActions.value+(target to action)
+    }
+    fun reconcileFollow(target:String,read:FollowRead){
+        val pending=_followActions.value[target]?:return
+        if(FollowControlPolicy.canAutoReconcile(read,pending))setFollowAction(target,null)
+    }
+    fun retryFollow(target:String){
+        if(target==currentUserId)return
+        if(_followActions.value[target]?.phase in setOf(FollowPhase.WRITING,FollowPhase.CONFIRMING,FollowPhase.REFRESHING))return
+        val read=followReadState(target)
+        val generation=refreshGeneration.value+1
+        val refreshing=FollowAction(null,FollowPhase.REFRESHING,generation)
+        setFollowAction(target,refreshing)
+        refreshGeneration.value=generation
+        viewModelScope.launch{
+            val result=withTimeoutOrNull(FollowControlPolicy.READ_TIMEOUT_MS){
+                read.filter{FollowControlPolicy.acknowledged(it,refreshing)}.first()
+            }
+            setFollowAction(target,if(result==null)refreshing.copy(phase=FollowPhase.RETRY)else null)
+        }
+    }
+    fun toggleFollow(target:String,privateHint:Boolean){
+        if(target==currentUserId)return
+        val pending=_followActions.value[target]
+        if(pending!=null){if(pending.phase==FollowPhase.RETRY)retryFollow(target);return}
+        val read=followReadState(target)
+        val current=read.value
+        if(current.generation!=refreshGeneration.value||!FollowControlPolicy.known(current.relationship)){
+            retryFollow(target);return
+        }
+        val predicted=FollowControlPolicy.next(current.relationship,privateHint)?:return
+        val writing=FollowAction(predicted,FollowPhase.WRITING,current.generation)
+        setFollowAction(target,writing)
+        viewModelScope.launch{
+            val result=withTimeoutOrNull(FollowControlPolicy.WRITE_TIMEOUT_MS){
+                if(predicted=="none")followRepo.remove(currentUserId,target).map{"none"}
+                else followRepo.requestFollow(currentUserId,target)
+            }
+            if(result==null){
+                // The transaction may have committed despite a local timeout; never guess the outcome.
+                setFollowAction(target,FollowAction(null,FollowPhase.RETRY,refreshGeneration.value+1))
+                showToast("Could not confirm follow update. Tap Retry to sync.")
+                return@launch
+            }
+            val committed=result.getOrNull()
+            if(committed==null){
+                setFollowAction(target,null)
+                showToast("Could not update follow. Check your connection or try again.")
+                return@launch
+            }
+            val confirming=FollowAction(committed,FollowPhase.CONFIRMING,current.generation)
+            setFollowAction(target,confirming)
+            val acknowledged=withTimeoutOrNull(FollowControlPolicy.READ_TIMEOUT_MS){
+                read.filter{FollowControlPolicy.acknowledged(it,confirming)}.first()
+            }
+            if(acknowledged!=null)setFollowAction(target,null)
+            else{
+                setFollowAction(target,confirming.copy(phase=FollowPhase.RETRY))
+                showToast("Follow saved. Tap Retry if the status has not synced.")
+            }
+        }
     }
 
     val likedPostIdsState: StateFlow<Set<String>> =

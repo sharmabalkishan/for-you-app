@@ -21,19 +21,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.ProfileLinks
+import com.example.core.FollowRead
+import com.example.core.FollowControlPolicy
 import com.example.data.model.*
 import com.example.data.repository.FollowRepository
+import com.example.data.repository.ConnectionListState
 import com.example.data.repository.ProfileRepository
 import com.example.ui.MainViewModel
 import com.example.ui.components.UserAvatar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 
@@ -91,62 +96,121 @@ import com.google.zxing.qrcode.QRCodeWriter
 }
 
 @Composable internal fun ProfileFollowButton(vm:MainViewModel,viewer:String,entry:DirectoryEntry,modifier:Modifier=Modifier,compact:Boolean=false){
-    val repo=vm.followRepo;val scope=rememberCoroutineScope()
-    val flow=remember(vm,viewer,entry.userId){vm.followRelationshipState(entry.userId)}
-    val actual by flow.collectAsStateWithLifecycle()
-    var optimistic by remember(entry.userId){mutableStateOf<String?>(null)}
-    var busy by remember(entry.userId){mutableStateOf(false)}
-    val state=optimistic?:actual
-    LaunchedEffect(actual,busy){if(!busy&&actual==optimistic)optimistic=null}
     if(viewer==entry.userId)return
-    val action: () -> Unit = action@{
-        if(busy||actual==null)return@action
-        if(actual=="unavailable"){vm.retrySocial();return@action}
-        val next=if(state=="following"||state=="requested")"none" else if(entry.privateProfile)"requested" else "following"
-        busy=true;optimistic=next
-        scope.launch{try{val result=if(next=="none")repo.remove(viewer,entry.userId)else repo.follow(viewer,entry.userId,entry.privateProfile);result.onFailure{optimistic=null;vm.showToast("Could not update follow. Check your connection or try again.")}}
-            finally{busy=false};delay(2500);optimistic=null}
+    val flow=remember(vm,viewer,entry.userId){vm.followReadState(entry.userId)}
+    val actual by flow.collectAsStateWithLifecycle()
+    val generation by vm.feedRefreshGeneration.collectAsStateWithLifecycle()
+    val actions by vm.followActionsState.collectAsStateWithLifecycle()
+    val pending=actions[entry.userId]
+    val read=if(actual.generation==generation)actual else FollowRead(null,generation)
+    var timedOut by remember(viewer,entry.userId,generation){mutableStateOf(false)}
+    LaunchedEffect(read.relationship,generation,entry.userId){
+        timedOut=false
+        if(read.relationship==null){delay(FollowControlPolicy.READ_TIMEOUT_MS);timedOut=true}
     }
-    val title=when(state){"following"->"Following";"requested"->"Requested";"unavailable"->"Retry";null->"Connecting…";else->"Follow"}
+    LaunchedEffect(read,pending){vm.reconcileFollow(entry.userId,read)}
+    val control=FollowControlPolicy.control(read,pending,timedOut)
+    val action:()->Unit={if(control.retry)vm.retryFollow(entry.userId)else vm.toggleFollow(entry.userId,entry.privateProfile)}
+    val tagged=modifier.testTag("follow_"+entry.userId)
     if(compact){
-        TextButton(onClick=action, modifier=modifier, enabled=!busy&&actual!=null,
-            colors=ButtonDefaults.textButtonColors(contentColor=if(state=="none")ProfileAccent else Color(0xFF6F5965))){
-            Text(title, fontSize=12.sp, fontWeight=FontWeight.SemiBold, maxLines=1)
+        TextButton(onClick=action,modifier=tagged,enabled=control.enabled,
+            colors=ButtonDefaults.textButtonColors(contentColor=if(control.emphasized||control.retry)ProfileAccent else Color(0xFF6F5965))){
+            Text(control.label,fontSize=12.sp,fontWeight=FontWeight.SemiBold,maxLines=1)
         }
-    }else Button(onClick=action,modifier=modifier,enabled=!busy&&actual!=null,colors=ButtonDefaults.buttonColors(containerColor=if(state=="following")Color(0xFF6F5965)else ProfileAccent)){
-        Text(title)
+    }else Button(onClick=action,modifier=tagged,enabled=control.enabled,
+        colors=ButtonDefaults.buttonColors(containerColor=if(control.label=="Following")Color(0xFF6F5965)else ProfileAccent)){
+        Text(control.label)
     }
 }
 
 @Composable internal fun ProfileConnectionsScreen(uid:String,kind:String,me:UserProfile,vm:MainViewModel,onBack:()->Unit,onProfile:(String)->Unit){
     require(kind in listOf("followers","following","followRequests"))
-    val repo=remember(vm){FollowRepository(vm.socialRepo.firestoreDb)};val scope=rememberCoroutineScope()
-    var query by rememberSaveable(uid,kind){mutableStateOf("")};var retry by remember{mutableIntStateOf(0)}
+    val repo=remember(vm){vm.followRepo};val scope=rememberCoroutineScope()
+    var query by rememberSaveable(uid,kind){mutableStateOf("")}
+    var retry by remember(uid,kind,me.userId){mutableIntStateOf(0)}
     val generation by vm.feedRefreshGeneration.collectAsStateWithLifecycle()
-    val flow=remember(uid,kind,retry,generation){repo.ids(uid,kind)}
-    val ids by flow.collectAsStateWithLifecycle(initialValue=null)
+    val flow=remember(uid,kind,retry,generation,me.userId){repo.connectionList(uid,kind)}
+    val state by key(uid,kind,retry,generation,me.userId){flow.collectAsStateWithLifecycle(initialValue=ConnectionListState.Loading)}
+    val snapshot=state as? ConnectionListState.Data
+    val ids=if(snapshot?.confirmed==true||uid==me.userId)snapshot?.ids.orEmpty() else emptySet()
+    val confirmed=snapshot?.confirmed==true
     val directory by vm.directoryState.collectAsStateWithLifecycle();val blocked by vm.blockedUsersState.collectAsStateWithLifecycle()
-    val entries=directory.filter{it.userId in ids.orEmpty()&&blocked.none{b->b.blockedUid==it.userId}&&(it.fullName.contains(query,true)||it.username.contains(query,true))}.sortedBy{it.username}
-    var pending by remember{mutableStateOf(setOf<String>())}
-    var removed by remember{mutableStateOf(setOf<String>())}
-    LaunchedEffect(ids){removed=removed.filter{it in ids.orEmpty()}.toSet()}
+    val blockedIds=blocked.map{it.blockedUid}.toSet()
+    val visibleIds=ids-blockedIds
+    val known=directory.filter{it.userId in visibleIds}.distinctBy{it.userId}
+    val missing=(visibleIds-known.map{it.userId}.toSet()).size
+    val entries=known.filter{it.fullName.contains(query,true)||it.username.contains(query.trimStart('@'),true)}.sortedBy{it.username.lowercase()}
+    var pending by remember(uid,kind,me.userId){mutableStateOf(setOf<String>())}
+    var removed by remember(uid,kind,me.userId){mutableStateOf(setOf<String>())}
+    var syncWarning by remember(uid,kind,me.userId){mutableStateOf(false)}
+    LaunchedEffect(confirmed,ids){
+        if(confirmed){removed=removed.filter{it in ids}.toSet();if(removed.isEmpty())syncWarning=false}
+    }
+    fun refresh(){retry++;vm.retrySocial();syncWarning=false;removed=emptySet()}
+    val label=when(kind){"followers"->"followers";"following"->"accounts followed";else->"follow requests"}
     ProfilePage(when(kind){"followers"->"Followers";"following"->"Following";else->"Follow requests"},onBack){
-        OutlinedTextField(query,{query=it},label={Text("Search people")},singleLine=true,modifier=Modifier.fillMaxWidth().padding(12.dp))
-        if(ids==null){Text("Syncing list or access is restricted",Modifier.padding(16.dp));TextButton(onClick={retry++}){Text("Retry")}}
-        else if(entries.filter{it.userId !in removed}.isEmpty())Text(if(ids?.isEmpty()==true && query.isBlank()) "No "+when(kind){"followers"->"followers";"following"->"accounts followed";else->"follow requests"}+" yet" else "No matching people",Modifier.padding(20.dp))
+        OutlinedTextField(query,{query=it.take(80)},label={Text("Search people")},singleLine=true,modifier=Modifier.fillMaxWidth().padding(12.dp))
+        if(state is ConnectionListState.Loading||state is ConnectionListState.Failure||!confirmed||missing>0||syncWarning){
+            Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
+                if(state==ConnectionListState.Loading)CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
+                val message=when(val current=state){
+                    ConnectionListState.Loading->"Loading connections…"
+                    is ConnectionListState.Failure->if(current.accessDenied)"This connection list is private or unavailable." else "Could not load connections."
+                    is ConnectionListState.Data->when{
+                        !current.confirmed->if(uid!=me.userId||current.ids.isEmpty())"Waiting for server confirmation." else "Showing cached connections."
+                        syncWarning->"Connection update not yet confirmed. Retry to sync."
+                        missing>0->"Some accounts could not be loaded."
+                        else->"Refreshing connections…"
+                    }
+                }
+                Text(message,modifier=Modifier.weight(1f).padding(horizontal=6.dp),style=MaterialTheme.typography.bodySmall)
+                TextButton(onClick=::refresh,enabled=pending.isEmpty(),modifier=Modifier.testTag("connections_retry")){Text("Retry")}
+            }
+        }
+        val displayed=entries.filter{it.userId !in removed}
+        if(confirmed&&displayed.isEmpty()){
+            val message=when{
+                ids.isEmpty()&&query.isBlank()->"No $label yet"
+                removed.isNotEmpty()->"Updating connections…"
+                missing>0&&query.isBlank()->"Waiting for account details"
+                query.isNotBlank()->"No matching people"
+                else->"No visible $label"
+            }
+            Text(message,Modifier.padding(20.dp))
+        }
         LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
-            items(entries.filter{it.userId !in removed},key={it.userId}){person->
+            items(displayed,key={it.userId}){person->
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                     UserAvatar(person.fullName,person.photoUrl,size=48.dp,modifier=Modifier.clickable{onProfile(person.userId)})
                     Column(Modifier.weight(1f).padding(start=9.dp).clickable{onProfile(person.userId)}){Text(person.fullName,fontWeight=FontWeight.SemiBold);Text("@"+person.username,style=MaterialTheme.typography.bodySmall)}
                     val isBusy=person.userId in pending
-                    fun act(action:suspend ()->Result<Unit>,hide:Boolean){if(isBusy)return;pending=pending+person.userId;if(hide)removed=removed+person.userId;scope.launch{try{action().onFailure{removed=removed-person.userId;vm.showToast(it.message?:"Could not update connection")}}finally{pending=pending-person.userId}}}
+                    fun act(action:suspend ()->Result<Unit>){
+                        if(!confirmed||person.userId in pending)return
+                        pending=pending+person.userId;removed=removed+person.userId
+                        scope.launch{
+                            try{
+                                val result=withTimeoutOrNull(FollowControlPolicy.WRITE_TIMEOUT_MS){action()}
+                                if(result==null){
+                                    removed=removed-person.userId;syncWarning=true
+                                    vm.showToast("Could not confirm connection update. Retry to sync.")
+                                    retry++
+                                }else if(result.isFailure){
+                                    removed=removed-person.userId
+                                    vm.showToast("Could not update connection. Try again.")
+                                }else{
+                                    // Retain the optimistic removal until the confirmed list catches up.
+                                    delay(FollowControlPolicy.READ_TIMEOUT_MS)
+                                    if(person.userId in removed){syncWarning=true;retry++}
+                                }
+                            }finally{pending=pending-person.userId}
+                        }
+                    }
                     if(kind=="followRequests"&&uid==me.userId){
-                        TextButton(enabled=!isBusy,onClick={act({repo.respond(uid,person.userId,true)},true)}){Text("Accept")}
-                        TextButton(enabled=!isBusy,onClick={act({repo.respond(uid,person.userId,false)},true)}){Text("Decline")}
+                        TextButton(enabled=confirmed&&!isBusy,onClick={act{repo.respond(uid,person.userId,true)}},modifier=Modifier.testTag("accept_"+person.userId)){Text("Accept")}
+                        TextButton(enabled=confirmed&&!isBusy,onClick={act{repo.respond(uid,person.userId,false)}},modifier=Modifier.testTag("decline_"+person.userId)){Text("Decline")}
                     }else{
                         if(person.userId!=me.userId)ProfileFollowButton(vm,me.userId,person)
-                        if(kind=="followers"&&uid==me.userId)TextButton(enabled=!isBusy,onClick={act({repo.remove(person.userId,uid)},true)}){Text("Remove")}
+                        if(kind=="followers"&&uid==me.userId)TextButton(enabled=confirmed&&!isBusy,onClick={act{repo.remove(person.userId,uid)}},modifier=Modifier.testTag("remove_follower_"+person.userId)){Text("Remove")}
                     }
                 }
             }
