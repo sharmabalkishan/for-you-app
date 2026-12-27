@@ -4,6 +4,11 @@ import com.google.firebase.firestore.FirebaseFirestoreException.Code
 import org.junit.Assert.*
 import org.junit.Test
 
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+// Firebase's error-code implementation uses Android SparseArray at initialization.
+@RunWith(RobolectricTestRunner::class)
 class FirestoreErrorPrivacyTest {
     @Test fun permissionIsNotMisreportedAsNetworkFailure() {
         val message = firestoreFailureMessage(Code.PERMISSION_DENIED, "Connection")

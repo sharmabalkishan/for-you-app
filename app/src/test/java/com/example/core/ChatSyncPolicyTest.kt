@@ -4,6 +4,11 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import org.junit.Assert.*
 import org.junit.Test
 
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+// Firebase's error-code implementation uses Android SparseArray at initialization.
+@RunWith(RobolectricTestRunner::class)
 class ChatSyncPolicyTest {
     private fun error(code: FirebaseFirestoreException.Code) =
         IllegalStateException("wrapper", FirebaseFirestoreException("private SDK detail", code))
