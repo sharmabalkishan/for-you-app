@@ -61,6 +61,9 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.example.core.FeedEngagement
+import com.example.core.CommentThreadPolicy
+import com.example.core.CommentThreadNode
+import com.example.data.repository.CommentStreamState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.runtime.SideEffect
@@ -1147,32 +1150,27 @@ internal fun CommentsSheet(
     onDismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val commentsFlow = remember(post.id) { viewModel.socialRepo.observeComments(post.id) }
-    val comments by commentsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-    var input by remember { mutableStateOf("") }
-    var sending by remember { mutableStateOf(false) }
-    var botBusy by remember { mutableStateOf<String?>(null) }
-    var replyTarget by remember { mutableStateOf<PostComment?>(null) }
-
-    val orderedComments = remember(comments) {
-        val byParent = comments.groupBy { it.parentCommentId }
-        val visited = mutableSetOf<String>()
-        buildList {
-            // Iterative traversal handles nested replies, corrupt cycles and deleted parents.
-            fun traverse(root: PostComment, depth: Int) {
-                val stack = java.util.ArrayDeque<Pair<PostComment, Int>>()
-                stack.add(root to depth)
-                while (stack.isNotEmpty()) {
-                    val (current, level) = stack.removeLast()
-                    if (!visited.add(current.id)) continue
-                    add(current to level.coerceAtMost(3))
-                    byParent[current.id].orEmpty().asReversed().forEach { stack.add(it to (level + 1)) }
-                }
-            }
-            byParent[""].orEmpty().forEach { traverse(it, 0) }
-            comments.forEach { if (it.id !in visited) traverse(it, 1) }
+    var retry by remember(post.id,me.userId){androidx.compose.runtime.mutableIntStateOf(0)}
+    val commentsFlow=remember(post.id,me.userId,retry){viewModel.socialRepo.observeCommentStream(post.id)}
+    val stream by commentsFlow.collectAsStateWithLifecycle(initialValue=CommentStreamState.Loading)
+    var lastData by remember(post.id,me.userId){mutableStateOf<CommentStreamState.Data?>(null)}
+    LaunchedEffect(stream){
+        when(val current=stream){
+            is CommentStreamState.Data->lastData=current
+            is CommentStreamState.Failure->{if(current.accessDenied)lastData=null;Unit}
+            CommentStreamState.Loading->Unit
         }
     }
+    val snapshot=if((stream as? CommentStreamState.Failure)?.accessDenied==true)null else (stream as? CommentStreamState.Data)?:lastData
+    val comments=snapshot?.comments.orEmpty()
+    var input by remember(post.id,me.userId){mutableStateOf("")}
+    var sending by remember(post.id,me.userId){mutableStateOf(false)}
+    var botBusy by remember(post.id,me.userId){mutableStateOf<String?>(null)}
+    var replyTarget by remember(post.id,me.userId){mutableStateOf<PostComment?>(null)}
+    var expanded by remember(post.id,me.userId){mutableStateOf(emptySet<String>())}
+    val commentIndex=remember(comments){comments.associateBy{it.id}}
+    val threadRows=remember(comments){CommentThreadPolicy.rows(comments.map{CommentThreadNode(it.id,it.parentCommentId)})}
+    val orderedComments=remember(threadRows,expanded){CommentThreadPolicy.visible(threadRows,expanded)}
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1198,7 +1196,7 @@ internal fun CommentsSheet(
                 )
                 listOf("sanvi" to "Ask Sanvi", "jordan" to "Ask Jordan").forEach { (botId, label) ->
                     TextButton(
-                        enabled = botBusy == null,
+                        enabled = botBusy == null && (stream as? CommentStreamState.Failure)?.accessDenied!=true,
                         onClick = {
                             botBusy = botId
                             scope.launch {
@@ -1220,14 +1218,28 @@ internal fun CommentsSheet(
                 }
             }
             HorizontalDivider(color = SoftLoveBorder)
-            if (orderedComments.isEmpty()) {
+            if(stream is CommentStreamState.Failure || stream==CommentStreamState.Loading || snapshot?.fromCache==true){
+                Row(Modifier.fillMaxWidth().padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
+                    if(stream==CommentStreamState.Loading)CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
+                    Text(
+                        when(val current=stream){
+                            is CommentStreamState.Failure->if(current.accessDenied)"Comments are unavailable for this post." else "Could not refresh comments."
+                            CommentStreamState.Loading->"Loading comments…"
+                            is CommentStreamState.Data->if(snapshot?.comments.isNullOrEmpty())"No cached comments. Waiting for server." else "Showing cached comments."
+                        },
+                        modifier=Modifier.weight(1f).padding(horizontal=6.dp),style=MaterialTheme.typography.bodySmall
+                    )
+                    TextButton(onClick={retry++}){Text("Retry")}
+                }
+            }
+            if (orderedComments.isEmpty()&&stream is CommentStreamState.Data&&snapshot?.fromCache==false) {
                 Text(
                     text = "No comments yet. Say something sweet!",
                     style = MaterialTheme.typography.bodyMedium,
                     color = SoftLoveSecondaryText,
                     modifier = Modifier.padding(vertical = 24.dp)
                 )
-            } else {
+            } else if(orderedComments.isNotEmpty()) {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1235,9 +1247,20 @@ internal fun CommentsSheet(
                     contentPadding = PaddingValues(vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(orderedComments, key = { it.first.id }) { (comment, depth) ->
-                        CommentRow(comment = comment, depth = depth, post = post, me = me,
-                            viewModel = viewModel, onReply = { replyTarget = comment })
+                    items(orderedComments, key = { it.id }) { row ->
+                        commentIndex[row.id]?.let{comment->
+                            Column{
+                                CommentRow(comment=comment,depth=row.depth,post=post,me=me,
+                                    viewModel=viewModel,onReply={replyTarget=comment})
+                                if(row.directReplies>0){
+                                    TextButton(onClick={expanded=if(row.id in expanded)expanded-row.id else expanded+row.id},
+                                        modifier=Modifier.padding(start=(row.depth*14+42).dp).testTag("comment_thread_"+row.id)){
+                                        Text(if(row.id in expanded)"Hide replies (${row.directReplies})" else "View replies (${row.directReplies})",
+                                            style=MaterialTheme.typography.labelMedium,color=SoftLoveSecondaryText)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1278,7 +1301,7 @@ internal fun CommentsSheet(
             ) {
                 OutlinedTextField(
                     value = input,
-                    onValueChange = { input = it },
+                    onValueChange = { input = it.take(600) },
                     placeholder = { Text(if (replyTarget != null) "Write a reply..." else "Write a comment...") },
                     singleLine = true,
                     shape = RoundedCornerShape(22.dp),
@@ -1289,7 +1312,7 @@ internal fun CommentsSheet(
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(
-                    enabled = input.isNotBlank() && !sending,
+                    enabled = input.isNotBlank() && !sending && (stream as? CommentStreamState.Failure)?.accessDenied!=true,
                     onClick = {
                         sending = true
                         val txt = input.trim()
@@ -1304,6 +1327,7 @@ internal fun CommentsSheet(
                                 parentCommentId = target?.id.orEmpty()
                             )
                             res.onSuccess {
+                                target?.let{expanded=expanded+it.id}
                                 if (target?.botComment == true) {
                                     viewModel.aiRepo.generateAndPostBotReply(me, post, target, txt)
                                 }

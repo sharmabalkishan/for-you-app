@@ -28,6 +28,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
@@ -38,7 +39,14 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.tasks.await
+
+sealed interface CommentStreamState {
+    data object Loading:CommentStreamState
+    data class Data(val comments:List<PostComment>,val fromCache:Boolean):CommentStreamState
+    data class Failure(val accessDenied:Boolean):CommentStreamState
+}
 
 class SocialRepository(
     private val db: FirebaseFirestore,
@@ -886,6 +894,18 @@ class SocialRepository(
             .map { snap ->
                 snap.toObjects(PostComment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             }.catch { if(it is CancellationException) throw it; emit(emptyList()) }
+
+    /** Sheet-specific stream: cache and listener errors are not equivalent to a confirmed empty thread. */
+    fun observeCommentStream(postId:String):Flow<CommentStreamState> =
+        db.collection("posts").document(postId).collection("comments")
+            .orderBy("createdAt",Query.Direction.ASCENDING)
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snap ->
+                CommentStreamState.Data(snap.toObjects(PostComment::class.java,DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),snap.metadata.isFromCache) as CommentStreamState
+            }.onStart { emit(CommentStreamState.Loading) }.catch { error ->
+                if(error is CancellationException)throw error
+                emit(CommentStreamState.Failure(error is FirebaseFirestoreException && error.code in setOf(FirebaseFirestoreException.Code.PERMISSION_DENIED,FirebaseFirestoreException.Code.UNAUTHENTICATED)))
+            }
 
     suspend fun addComment(
         post: Post,
