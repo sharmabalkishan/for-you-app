@@ -874,6 +874,57 @@ test("V2 private DM share authorization is checked for recipient and sender",asy
   await assertFails(alice.doc("chats/"+chatAB+"/messages/msg3").set({...make("msg3",BOB),storyShare:{...make("msg3",BOB).storyShare,storyAuthorName:"leaked metadata"}}));
 });
 
+test("V2 story delivery atomically creates an authorized thread and reconciles a stable message ID",async()=>{
+  const data=await seedV2("followers");
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const field=(firebase.default||firebase).firestore.FieldValue;
+  const ts=()=>field.serverTimestamp();
+  const alice=testEnv.authenticatedContext(ALICE).firestore();
+  const equal=require("node:assert/strict").equal;
+  async function send(db,peer,id,friend){
+    const chat=db.doc("chats/"+[ALICE,peer].sort().join("_"));
+    const msg=chat.collection("messages").doc(id);
+    return db.runTransaction(async tx=>{
+      const thread=await tx.get(chat);
+      if(thread.exists){
+        const previous=await tx.get(msg);
+        if(previous.exists){
+          equal(previous.data().senderId,ALICE);
+          equal(previous.data().receiverId,peer);
+          equal(previous.data().storyShare.storyId,"story_1");
+          return false;
+        }
+        tx.update(chat,{lastMessage:"Shared a story",lastMessageType:"story_share",lastMessageTypeAt:ts(),lastSenderId:ALICE,
+          unreadBy:field.arrayUnion(peer),["unreadCounts."+peer]:field.increment(1),updatedAt:ts()});
+      }else{
+        tx.set(chat,{participantUids:[ALICE,peer],theme:"Soft Love",status:friend?"active":"request",requestedBy:ALICE,
+          lastMessage:"Shared a story",lastMessageType:"story_share",lastMessageTypeAt:ts(),lastSenderId:ALICE,
+          unreadBy:[peer],unreadCounts:{[ALICE]:0,[peer]:1},mutedBy:[],createdAt:ts(),updatedAt:ts()});
+      }
+      tx.set(msg,{messageId:id,senderId:ALICE,receiverId:peer,participantUids:[ALICE,peer],type:"story_share",text:"hello",
+        storyShare:{storyId:"story_1",storyAuthorId:ALICE,storyAuthorName:"",storyExpiresAt:data.expiresAt,audience:"followers"},
+        deliveredBy:[ALICE],readBy:[ALICE],createdAt:ts()});
+      return true;
+    });
+  }
+  equal(await assertSucceeds(send(alice,BOB,"stable_story_1",true)),true);
+  equal(await assertSucceeds(send(alice,BOB,"stable_story_1",true)),false);
+  const ref=alice.doc("chats/"+[ALICE,BOB].sort().join("_"));
+  equal((await ref.get()).data().unreadCounts[BOB],1);
+  equal((await ref.collection("messages").get()).size,1);
+  equal(await assertSucceeds(send(alice,BOB,"stable_story_2",true)),true);
+  equal((await ref.get()).data().unreadCounts[BOB],2);
+  equal((await ref.collection("messages").get()).size,2);
+  // An unauthorized recipient must not acquire an empty chat as a side effect.
+  await assertFails(send(alice,CHARLIE,"rejected_story",false));
+  equal((await alice.doc("chats/"+[ALICE,CHARLIE].sort().join("_")).get()).exists,false);
+  // Already-delivered IDs remain reconcilable after expiry; a new send is denied.
+  await testEnv.withSecurityRulesDisabled(async c=>c.firestore().doc("storiesV2/story_1").update({expiresAt:pastTs()}));
+  equal(await assertSucceeds(send(alice,BOB,"stable_story_1",true)),false);
+  await assertFails(send(alice,BOB,"expired_story",true));
+  equal((await ref.get()).data().unreadCounts[BOB],2);
+});
+ 
 test("V2 cannot self-grant access by fabricating a friendship",async()=>{
   await seedV2("followers");
   const charlie=testEnv.authenticatedContext(CHARLIE).firestore();

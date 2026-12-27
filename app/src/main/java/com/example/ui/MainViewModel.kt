@@ -74,6 +74,7 @@ class MainViewModel(
 ) : ViewModel() {
     val storyV2Repo = com.example.data.repository.StoryV2Repository(socialRepo.firestoreDb)
     val storyInteractions=StoryInteractionController(currentUserId,storyV2Repo,viewModelScope,::showToast)
+    val storyDelivery=StoryDeliveryController(currentUserId,chatRepo,storyV2Repo,viewModelScope)
 
     private fun <T> Flow<T>.toSafeUiState(tag: String): StateFlow<UiState<T>> =
         this.map<T, UiState<T>> { UiState.Success(it) }

@@ -17,6 +17,9 @@ import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
@@ -237,25 +240,66 @@ class ChatRepository(
         catch (e: Exception) { handleFirestoreError(e, OperationType.CREATE, "chats/$chatId/messages"); Result.failure(e) }
     }
 
-    suspend fun sendStory(otherUid: String, story: StoryV2, note: String, reply: Boolean, isFriend: Boolean): Result<Unit> {
+    // Story-only path: a retry uses the exact same recipient/message ID and a
+    // successful transaction writes the message, inbox preview and unread count together.
+    suspend fun sendStory(otherUid:String,story:StoryV2,note:String,reply:Boolean,isFriend:Boolean,
+        clientMessageId:String="story_"+UUID.randomUUID().toString(),notificationScope:CoroutineScope?=null):Result<Unit> {
         val uid=try{requireUserId()}catch(e:Exception){return Result.failure(e)}
-        return try {
-            check(story.isActive() && (if(reply) story.allowReplies else story.allowShare))
-            val chatId=ensureChat(otherUid,isFriend).getOrThrow()
-            val chatRef=db.collection("chats").document(chatId);val message=chatRef.collection("messages").document()
-            val batch=db.batch()
-            val metadata=mapOf("storyId" to story.id,"storyAuthorId" to story.authorId,"storyAuthorName" to "",
-                "storyExpiresAt" to (story.expiresAt ?: error("Expired story")),"audience" to story.audience)
-            val type=if(reply) "story_reply" else "story_share"
-            batch.set(message,mapOf("messageId" to message.id,"senderId" to uid,"receiverId" to otherUid,
-                "participantUids" to listOf(uid,otherUid),"type" to type,"text" to note.take(2000),"storyShare" to metadata,
-                "deliveredBy" to listOf(uid),"readBy" to listOf(uid),"createdAt" to FieldValue.serverTimestamp()))
-            batch.update(chatRef,mapOf("lastMessage" to if(reply) "Replied to your story" else "Shared a story","lastMessageType" to type,"lastMessageTypeAt" to FieldValue.serverTimestamp(),"lastSenderId" to uid,
-                "unreadBy" to FieldValue.arrayUnion(otherUid),"unreadCounts.$otherUid" to FieldValue.increment(1L),"updatedAt" to FieldValue.serverTimestamp()))
-            batch.commit().await()
-            try{sendPushNotification(chatId,message.id)}catch(e:CancellationException){throw e}catch(_:Exception){}
+        if(uid==otherUid||!com.example.core.PostLinks.validId(otherUid)||!com.example.core.PostLinks.validId(clientMessageId))
+            return Result.failure(IllegalArgumentException("Invalid story delivery"))
+        val chatId=pairDocId(uid,otherUid)
+        return try{
+            val chatRef=db.collection("chats").document(chatId)
+            val message=chatRef.collection("messages").document(clientMessageId)
+            val type=if(reply)"story_reply" else "story_share"
+            val preview=if(reply)"Replied to your story" else "Shared a story"
+            val committed=db.runTransaction{tx->
+                val thread=tx.get(chatRef)
+                if(thread.exists()){
+                    check((thread.get("participantUids") as? List<*>)?.toSet()==setOf(uid,otherUid)){"Chat unavailable"}
+                    val previous=tx.get(message)
+                    if(previous.exists()){
+                        check(previous.getString("senderId")==uid&&previous.getString("receiverId")==otherUid&&
+                            previous.getString("type")==type&&previous.getString("storyShare.storyId")==story.id&&
+                            previous.getString("storyShare.storyAuthorId")==story.authorId){"Message ID already used"}
+                        // Reconcile even if the original story expired or the message was edited.
+                        return@runTransaction false
+                    }
+                }
+                check(story.isActive()&&(if(reply)story.allowReplies&&otherUid==story.authorId&&note.isNotBlank() else story.allowShare)){"Story unavailable"}
+                val metadata=mapOf("storyId" to story.id,"storyAuthorId" to story.authorId,"storyAuthorName" to "",
+                    "storyExpiresAt" to (story.expiresAt?:error("Expired story")),"audience" to story.audience)
+                val payload=mapOf("messageId" to message.id,"senderId" to uid,"receiverId" to otherUid,
+                    "participantUids" to listOf(uid,otherUid),"type" to type,"text" to note.take(2000),"storyShare" to metadata,
+                    "deliveredBy" to listOf(uid),"readBy" to listOf(uid),"createdAt" to FieldValue.serverTimestamp())
+                if(thread.exists()){
+                    tx.update(chatRef,mapOf("lastMessage" to preview,"lastMessageType" to type,"lastMessageTypeAt" to FieldValue.serverTimestamp(),
+                        "lastSenderId" to uid,"unreadBy" to FieldValue.arrayUnion(otherUid),"unreadCounts.$otherUid" to FieldValue.increment(1L),
+                        "updatedAt" to FieldValue.serverTimestamp()))
+                }else{
+                    // Create the thread only if its first story message is authorized too.
+                    // A missing parent cannot authorize a child read; the unique ID is used
+                    // for create and the unchanged rules reject overwriting orphaned messages.
+                    tx.set(chatRef,mapOf("participantUids" to listOf(uid,otherUid),"theme" to "Soft Love","status" to if(isFriend)"active" else "request",
+                        "requestedBy" to uid,"lastMessage" to preview,"lastMessageType" to type,"lastMessageTypeAt" to FieldValue.serverTimestamp(),
+                        "lastSenderId" to uid,"unreadBy" to listOf(otherUid),"unreadCounts" to mapOf(uid to 0L,otherUid to 1L),
+                        "mutedBy" to emptyList<String>(),"createdAt" to FieldValue.serverTimestamp(),"updatedAt" to FieldValue.serverTimestamp()))
+                }
+                tx.set(message,payload)
+                true
+            }.await()
+            // Push transport is best-effort, not the Firestore delivery receipt.
+            // In the account controller it runs independently of the UI send state.
+            if(committed){
+                if(notificationScope!=null)notificationScope.launch{
+                    try{if(auth.currentUser?.uid==uid)sendPushNotification(chatId,message.id)}
+                    catch(e:CancellationException){throw e}catch(_:Exception){}
+                }else try{sendPushNotification(chatId,message.id)}catch(e:CancellationException){throw e}catch(_:Exception){}
+            }
             Result.success(Unit)
-        } catch(e:CancellationException){throw e}catch(e:Exception){Result.failure(e)}
+        }catch(e:CancellationException){throw e}catch(e:Exception){
+            Result.failure(e)
+        }
     }
 
     private suspend fun sendPushNotification(chatId: String, messageId: String) {

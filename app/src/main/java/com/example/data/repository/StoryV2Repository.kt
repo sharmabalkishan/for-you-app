@@ -131,8 +131,16 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
         rememberSeen(story.id)
     }
     suspend fun react(story: StoryV2, me: UserProfile, emoji: String) {
-        recordView(story, me)
-        stories.document(story.id).collection("views").document(me.userId).update("reaction", emoji).await()
+        check(story.authorId!=me.userId&&story.isActive()&&(emoji.isEmpty()||emoji in com.example.core.StoryDeliveryPolicy.emojis))
+        if(story.id !in recordedSeenIds.value)recordView(story,me)
+        val ref=stories.document(story.id);val view=ref.collection("views").document(me.userId)
+        db.runTransaction{tx->
+            val current=tx.get(ref).toObject(StoryV2::class.java)?:error("Story unavailable")
+            check(current.isActive()&&current.authorId==story.authorId&&current.authorId!=me.userId)
+            val marker=tx.get(view);check(marker.exists()){"View not confirmed"}
+            if(marker.getString("reaction")!=emoji)tx.update(view,"reaction",emoji)
+            Unit
+        }.await()
     }
     // Heart likes are independent of emoji reactions and visible only to the viewer and author.
     fun observeLiked(storyId:String,uid:String):Flow<Boolean?> =

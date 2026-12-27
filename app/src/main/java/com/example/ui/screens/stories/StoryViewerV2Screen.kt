@@ -93,6 +93,26 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
     var burst by remember(id){mutableStateOf("")}
     LaunchedEffect(burst){if(burst.isNotBlank()){delay(850);burst=""}}
     var reply by rememberSaveable(id){mutableStateOf("")};var notice by remember(id){mutableStateOf("")};var sending by remember(id){mutableStateOf(false)}
+    val deliveryJobs by vm.storyDelivery.jobs.collectAsStateWithLifecycle()
+    val replyKey=StoryDeliveryKey(id,StoryDeliveryKind.REPLY)
+    val reactionKey=StoryDeliveryKey(id,StoryDeliveryKind.REACTION)
+    val replyJob=deliveryJobs[replyKey]
+    val reactionJob=deliveryJobs[reactionKey]
+    val deliveryBusy=replyJob?.phase==StoryDeliveryPhase.RUNNING||reactionJob?.phase==StoryDeliveryPhase.RUNNING
+    val deliveryRetry=replyJob?.phase==StoryDeliveryPhase.RETRY||reactionJob?.phase==StoryDeliveryPhase.RETRY
+    LaunchedEffect(id,replyJob?.phase){
+        if(replyJob?.phase==StoryDeliveryPhase.COMPLETE){
+            if(reply.trim()==replyJob.note)reply=""
+            focusManager.clearFocus();notice="Reply sent";vm.storyDelivery.dismiss(replyKey)
+        }
+    }
+    LaunchedEffect(id,reactionJob?.phase){
+        if(reactionJob?.phase==StoryDeliveryPhase.COMPLETE){
+            burst=reactionJob.note
+            notice=if(reactionJob.targets.isEmpty())"Reaction saved" else "Reaction sent"
+            vm.storyDelivery.dismiss(reactionKey)
+        }
+    }
     var playingReady by remember(id,retry){mutableStateOf(false)}
     var buffering by remember(id,retry){mutableStateOf(false)}
     val owner=LocalLifecycleOwner.current
@@ -157,7 +177,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
         player?.addListener(listener)
         onDispose{player?.removeListener(listener);player?.release()}
     }
-    val paused=pressed||shareSheet||commentsSheet||stickerSheet||reactionsSheet||insights||highlightPicker||menu||confirmDelete||replyFocused||reply.isNotBlank()||!foreground||sending||error.isNotBlank()||s==null
+    val paused=pressed||shareSheet||commentsSheet||stickerSheet||reactionsSheet||insights||highlightPicker||menu||confirmDelete||replyFocused||reply.isNotBlank()||!foreground||sending||deliveryBusy||deliveryRetry||error.isNotBlank()||s==null
     val pausedNow by rememberUpdatedState(paused)
     LaunchedEffect(player,paused,muted){player?.volume=if(muted)0f else 1f;player?.playWhenReady=!paused}
     LaunchedEffect(restart){if(restart>0)player?.seekTo(0L)}
@@ -202,23 +222,24 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
         read
     }
     val heartActions by vm.storyInteractions.actions.collectAsStateWithLifecycle()
-    val heart=StoryInteractionPolicy.control(heartRead,heartActions[id],playingReady&&error.isBlank()&&!sending)
+    val heart=StoryInteractionPolicy.control(heartRead,heartActions[id],playingReady&&error.isBlank()&&!sending&&!deliveryBusy)
     fun toggleLike(){
         val item=s?:return
         if(!heart.enabled||item.authorId==me.userId)return
         if(heart.retry)vm.storyInteractions.retry(id)
         else if(vm.storyInteractions.toggle(item,me)==true)burst="♥"
     }
-    fun sendReply(note:String) {
-        val item=s?:return;if(note.isBlank()||sending||!item.allowReplies)return
-        sending=true;scope.launch{try{vm.chatRepo.sendStory(item.authorId,item,note.trim(),true,item.authorId in friendIds).getOrThrow();reply="";focusManager.clearFocus();notice="Reply sent"}catch(e:CancellationException){throw e}catch(_:Exception){notice="Reply could not be sent. Try again."}finally{sending=false}}
+    fun sendReply(note:String){
+        val item=s?:return
+        if(note.isBlank()||sending||deliveryBusy||replyJob!=null||!item.allowReplies||!playingReady||error.isNotBlank())return
+        if(!vm.storyDelivery.start(item,me,StoryDeliveryKind.REPLY,note,setOf(item.authorId),friendIds))notice="Reply unavailable."
     }
     fun react(emoji:String){
-        val item=s?:return;if(sending || !playingReady)return
-        reactionsSheet=false;sending=true
-        scope.launch{try{repo.react(item,me,emoji);burst=emoji;notice="Reaction sent"
-            if(item.allowReplies)try{vm.chatRepo.sendStory(item.authorId,item,emoji,true,item.authorId in friendIds).getOrThrow()}catch(e:CancellationException){throw e}catch(_:Exception){notice="Reaction saved; DM could not be sent"}
-        }catch(e:CancellationException){throw e}catch(_:Exception){notice="Reaction failed"}finally{sending=false}}
+        val item=s?:return
+        if(sending||deliveryBusy||reactionJob!=null||!playingReady||error.isNotBlank())return
+        reactionsSheet=false
+        if(!vm.storyDelivery.start(item,me,StoryDeliveryKind.REACTION,emoji,
+                if(item.allowReplies)setOf(item.authorId)else emptySet(),friendIds))notice="Reaction unavailable."
     }
     fun external(copy:Boolean) {
         val item=s?:return
@@ -304,16 +325,16 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
                     if(s.authorId==me.userId){
                         TextButton(onClick={insights=true},modifier=Modifier.weight(1f)){Text("${s.viewCount} viewers · ${s.shareCount} shares",color=Color.White)}
                     }else{
-                        if(s.allowReplies)OutlinedTextField(reply,{reply=it.take(1000)},placeholder={Text("Send message",color=Color.White.copy(alpha=.65f),maxLines=1)},
+                        if(s.allowReplies||replyJob!=null)OutlinedTextField(replyJob?.note?:reply,{reply=it.take(1000)},enabled=replyJob==null&&!deliveryBusy,placeholder={Text("Send message",color=Color.White.copy(alpha=.65f),maxLines=1)},
                             modifier=Modifier.weight(1f).onFocusChanged{replyFocused=it.isFocused},singleLine=true,shape=RoundedCornerShape(22.dp),
                             colors=OutlinedTextFieldDefaults.colors(focusedTextColor=Color.White,unfocusedTextColor=Color.White,focusedBorderColor=Color(0xFFFF6AA2),unfocusedBorderColor=Color.White.copy(alpha=.4f)),
-                            trailingIcon={if(reply.isNotBlank())IconButton(onClick={sendReply(reply)},enabled=!sending){Icon(Icons.AutoMirrored.Filled.Send,"Send private reply",tint=Color(0xFFFF6AA2))}})
+                            trailingIcon={if(replyJob==null&&reply.isNotBlank())IconButton(onClick={sendReply(reply)},enabled=!sending&&!deliveryBusy&&playingReady&&error.isBlank()){Icon(Icons.AutoMirrored.Filled.Send,"Send private reply",tint=Color(0xFFFF6AA2))}})
                         else Text("Replies off",color=Color.LightGray,modifier=Modifier.weight(1f),fontSize=12.sp)
                         if(heart.retry){
                             IconButton(onClick={toggleLike()},enabled=heart.enabled,modifier=Modifier.size(44.dp)){
                                 Icon(Icons.Filled.Refresh,"Retry story like sync",tint=Color.White)
                             }
-                        }else Box(Modifier.size(44.dp).combinedClickable(enabled=heart.enabled,onClick={toggleLike()},onLongClick={reactionsSheet=true}),contentAlignment=Alignment.Center){
+                        }else Box(Modifier.size(44.dp).combinedClickable(enabled=heart.enabled,onClick={toggleLike()},onLongClick={if(reactionJob==null)reactionsSheet=true}),contentAlignment=Alignment.Center){
                             Icon(if(heart.liked)Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                                 if(heart.busy)"Updating story like" else if(heart.liked)"Unlike story" else "Like story",
                                 tint=if(heart.liked)Color(0xFFFF6AA2)else Color.White,modifier=Modifier.size(27.dp))
@@ -322,12 +343,28 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
                     if(s.allowReplies)IconButton(onClick={focusManager.clearFocus();commentsSheet=true},modifier=Modifier.size(44.dp)){Icon(Icons.Filled.ChatBubbleOutline,"Story comments",tint=Color.White,modifier=Modifier.size(25.dp))}
                     if(s.allowShare)IconButton(onClick={focusManager.clearFocus();shareSheet=true},modifier=Modifier.size(44.dp)){Icon(Icons.AutoMirrored.Filled.Send,"Send story",tint=Color.White,modifier=Modifier.size(25.dp))}
                 }
+                if(deliveryBusy)Text("Confirming delivery…",color=Color.White.copy(alpha=.8f),fontSize=12.sp,modifier=Modifier.padding(horizontal=14.dp))
+                if(replyJob?.phase==StoryDeliveryPhase.RETRY){
+                    Text("Reply delivery unconfirmed. Retry the same message; dismissing does not unsend it.",color=Color.White,fontSize=12.sp,modifier=Modifier.padding(horizontal=14.dp))
+                    Row(Modifier.padding(horizontal=8.dp)){
+                        TextButton(onClick={vm.storyDelivery.retry(s,me,StoryDeliveryKind.REPLY,friendIds)},enabled=!deliveryBusy){Text("Retry reply",color=Color.White)}
+                        TextButton(onClick={vm.storyDelivery.dismiss(replyKey);reply="";focusManager.clearFocus()},enabled=!deliveryBusy){Text("Dismiss retry",color=Color.LightGray)}
+                    }
+                }
+                if(reactionJob?.phase==StoryDeliveryPhase.RETRY){
+                    Text(if(reactionJob.reactionSaved)"Reaction saved; DM delivery unconfirmed." else "Reaction not confirmed.",
+                        color=Color.White,fontSize=12.sp,modifier=Modifier.padding(horizontal=14.dp))
+                    Row(Modifier.padding(horizontal=8.dp)){
+                        TextButton(onClick={vm.storyDelivery.retry(s,me,StoryDeliveryKind.REACTION,friendIds)},enabled=!deliveryBusy){Text("Retry reaction",color=Color.White)}
+                        TextButton(onClick={vm.storyDelivery.dismiss(reactionKey)},enabled=!deliveryBusy){Text("Dismiss retry",color=Color.LightGray)}
+                    }
+                }
                 if(notice.isNotBlank())Text(notice,color=Color.White.copy(alpha=.85f),fontSize=12.sp,modifier=Modifier.padding(start=14.dp,end=14.dp,bottom=6.dp))
             }
             if(reactionsSheet)ModalBottomSheet(onDismissRequest={reactionsSheet=false}){
                 Text("React to story",style=MaterialTheme.typography.titleLarge,modifier=Modifier.padding(16.dp))
                 Row(Modifier.fillMaxWidth().padding(bottom=20.dp),horizontalArrangement=Arrangement.SpaceEvenly){
-                    listOf("❤️","🔥","😍","😂","👏","😮","😢").forEach{emoji->TextButton(onClick={react(emoji)},enabled=!sending){Text(emoji,fontSize=22.sp)}}
+                    listOf("❤️","🔥","😍","😂","👏","😮","😢").forEach{emoji->TextButton(onClick={react(emoji)},enabled=!sending&&!deliveryBusy&&reactionJob==null){Text(emoji,fontSize=22.sp)}}
                 }
             }
             if(stickerSheet && s.interactiveSticker!=null)StoryStickerInteractionSheet(s,me,vm,repo,onDismiss={stickerSheet=false})
@@ -335,7 +372,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
             if(highlightPicker)AlertDialog(onDismissRequest={highlightPicker=false},title={Text("Save to highlight album")},text={Column{Text("The story keeps its original audience.");OutlinedTextField(highlightName,{highlightName=it.take(40)},label={Text("Album name")})}},
                 confirmButton={TextButton(enabled=highlightName.isNotBlank(),onClick={highlightPicker=false;sending=true;scope.launch{try{repo.saveHighlight(s,highlightName);notice="Saved to profile highlights"}catch(e:CancellationException){throw e}catch(_:Exception){notice="Could not save highlight. Retry."}finally{sending=false}}}){Text("Save")}},dismissButton={TextButton(onClick={highlightPicker=false}){Text("Cancel")}})
             if(confirmDelete) AlertDialog(onDismissRequest={confirmDelete=false},title={Text("Delete story?")},text={Text("This story and its shared previews will become unavailable. Any saved archive or highlight copy is managed separately.")},confirmButton={TextButton(onClick={confirmDelete=false;scope.launch{try{try{StoryMediaClient.delete(s.id)}catch(e:CancellationException){throw e}catch(_:Exception){};repo.delete(s.id);onClose()}catch(e:CancellationException){throw e}catch(_:Exception){notice="Delete failed"}}}){Text("Delete")}},dismissButton={TextButton(onClick={confirmDelete=false}){Text("Cancel")}})
-            if(shareSheet)StoryShareSheet(s,me,vm,repo,onDismiss={shareSheet=false},onExternal={external(false)},onCopy={external(true)})
+            if(shareSheet)StoryShareSheet(s,me,vm,onDismiss={shareSheet=false},onExternal={external(false)},onCopy={external(true)})
             if(insights)StoryInsights(s,repo){insights=false}
         }
     }
@@ -412,26 +449,64 @@ private fun StoryInsights(story:StoryV2,repo:StoryV2Repository,onDismiss:()->Uni
 
 @Composable
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
-private fun StoryShareSheet(story:StoryV2,me:UserProfile,vm:MainViewModel,repo:StoryV2Repository,onDismiss:()->Unit,onExternal:()->Unit,onCopy:()->Unit){
+private fun StoryShareSheet(story:StoryV2,me:UserProfile,vm:MainViewModel,onDismiss:()->Unit,onExternal:()->Unit,onCopy:()->Unit){
     val chats by vm.chatsState.collectAsStateWithLifecycle();val directory by vm.directoryState.collectAsStateWithLifecycle()
     val friends by vm.feedFriendIdsState.collectAsStateWithLifecycle()
     val following by vm.followingIdsState.collectAsStateWithLifecycle()
-    val followerFlow=remember(me.userId){vm.followRepo.ids(me.userId,"followers")}
-    val followers by followerFlow.collectAsStateWithLifecycle(initialValue=null)
+    val followers by vm.followerIdsState.collectAsStateWithLifecycle()
     val recent=chats.flatMap{it.participantUids}.filter{it!=me.userId}.toSet()
     val blocked by vm.blockedUsersState.collectAsStateWithLifecycle();val hidden=blocked.map{it.blockedUid}.toSet()
-    var query by remember{mutableStateOf("")};var note by remember{mutableStateOf("")};var selected by remember{mutableStateOf(emptySet<String>())};var busy by remember{mutableStateOf(false)};var result by remember{mutableStateOf("")};val scope=rememberCoroutineScope()
+    val jobs by vm.storyDelivery.jobs.collectAsStateWithLifecycle()
+    val key=StoryDeliveryKey(story.id,StoryDeliveryKind.SHARE)
+    val job=jobs[key]
+    val busy=job?.phase==StoryDeliveryPhase.RUNNING
+    var query by remember{mutableStateOf("")}
+    var note by rememberSaveable(story.id){mutableStateOf("")}
+    var selected by remember(story.id){mutableStateOf(emptySet<String>())}
+    var result by remember{mutableStateOf("")}
+    val chosen=job?.targets?.map{it.uid}?.toSet()?:selected
     val people=directory.filter{it.userId in (friends+recent+following.orEmpty()+followers.orEmpty())&&it.userId!=me.userId&&it.userId !in hidden&&(it.fullName.contains(query,true)||it.username.contains(query,true))}
-    ModalBottomSheet(onDismissRequest={if(!busy)onDismiss()}){
+    fun toggle(uid:String,checked:Boolean){
+        if(job!=null)return
+        if(!checked)selected=selected-uid
+        else if(selected.size<StoryDeliveryPolicy.MAX_RECIPIENTS)selected=selected+uid
+    }
+    ModalBottomSheet(onDismissRequest=onDismiss){
         Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
             Text("Send in chat",style=MaterialTheme.typography.titleLarge)
             OutlinedTextField(query,{query=it},placeholder={Text("Search friends and recent chats")},modifier=Modifier.fillMaxWidth())
-            LazyColumn(Modifier.heightIn(max=260.dp)){items(people,key={it.userId}){u->Row(Modifier.fillMaxWidth().clickable(enabled=!busy){selected=if(u.userId in selected)selected-u.userId else selected+u.userId},verticalAlignment=Alignment.CenterVertically){Checkbox(u.userId in selected,{checked->selected=if(checked)selected+u.userId else selected-u.userId},enabled=!busy);UserAvatar(u.fullName,u.photoUrl,size=34.dp);Text(u.fullName,Modifier.padding(start=8.dp))}}}
-            OutlinedTextField(note,{note=it.take(2000)},placeholder={Text("Optional note")},modifier=Modifier.fillMaxWidth())
-            Button(onClick={busy=true;scope.launch{val failed=mutableSetOf<String>();var sent=0
-                try{selected.forEach{uid->if(vm.chatRepo.sendStory(uid,story,note,false,uid in friends).isSuccess)sent++ else failed.add(uid)};if(sent>0)try{repo.recordShare(story,me.userId)}catch(e:CancellationException){throw e}catch(_:Exception){};selected=failed;result="Sent to $sent · ${failed.size} unavailable or not authorized"}finally{busy=false}
-            }},enabled=selected.isNotEmpty()&&!busy,modifier=Modifier.fillMaxWidth()){Text(if(busy)"Sending…" else "Send to ${selected.size}")}
-            if(story.audience=="public"){Row{TextButton(onClick=onCopy){Text("Copy link")};TextButton(onClick=onExternal){Text("Share outside")}}}
+            if(job==null)Text("Select up to ${StoryDeliveryPolicy.MAX_RECIPIENTS} people",style=MaterialTheme.typography.bodySmall)
+            LazyColumn(Modifier.heightIn(max=260.dp)){
+                items(people,key={it.userId}){u->
+                    val editable=job==null&&(u.userId in selected||selected.size<StoryDeliveryPolicy.MAX_RECIPIENTS)
+                    Row(Modifier.fillMaxWidth().clickable(enabled=editable){toggle(u.userId,u.userId !in chosen)},verticalAlignment=Alignment.CenterVertically){
+                        Checkbox(u.userId in chosen,{toggle(u.userId,it)},enabled=editable)
+                        UserAvatar(u.fullName,u.photoUrl,size=34.dp)
+                        Text(u.fullName,Modifier.weight(1f).padding(start=8.dp))
+                        if(u.userId in job?.confirmed.orEmpty())Icon(Icons.Filled.Check,"Sent",tint=MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            OutlinedTextField(job?.note?:note,{note=it.take(StoryDeliveryPolicy.MAX_NOTE)},enabled=job==null,placeholder={Text("Optional note")},modifier=Modifier.fillMaxWidth())
+            when{
+                job==null->Button(onClick={
+                    if(!vm.storyDelivery.start(story,me,StoryDeliveryKind.SHARE,note,selected-hidden,friends))result="Story or recipients unavailable."
+                    else result=""
+                },enabled=(selected-hidden).isNotEmpty()&&story.allowShare&&story.isActive(),modifier=Modifier.fillMaxWidth()){Text("Send to ${(selected-hidden).size}")}
+                job.phase==StoryDeliveryPhase.RUNNING->Text("Confirming ${job.confirmed.size} of ${job.targets.size}… You can close this sheet.")
+                job.phase==StoryDeliveryPhase.RETRY->{
+                    Text("Sent to ${job.confirmed.size} · ${StoryDeliveryPolicy.pending(job).size} unconfirmed or unavailable")
+                    Button(onClick={vm.storyDelivery.retry(story,me,StoryDeliveryKind.SHARE,friends)},modifier=Modifier.fillMaxWidth()){
+                        Text("Retry ${StoryDeliveryPolicy.pending(job).size}")
+                    }
+                    TextButton(onClick={vm.storyDelivery.dismiss(key);selected=emptySet();note=""}){Text("Dismiss retry (does not unsend)")}
+                }
+                else->{
+                    Text("Sent to ${job.confirmed.size}")
+                    TextButton(onClick={vm.storyDelivery.dismiss(key);selected=emptySet();note=""}){Text("New share")}
+                }
+            }
+            if(story.audience=="public"&&story.allowShare&&!busy){Row{TextButton(onClick=onCopy){Text("Copy link")};TextButton(onClick=onExternal){Text("Share outside")}}}
             if(result.isNotBlank())Text(result)
         }
     }
@@ -439,14 +514,28 @@ private fun StoryShareSheet(story:StoryV2,me:UserProfile,vm:MainViewModel,repo:S
 
 @Composable
 fun StoryChatCard(share:StoryShare,repo:StoryV2Repository,onOpen:(String)->Unit,color:Color){
-    val ctx=LocalContext.current;val flow=remember(share.storyId){repo.observeStory(share.storyId)}
-    val story by flow.collectAsStateWithLifecycle(initialValue=null)
-    var clock by remember{mutableLongStateOf(System.currentTimeMillis())};var url by remember(share.storyId){mutableStateOf("")}
+    val ctx=LocalContext.current
+    var retry by remember(share.storyId){mutableIntStateOf(0)}
+    var story by remember(share.storyId,retry){mutableStateOf<StoryV2?>(null)}
+    var resolved by remember(share.storyId,retry){mutableStateOf(false)}
+    var clock by remember{mutableLongStateOf(System.currentTimeMillis())}
+    var url by remember(share.storyId,retry){mutableStateOf("")}
     LaunchedEffect(Unit){while(true){delay(1000);clock=System.currentTimeMillis()}}
-    val item=story?.takeIf{it.isActive(clock)}
-    LaunchedEffect(item?.id){url="";if(item!=null)try{url=StoryMediaClient.url(item.id,true)}catch(e:CancellationException){throw e}catch(_:Exception){}}
-    if((share.storyExpiresAt?.toDate()?.time?:0L)<=clock)Text("Story expired",color=color)
-    else if(item==null)Text("Story unavailable",color=color)
+    val expired=(share.storyExpiresAt?.toDate()?.time?:0L)<=clock
+    LaunchedEffect(share.storyId,retry,expired){
+        if(!expired)repo.observeViewerStory(share.storyId).collect{story=it;resolved=true}
+    }
+    LaunchedEffect(share.storyId,retry,resolved,expired){
+        if(!resolved&&!expired){delay(12_000L);resolved=true}
+    }
+    val item=story?.takeIf{!expired&&it.isActive(clock)}
+    LaunchedEffect(item?.id,retry){url="";if(item!=null)try{url=StoryMediaClient.url(item.id,true)}catch(e:CancellationException){throw e}catch(_:Exception){}}
+    if(expired)Text("Story expired",color=color)
+    else if(!resolved)Text("Checking story…",color=color)
+    else if(item==null)Column{
+        Text("Story unavailable",color=color)
+        TextButton(onClick={retry++}){Text("Retry",color=color)}
+    }
     else Column(Modifier.fillMaxWidth().clickable{onOpen(item.id)},verticalArrangement=Arrangement.spacedBy(5.dp)){
         Row(verticalAlignment=Alignment.CenterVertically){UserAvatar(item.authorName,item.authorAvatar,size=30.dp);Text(item.authorName,Modifier.padding(start=6.dp),color=color)}
         if(url.isNotBlank())AsyncImage(model=ImageRequest.Builder(ctx).data(url).diskCachePolicy(CachePolicy.DISABLED).memoryCachePolicy(CachePolicy.DISABLED).build(),contentDescription="Story preview",modifier=Modifier.height(116.dp).fillMaxWidth(),contentScale=ContentScale.Fit)
