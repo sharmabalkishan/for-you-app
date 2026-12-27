@@ -204,18 +204,19 @@ class ChatRepository(
     suspend fun sharePost(chatId: String, otherUid: String, post: Post, note: String = ""): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         if (post.audience == "private") return Result.failure(IllegalArgumentException("Private posts cannot be shared."))
+        if (!com.example.core.PostAccessPolicy.validMediaRecord(post)) return Result.failure(IllegalArgumentException("Post unavailable."))
         return try {
             val chatRef = db.collection("chats").document(chatId)
             val message = chatRef.collection("messages").document()
-            // Restricted posts are resolved from live authorized data; do not
-            // permanently copy their media into another user's chat.
+            // Resolve every shared card from live authorized data. Do not persist raw
+            // media or captions that could remain after an audience change.
             val publicPreview = post.audience == "public"
             val shared = mapOf(
                 "postId" to post.id, "authorId" to post.authorId,
                 "authorHandle" to (if (publicPreview) "@${post.authorUsername}" else ""),
-                "authorAvatarUrl" to (if (publicPreview) post.authorPhotoUrl.takeIf { it.length <= 250_000 }.orEmpty() else ""),
-                "thumbnailUrl" to (if(publicPreview&&post.mediaType!="carousel") (if(post.mediaType=="video")post.thumbnailUrl else post.mediaUrls.firstOrNull().orEmpty()).takeIf{it.length<=250_000&&com.example.core.FeedMediaPolicy.validReference(it,"image")}.orEmpty() else ""),
-                "captionPreview" to (if (publicPreview) post.caption.take(240) else ""),
+                "authorAvatarUrl" to "",
+                "thumbnailUrl" to "",
+                "captionPreview" to "",
                 "mediaType" to if (post.mediaType == "video") "video" else "image"
             )
             val batch = db.batch()

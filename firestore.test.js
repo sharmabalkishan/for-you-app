@@ -1690,3 +1690,46 @@ test("V24 ten media slots validate every position and reject malformed or oversi
   const bad=a.batch();bad.set(post,{...data,mediaUrls:[...refs.slice(0,9),refs[0]]});bad.update(marker,{state:"active"});await assertFails(bad.commit());
   const good=a.batch();good.set(post,data);good.update(marker,{state:"active"});await assertSucceeds(good.commit());
 });
+
+
+test("V25 cancellation atomically locks draft, rejects forged time, and permits delayed cleanup only",async()=>{
+  const a=testEnv.authenticatedContext(ALICE).firestore(),b=testEnv.authenticatedContext(BOB).firestore();
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const ts=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
+  const id="cancel_v25",marker=a.doc("postVideoUploads/"+id),post=a.doc("posts/"+id);
+  const kinds=["image","video"],refs=kinds.map((_,i)=>"https://foryou.invalid/post-carousel/"+id+"/"+i);
+  const data={authorId:ALICE,authorName:"Alice",authorUsername:"alice",caption:"Cancelled",mediaType:"carousel",
+    mediaKinds:kinds,mediaUrls:refs,audience:"public",likesCount:0,commentsCount:0,createdAt:ts,updatedAt:ts};
+  await assertSucceeds(marker.set({authorId:ALICE,state:"draft",createdAt:ts,mediaKinds:kinds}));
+  await assertFails(marker.delete());
+  await assertFails(b.doc("postVideoUploads/"+id).update({state:"cancelling",cancelledAt:ts}));
+  await assertFails(marker.update({state:"cancelling",cancelledAt:new Date(0)}));
+  await assertSucceeds(marker.update({state:"cancelling",cancelledAt:ts}));
+  await assertFails(marker.update({state:"draft"}));
+  await assertFails(marker.delete());
+  const activate=a.batch();activate.set(post,data);activate.update(marker,{state:"active"});
+  await assertFails(activate.commit());
+  await testEnv.withSecurityRulesDisabled(async ctx=>ctx.firestore().doc("postVideoUploads/"+id).update({cancelledAt:new Date(Date.now()-190000)}));
+  await assertSucceeds(marker.delete());
+  await testEnv.withSecurityRulesDisabled(async ctx=>require("node:assert/strict").equal((await ctx.firestore().doc("posts/"+id).get()).exists,false));
+});
+
+test("V25 successful atomic publish cannot be reset; only post deletion unlocks media cleanup",async()=>{
+  const a=testEnv.authenticatedContext(ALICE).firestore();
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const ts=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
+  const id="active_v25",marker=a.doc("postVideoUploads/"+id),post=a.doc("posts/"+id);
+  const kinds=["image","video"],refs=kinds.map((_,i)=>"https://foryou.invalid/post-carousel/"+id+"/"+i);
+  await assertSucceeds(marker.set({authorId:ALICE,state:"draft",createdAt:ts,mediaKinds:kinds}));
+  const batch=a.batch();batch.set(post,{authorId:ALICE,authorName:"Alice",authorUsername:"alice",caption:"Published",mediaType:"carousel",
+    mediaKinds:kinds,mediaUrls:refs,audience:"public",likesCount:0,commentsCount:0,createdAt:ts,updatedAt:ts});batch.update(marker,{state:"active"});
+  await assertSucceeds(batch.commit());
+  await assertFails(marker.update({state:"cancelling",cancelledAt:ts}));
+  await assertFails(marker.delete());
+  const del=a.batch();del.delete(post);del.update(marker,{state:"deleting"});await assertSucceeds(del.commit());
+  await assertSucceeds(marker.delete());
+  // Older single-video clients can still remove an unpublished legacy draft.
+  const old=a.doc("postVideoUploads/legacy_v25");
+  await assertSucceeds(old.set({authorId:ALICE,state:"draft",createdAt:ts}));
+  await assertSucceeds(old.delete());
+});

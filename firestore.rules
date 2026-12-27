@@ -846,12 +846,24 @@ service cloud.firestore {
         incoming().keys().hasOnly(['authorId','state','createdAt','mediaKinds']) && incoming().authorId==request.auth.uid &&
         (!('mediaKinds' in incoming()) || validCarouselKinds(incoming().mediaKinds)) &&
         incoming().state=='draft' && incoming().createdAt==request.time;
-      allow update: if isOwner(existing().authorId) && incoming().diff(existing()).affectedKeys().hasOnly(['state']) && (
-        (existing().state=='draft' && incoming().state=='active' && activatesManagedUpload(id)) ||
-        (existing().state=='active' && incoming().state=='deleting' && !existsAfter(/databases/$(database)/documents/posts/$(id)))
+      allow update: if isOwner(existing().authorId) && (
+        (incoming().diff(existing()).affectedKeys().hasOnly(['state']) && (
+          (existing().state=='draft' && incoming().state=='active' && activatesManagedUpload(id)) ||
+          (existing().state=='active' && incoming().state=='deleting' && !existsAfter(/databases/$(database)/documents/posts/$(id)))
+        )) ||
+        (existing().state=='draft' && incoming().state=='cancelling' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['state','cancelledAt']) &&
+          incoming().cancelledAt==request.time && !existsAfter(/databases/$(database)/documents/posts/$(id)))
       );
+      // Lock before cleanup. Allow a bounded grace period for already-started uploads to finish.
+      // Preserve the old single-video draft removal protocol for previously installed clients.
       allow delete: if isOwner(existing().authorId) &&
-        (existing().state=='draft' || !exists(/databases/$(database)/documents/posts/$(id)));
+        ((existing().state=='cancelling' && existing().cancelledAt is timestamp &&
+          request.time >= existing().cancelledAt + duration.value(3,'m') &&
+          !exists(/databases/$(database)/documents/posts/$(id))) ||
+         (existing().state=='deleting' && !exists(/databases/$(database)/documents/posts/$(id))) ||
+         (!('mediaKinds' in existing()) && existing().state!='cancelling' &&
+           (existing().state=='draft' || !exists(/databases/$(database)/documents/posts/$(id)))));
     }
     match /posts/{postId} {
       allow get: if isSignedIn() && isValidId(postId) &&

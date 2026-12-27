@@ -31,7 +31,13 @@ object StoryMediaClient {
                 }
                 val status=c.responseCode
                 val body=(if(status in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
-                check(status in 200..299) { if(status in listOf(401,403,404,410)) "Story unavailable or access denied" else "Story media service failed ($status). Retry." }
+                check(status in 200..299) { when(status){
+                    401->"Media authentication failed. Sign in again and retry."
+                    403,404,410->"Media unavailable or access denied."
+                    409->"Media upload incomplete, changed, full or awaiting cleanup. Retry or reset the draft."
+                    413->"Media exceeds upload limits."
+                    else->"Media service failed ($status). Retry."
+                } }
                 JSONObject(body)
             } finally { c.disconnect() }
         }

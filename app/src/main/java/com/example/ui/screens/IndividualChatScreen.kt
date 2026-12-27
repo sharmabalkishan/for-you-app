@@ -904,7 +904,7 @@ fun IndividualChatScreen(
                     onOpenPost = onOpenPost,
                     onOpenStory = onOpenStory,
                     storyRepo = viewModel.storyV2Repo,
-                    liveSharedPost = accessiblePosts[msg.sharedPost?.postId],
+                    liveSharedPost = accessiblePosts[msg.sharedPost?.postId]?.takeIf { it.authorId == msg.sharedPost?.authorId },
                     sharedPostLoading = livePosts is UiState.Loading,
                     isMine = msg.senderId == me.userId,
                     deliveryState = deliveryState,
@@ -1568,7 +1568,12 @@ private fun ChatBubble(
                             val shared = msg.sharedPost
                             val post = liveSharedPost
                             if (sharedPostLoading) Text("Loading post…", color = txtColor)
-                            else if (shared == null || post == null) Text("Post unavailable", color = txtColor)
+                            else if (shared == null || post == null) {
+                                Text("Post unavailable", color = txtColor)
+                                if(shared != null && shared.postId.isNotBlank()) Text("Check post again", color = txtColor,
+                                    modifier = Modifier.clickable { onOpenPost(shared.postId) }, style = MaterialTheme.typography.labelMedium)
+                                if(msg.text.isNotBlank()) Text(msg.text,color=txtColor)
+                            }
                             else {
                                 Column(Modifier.fillMaxWidth().clickable { onOpenPost(post.id) }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

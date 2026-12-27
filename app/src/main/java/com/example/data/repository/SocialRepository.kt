@@ -10,6 +10,9 @@ import com.example.data.model.FavoriteMeme
 import com.example.data.model.FriendRequest
 import com.example.data.model.Friendship
 import com.example.core.FeedMediaPolicy
+import com.example.core.ManagedUploadPolicy
+import com.example.core.ManagedResetPlan
+import com.example.core.ManagedResetResult
 import com.example.data.model.Post
 import com.example.data.model.PostComment
 import com.example.data.model.Story
@@ -598,9 +601,13 @@ class SocialRepository(
             check(uid==me.userId)
             require(prepared.type=="video"&&prepared.media.length() in 1..com.example.data.model.StorySpec.MAX_VIDEO_BYTES)
             val marker=db.collection("postVideoUploads").document(id)
-            val existing=marker.get(com.google.firebase.firestore.Source.SERVER).await()
-            if(existing.getString("state")=="active")return Result.success(id)
-            if(!existing.exists())marker.set(mapOf("authorId" to uid,"state" to "draft","createdAt" to FieldValue.serverTimestamp())).await()
+            require(com.example.core.PostLinks.validId(id))
+            val existing=marker.get(Source.SERVER).await()
+            if(existing.exists()){
+                check(existing.getString("authorId")==uid&&!existing.contains("mediaKinds")){"Wrong upload draft."}
+                if(existing.getString("state")=="active")return Result.success(id)
+                check(existing.getString("state")=="draft"){"Upload was cancelled. Reset it first."}
+            }else marker.set(mapOf("authorId" to uid,"state" to "draft","createdAt" to FieldValue.serverTimestamp())).await()
             val cover=coverDataUri.ifBlank{
                 try{com.example.core.ReelCover.fromThumbnail(prepared.thumbnail)}catch(e:CancellationException){throw e}catch(_:Exception){""}
             }
@@ -638,13 +645,41 @@ class SocialRepository(
     fun observeManagedVideoUploads(uid:String):Flow<List<com.example.data.model.ManagedVideoUpload>> =
         db.collection("postVideoUploads").whereEqualTo("authorId",uid).limit(100).snapshots()
             .map{it.toObjects(com.example.data.model.ManagedVideoUpload::class.java)}
-    suspend fun abandonManagedVideo(id:String) {
+    /** An acknowledgement may be lost after a successful atomic publication. Always inspect
+     * the original marker on the server before rebuilding/replacing the draft. */
+    suspend fun managedUploadPublished(id:String,carousel:Boolean):Boolean {
+        val uid=requireUserId()
+        require(com.example.core.PostLinks.validId(id))
+        val doc=db.collection("postVideoUploads").document(id).get(Source.SERVER).await()
+        if(!doc.exists())return false
+        check(doc.getString("authorId")==uid&&doc.contains("mediaKinds")==carousel){"Wrong upload draft."}
+        return doc.getString("state")=="active"
+    }
+
+    suspend fun abandonManagedVideo(id:String):ManagedResetResult {
+        val uid=requireUserId()
+        require(com.example.core.PostLinks.validId(id))
         val marker=db.collection("postVideoUploads").document(id)
-        val data=marker.get(com.google.firebase.firestore.Source.SERVER).await()
-        if(data.exists()&&data.getString("state") in setOf("draft","deleting")){
-            if(data.contains("mediaKinds"))com.example.core.StoryMediaClient.removeCarousel(id)
-            else com.example.core.StoryMediaClient.removePostVideo(id)
-            marker.delete().await()
+        // Transaction retries if a concurrent publisher changed the marker. Only one wins.
+        val (plan,carousel)=db.runTransaction { tx ->
+            val data=tx.get(marker)
+            if(data.exists())check(data.getString("authorId")==uid)
+            val next=ManagedUploadPolicy.resetPlan(data.exists(),data.getString("state"),
+                data.getTimestamp("cancelledAt")?.toDate()?.time,System.currentTimeMillis())
+            if(next==ManagedResetPlan.LOCK_CANCEL)tx.update(marker,mapOf("state" to "cancelling","cancelledAt" to FieldValue.serverTimestamp()))
+            next to data.contains("mediaKinds")
+        }.await()
+        return when(plan){
+            ManagedResetPlan.CLEAR->ManagedResetResult.CLEARED
+            ManagedResetPlan.KEEP_PUBLISHED->ManagedResetResult.ALREADY_PUBLISHED
+            ManagedResetPlan.LOCK_CANCEL,ManagedResetPlan.WAIT->ManagedResetResult.CLEANUP_PENDING
+            ManagedResetPlan.REMOVE->{
+                if(carousel)com.example.core.StoryMediaClient.removeCarousel(id)
+                else com.example.core.StoryMediaClient.removePostVideo(id)
+                marker.delete().await()
+                ManagedResetResult.CLEARED
+            }
+            ManagedResetPlan.INVALID->error("Unknown upload state. Retry from media storage settings.")
         }
     }
 

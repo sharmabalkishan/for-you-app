@@ -1,6 +1,8 @@
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import { createRemoteJWKSet, jwtVerify } from "npm:jose@5.10.0";
-import { kindsValid,slotNumber,objectName,exactRefs,byteLimit,mime,validBytes,inventoryReady,CAROUSEL_MAX_OBJECTS_PER_OWNER } from "./carousel-policy.ts";
+import { slotNumber } from "./carousel-policy.ts";
+import { handleCarousel } from "./carousel-handler.ts";
+import { cleanupAllowed,afterUploadDisposition } from "./managed-upload-policy.ts";
 
 const project = "for-you-f6027";
 const bucket = "foryou-story-media-v2";
@@ -63,46 +65,35 @@ Deno.serve(async (req) => {
     const prefix=highlightAction?"highlight/":archiveAction?"archive/":"story/";
     const path=prefix+author+"."+id+"."+part+"."+ext;
     const store=storage.from(bucket);
+    // Re-check after a storage write. A cancellation lock wins before cleanup, and a
+    // late request must never leave newly-created media under a cancelled marker.
+    async function readMarkerState():Promise<string>{
+      try{
+        const fresh=await fetch(root+"postVideoUploads/"+id,{headers});
+        if(fresh.status===404)return "missing";
+        if(!fresh.ok)return "unknown";
+        const fields=(await fresh.json()).fields??{};
+        if(fields.authorId?.stringValue!==uid)return "unknown";
+        return fields.state?.stringValue??"unknown";
+      }catch{return "unknown";}
+    }
     if(carouselAction){
-      const kinds=(f.mediaKinds?.arrayValue?.values??[]).map((v:{stringValue?:string})=>v.stringValue);
-      if(!kindsValid(kinds))return response(403,{error:"invalid carousel"});
-      const folder="post-carousel/";
-      if(action==="carousel_read"){
-        // The caller's Firestore token has already authorized the live post.
-        const refs=(f.mediaUrls?.arrayValue?.values??[]).map((v:{stringValue?:string})=>v.stringValue);
-        if(f.mediaType?.stringValue!=="carousel"||!exactRefs(id,kinds,refs)||slot===null||slot>=kinds.length)
-          return response(403,{error:"invalid carousel slot"});
-        const {data,error}=await store.createSignedUrl(folder+objectName(author,id,slot,kinds[slot]),60);
-        return error||!data?response(404,{error:"media unavailable"}):response(200,{url:data.signedUrl});
-      }
-      if(author!==uid)return response(403,{error:"owner required"});
-      if(action==="carousel_delete"){
-        if(!["draft","deleting"].includes(state))return response(403,{error:"delete post first"});
-        const {error}=await store.remove(kinds.map((kind,index)=>folder+objectName(author,id,index,kind)));
-        return response(error?503:200,{ok:!error});
-      }
-      const age=Date.now()-Date.parse(f.createdAt?.timestampValue??"");
-      if(state!=="draft"||!Number.isFinite(age)||age>900000||age< -60000)
-        return response(403,{error:"fresh carousel draft required"});
-      const {data,error}=await store.list("post-carousel",{limit:100,search:author+"."});
-      if(error)return response(503,{error:"storage unavailable"});
-      const owned=(data??[]).filter(x=>x.name.startsWith(author+"."));
-      if(action==="carousel_verify"){
-        return inventoryReady(author,id,kinds,owned.map(x=>({name:x.name,size:Number(x.metadata?.size)})))
-          ?response(200,{ok:true}):response(409,{error:"carousel upload incomplete or too large"});
-      }
-      if(slot===null||slot>=kinds.length)return response(403,{error:"invalid carousel slot"});
-      const kind=kinds[slot], name=objectName(author,id,slot,kind);
-      // Idempotent retry of the immutable object for the same draft/slot.
-      if(owned.some(x=>x.name===name))return response(200,{ok:true});
-      if(owned.length>=CAROUSEL_MAX_OBJECTS_PER_OWNER)return response(409,{error:"carousel storage full"});
-      const length=Number(req.headers.get("content-length")),type=req.headers.get("content-type");
-      if(!Number.isInteger(length)||length<1||length>byteLimit(kind)||type!==mime(kind))
-        return response(413,{error:"media size/type"});
-      const bytes=new Uint8Array(await req.arrayBuffer());
-      if(!validBytes(kind,bytes,length,type))return response(400,{error:"invalid media format"});
-      const result=await store.upload(folder+name,bytes,{contentType:mime(kind),upsert:false,cacheControl:"0"});
-      return response(result.error?503:200,{ok:!result.error});
+      const outcome=await handleCarousel(action??"",uid,id,slot,{
+        author,state,createdAt:f.createdAt?.timestampValue,cancelledAt:f.cancelledAt?.timestampValue,
+        mediaType:f.mediaType?.stringValue,
+        kinds:(f.mediaKinds?.arrayValue?.values??[]).map((v:{stringValue?:string})=>v.stringValue),
+        refs:(f.mediaUrls?.arrayValue?.values??[]).map((v:{stringValue?:string})=>v.stringValue)
+      },req,{
+        list:async owner=>{
+          const {data,error}=await store.list("post-carousel",{limit:100,search:owner+"."});
+          return error?null:(data??[]).map(x=>({name:x.name,size:Number(x.metadata?.size)}));
+        },
+        sign:async(path,seconds)=>{const {data,error}=await store.createSignedUrl(path,seconds);return error||!data?null:data.signedUrl;},
+        upload:async(path,bytes,type)=>{const r=await store.upload(path,bytes,{contentType:type,upsert:false,cacheControl:"0"});return !r.error;},
+        remove:async paths=>{const {error}=await store.remove(paths);return !error;},
+        readMarkerState
+      },Date.now());
+      return response(outcome.status,outcome.body);
     }
     if(postAction){
       if(f.mediaKinds)return response(403,{error:"use carousel action"});
@@ -117,7 +108,8 @@ Deno.serve(async (req) => {
       if(author!==uid)return response(403,{error:"owner required"});
       if(action==="post_delete"){
         // State "deleting" is only available after the coupled post deletion.
-        if(!["draft","deleting"].includes(state))return response(403,{error:"delete post first"});
+        // Draft direct cleanup remains supported for older single-video clients.
+        if(!cleanupAllowed(state,f.cancelledAt?.timestampValue,Date.now(),true))return response(409,{error:"cleanup pending or published"});
         const {error}=await store.remove([path]);return response(error?503:200,{ok:!error});
       }
       const age=Date.now()-Date.parse(f.createdAt?.timestampValue??"");
@@ -133,7 +125,14 @@ Deno.serve(async (req) => {
       // A retry uses exactly the same immutable uploaded object. Never overwrite a published file.
       if((data??[]).some(x=>x.name===author+"."+id+".mp4"))return response(200,{ok:true});
       const result=await store.upload(path,bytes,{contentType:"video/mp4",upsert:false,cacheControl:"0"});
-      return response(result.error?503:200,{ok:!result.error});
+      if(result.error)return response(503,{ok:false});
+      const disposition=afterUploadDisposition(await readMarkerState());
+      if(disposition==="remove"){
+        const {error}=await store.remove([path]);
+        return response(error?503:409,{error:"upload cancelled"});
+      }
+      if(disposition==="retry")return response(503,{error:"could not confirm upload draft"});
+      return response(200,{ok:true});
     }
     if(action==="archive_create"){
       if(author!==uid||state!=="active"||Date.parse(f.expiresAt?.timestampValue??"")<=Date.now())return response(403,{error:"owner and active story required"});

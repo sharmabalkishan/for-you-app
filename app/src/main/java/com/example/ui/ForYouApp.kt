@@ -494,7 +494,10 @@ private fun ForYouMainShell(
     }
 
     fun pushUnique(route: AppOverlay) {
-        if (backStack.lastOrNull() != route) backStack.add(route)
+        val previous=backStack.lastOrNull()
+        if(previous==route)return
+        if(previous is AppOverlay.PostDetail && route is AppOverlay.PostDetail && previous.postId==route.postId)return
+        backStack.add(route)
     }
 
     // Keep public links pending until authenticated profile setup finishes.

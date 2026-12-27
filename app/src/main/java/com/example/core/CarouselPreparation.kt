@@ -83,6 +83,7 @@ object CarouselPreparation {
     suspend fun prepare(context: Context, items: List<CarouselInput>, progress: (Float)->Unit): List<PreparedCarouselItem> {
         require(CarouselMediaPolicy.validKinds(items.map { it.kind }))
         val result = mutableListOf<PreparedCarouselItem>()
+        var pendingPhoto:File?=null
         try {
             items.forEachIndexed { index,item ->
                 val file = if(item.kind=="video") {
@@ -90,9 +91,10 @@ object CarouselPreparation {
                     clip.thumbnail.delete()
                     clip.media
                 } else withContext(Dispatchers.IO) {
-                    photo(context,item.uri)
+                    photo(context,item.uri).also { pendingPhoto=it }
                 }
                 result.add(PreparedCarouselItem(item.kind,file))
+                pendingPhoto=null
                 val max = if(item.kind=="video") 15L*1024*1024 else 2L*1024*1024
                 require(file.length() in 1..max) { "Media item ${index+1} is too large." }
                 require(result.sumOf { it.file.length() } <= CarouselMediaPolicy.MAX_TOTAL_BYTES) {
@@ -102,6 +104,7 @@ object CarouselPreparation {
             }
             return result
         } catch (e: Throwable) {
+            pendingPhoto?.delete()
             result.forEach { it.file.delete() }
             throw e
         }
