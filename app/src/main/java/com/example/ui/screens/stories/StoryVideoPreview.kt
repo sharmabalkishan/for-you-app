@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.view.LayoutInflater
 import com.example.R
+import com.example.core.ReelEditPolicy
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -14,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -39,12 +41,14 @@ import kotlinx.coroutines.delay
 @OptIn(UnstableApi::class)
 @Composable internal fun StoryVideoPreview(
     uri: String, startMs: Long, endMs: Long, fill: Boolean, tone: Int,
-    busy: Boolean, controls: Boolean, poster: Bitmap?, modifier: Modifier = Modifier
+    busy: Boolean, controls: Boolean, poster: Bitmap?, modifier: Modifier = Modifier,
+    speed: Float=1f, originalAudio: Boolean=true, gain: Float=1f,
+    posterFilter: ColorFilter?=storyToneFilter(tone), tagPrefix: String="story"
 ) {
     val context=LocalContext.current
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var retry by remember(uri){mutableIntStateOf(0)}
-    var muted by remember(uri){mutableStateOf(true)}
+    var muted by remember(uri,originalAudio){mutableStateOf(true)}
     var playing by remember(uri,retry){mutableStateOf(false)}
     var failed by remember(uri,retry){mutableStateOf(false)}
     var ready by remember(uri,retry){mutableStateOf(false)}
@@ -87,16 +91,19 @@ import kotlinx.coroutines.delay
             1->listOf(RgbAdjustment.Builder().setRedScale(1.08f).setBlueScale(.88f).build())
             2->listOf(RgbAdjustment.Builder().setRedScale(.88f).setBlueScale(1.08f).build())
             3->listOf(RgbFilter.createGrayscaleFilter())
+            4->listOf(RgbAdjustment.Builder().setRedScale(1.15f).setGreenScale(.91f).setBlueScale(1.03f).build())
+            5->listOf(RgbAdjustment.Builder().setRedScale(.87f).setGreenScale(1.12f).setBlueScale(.91f).build())
             else->emptyList()
         }
         try { player.setVideoEffects(effects) } catch (_:RuntimeException){player.pause();failed=true}
     }
-    LaunchedEffect(player,muted){player.volume=if(muted)0f else 1f}
+    LaunchedEffect(player,muted,originalAudio,gain){player.volume=if(muted||!originalAudio)0f else ReelEditPolicy.gain(gain)}
+    LaunchedEffect(player,speed){player.setPlaybackSpeed(if(ReelEditPolicy.supportedSpeed(speed))speed else 1f)}
     LaunchedEffect(player,busy){if(busy)player.pause()}
     Box(modifier.background(Color.Black),contentAlignment=Alignment.Center){
         if(failed){
             poster?.let{Image(it.asImageBitmap(),"Clip poster",Modifier.fillMaxSize(),
-                contentScale=if(fill)ContentScale.Crop else ContentScale.Fit,colorFilter=storyToneFilter(tone))}
+                contentScale=if(fill)ContentScale.Crop else ContentScale.Fit,colorFilter=posterFilter)}
             if(controls)Surface(color=Color.Black.copy(alpha=.72f),shape=RoundedCornerShape(12.dp)){
                 Column(Modifier.padding(10.dp),horizontalAlignment=Alignment.CenterHorizontally){
                     Text("Clip preview unavailable",color=Color.White)
@@ -106,14 +113,14 @@ import kotlinx.coroutines.delay
         }else{
             AndroidView(factory={ctx->(LayoutInflater.from(ctx).inflate(R.layout.story_video_preview,null,false) as PlayerView).apply{useController=false;isClickable=false}},
                 update={view->view.player=player;view.resizeMode=if(fill)AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT},
-                modifier=Modifier.fillMaxSize().testTag("story_clip_preview"))
+                modifier=Modifier.fillMaxSize().testTag("${tagPrefix}_clip_preview"))
             if(!ready&&!busy)CircularProgressIndicator(color=Color.White,modifier=Modifier.size(28.dp))
             if(controls)Row(Modifier.align(Alignment.BottomCenter).padding(8.dp)
                 .background(Color.Black.copy(alpha=.65f),RoundedCornerShape(18.dp)),verticalAlignment=Alignment.CenterVertically){
                 TextButton(onClick={if(player.isPlaying)player.pause()else player.play()},enabled=!busy,
-                    modifier=Modifier.testTag("story_clip_play")){Text(if(playing)"Pause" else "Play",color=Color.White)}
-                TextButton(onClick={muted=!muted},enabled=!busy,
-                    modifier=Modifier.testTag("story_clip_sound")){Text(if(muted)"Sound off" else "Sound on",color=Color.White)}
+                    modifier=Modifier.testTag("${tagPrefix}_clip_play")){Text(if(playing)"Pause" else "Play",color=Color.White)}
+                if(originalAudio)TextButton(onClick={muted=!muted},enabled=!busy,
+                    modifier=Modifier.testTag("${tagPrefix}_clip_sound")){Text(if(muted)"Sound off" else "Sound on",color=Color.White)}
             }
         }
     }

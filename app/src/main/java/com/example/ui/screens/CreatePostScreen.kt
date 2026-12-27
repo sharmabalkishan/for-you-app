@@ -660,7 +660,7 @@ fun CreatePostScreen(
             }
 
             if(selectedVideoUri!=null){
-                ReelEditorPanel(settings=reelEdits,durationMs=videoDuration,audioDurationMs=replacementDuration,poster=poster,prepared=preparedClip,
+                ReelEditorPanel(settings=reelEdits,durationMs=videoDuration,audioDurationMs=replacementDuration,poster=poster,sourceUri=selectedVideoUri.toString(),prepared=preparedClip,
                     processing=processing,editable=!processing&&uploadId.isBlank(),
                     onChange={if(!processing&&uploadId.isBlank()){reelEdits=it;preparedClip=null;coverDataUri="";errorMsg=null}},
                     onPreview=::renderReel,onSave=::saveReel,coverDataUri=coverDataUri,onCover=::selectCover)

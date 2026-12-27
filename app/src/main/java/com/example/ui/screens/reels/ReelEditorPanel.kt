@@ -43,6 +43,7 @@ import com.example.core.ReelEditPolicy
 import com.example.core.ReelEditSettings
 import com.example.core.ReelTextPosition
 import com.example.ui.screens.stories.storyToneFilter
+import com.example.ui.screens.stories.StoryVideoPreview
 
 private fun seconds(ms:Long)=String.format(java.util.Locale.US,"%.1f s",ms/1000.0)
 private fun reelToneFilter(tone:Int):ColorFilter?=when(tone){
@@ -75,6 +76,7 @@ private fun reelToneFilter(tone:Int):ColorFilter?=when(tone){
 @Composable
 internal fun ReelEditorPanel(
     settings:ReelEditSettings,durationMs:Long,audioDurationMs:Long,poster:Bitmap?,
+    sourceUri:String,
     prepared:PreparedStory?,processing:Boolean,editable:Boolean,
     onChange:(ReelEditSettings)->Unit,onPreview:()->Unit,onSave:()->Unit,
     coverDataUri:String,onCover:(Long)->Unit
@@ -93,7 +95,12 @@ internal fun ReelEditorPanel(
         Box(Modifier.align(Alignment.CenterHorizontally).widthIn(max=270.dp).fillMaxWidth().aspectRatio(9f/16f).clip(RoundedCornerShape(16.dp)).background(Color(0xFF151515)),contentAlignment=Alignment.Center){
             if(prepared!=null)RenderedReelPreview(prepared,Modifier.fillMaxSize())
             else{
-                poster?.let{Image(it.asImageBitmap(),"Selected video frame",Modifier.fillMaxSize(),contentScale=if(settings.fill)ContentScale.Crop else ContentScale.Fit,colorFilter=reelToneFilter(settings.tone))}
+                if(window.endMs>window.startMs && sourceUri.isNotBlank()) {
+                    StoryVideoPreview(sourceUri,window.startMs,window.endMs,settings.fill,settings.tone,
+                        processing||!editable,true,poster,Modifier.fillMaxSize(),speed=settings.speed,
+                        originalAudio=settings.audioMode==ReelAudioMode.ORIGINAL,gain=settings.audioGain,
+                        posterFilter=reelToneFilter(settings.tone),tagPrefix="reel")
+                } else poster?.let{Image(it.asImageBitmap(),"Selected video frame",Modifier.fillMaxSize(),contentScale=if(settings.fill)ContentScale.Crop else ContentScale.Fit,colorFilter=reelToneFilter(settings.tone))}
                 if(settings.text.isNotBlank()){
                     val align=when(settings.textPosition){ReelTextPosition.TOP->Alignment.TopCenter;ReelTextPosition.CENTER->Alignment.Center;ReelTextPosition.BOTTOM->Alignment.BottomCenter}
                     Text(settings.text,modifier=Modifier.align(align).padding(vertical=54.dp,horizontal=14.dp)
@@ -103,7 +110,7 @@ internal fun ReelEditorPanel(
                 }
             }
         }
-        Text(if(prepared!=null)"Rendered MP4 · play to review before posting" else "Frame preview · render to review actual motion, effects and sound",style=MaterialTheme.typography.bodySmall)
+        Text(if(prepared!=null)"Rendered MP4 · play to review before posting" else if(settings.audioMode==ReelAudioMode.REPLACE) "Live clip preview · render to hear selected replacement audio" else "Live trim, speed and effect preview · render to review the final MP4",style=MaterialTheme.typography.bodySmall)
         if(durationMs>0){
             Text("Trim · ${seconds(window.startMs)} – ${seconds(window.endMs)}  •  Output ${seconds(window.outputMs)}",style=MaterialTheme.typography.titleSmall)
             val minimum=minOf(durationMs,kotlin.math.ceil(1000.0*settings.speed).toLong())

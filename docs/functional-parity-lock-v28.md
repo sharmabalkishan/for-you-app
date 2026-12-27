@@ -8,7 +8,7 @@ A control counts as complete only when its navigation, loading/error state, pers
 - Story creation opens a 9:16 studio canvas first instead of a vertically scrolling form. Contextual tool sections and persistent sharing actions keep editing in the creation flow.
 - Selected video plays the same bounded trim window as export; explicit play/pause, sound preview, color effects and a visible retry/poster fallback. Pause on leaving the foreground or publishing. Playback doesn't alter exported sound.
 - Text layers, gestures, drawing, sticker configuration, media picker, audience, close friends, share settings, and private archive use existing creation/publishing integrations.
-- No production schema/rules changes. Source unit checks verify panel availability and clip window bounds.
+- Reel draft video now plays the trimmed source at selected speed and color tone. Original sound and volume can be auditioned; replacement audio is intentionally silent until the exact MP4 is rendered. No production schema/rules changes. Source unit checks verify panel availability and clip window bounds.
 
 ## Audited coverage and unfinished acceptance gates
 
@@ -18,7 +18,7 @@ A control counts as complete only when its navigation, loading/error state, pers
 | Story viewer | Existing viewer and active-story routing. Verify real-time playback, pause/hold/tap/swipe, seen state, reply, reaction, share, privacy and expiry against two accounts. |
 | Story camera | Existing CameraX, tools, gallery and mode dispatch. Verify hardware permissions and hold-to-record. Real simultaneous dual capture, device-specific AR face effects and music catalog not implemented; existing dual capture is sequential and color effects are not AR. |
 | Story studio | V28 replaces scroll-first editor and adds video preview. Phone validation pending: text placement, drawing, effects, 15-second trim, keyboard/safe zones, gallery save, media export/upload, close-friends access and DM card. Multiple interactive stickers and licensed music timeline remain incomplete. |
-| Post/Reel editor | Existing crop/tone editing and reel trim/speed/local audio, rendered preview. Multi-clip timeline, live non-destructive editor, audio mixing, captions and richer effects need implementation and tests. |
+| Post/Reel editor | Existing crop/tone editing and reel trim/speed/local audio, rendered preview. V28 adds playable draft trim/speed/color preview before rendering. Multi-clip timeline, live replacement-audio mixing, captions and richer effects need implementation and tests. |
 | Live | Existing mode explicitly unavailable without a broadcast backend; do not fake a working Live screen. Investigate secure, genuinely free architecture, quotas and actual two-device test before claiming support. |
 | Profile | Existing full route family. Verify accurate zero/follower counts, private follow requests, edit validation, tabs, DP and story routes, and every settings action. |
 | Inbox, Notes, Map | Existing feature routes. Verify unread state, folder transitions, expiry, search and map navigation; actual opted-in friend locations need separate privacy-safe implementation/verification, not default location exposure. |
