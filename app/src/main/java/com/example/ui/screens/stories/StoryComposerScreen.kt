@@ -81,6 +81,7 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
         audioRead=true
     }
     val audioWindow=ReelEditPolicy.audioWindow(audioDuration,audioStart,trimWindow.second-trimWindow.first)
+    val soundtrack=if(audioMode==ReelAudioMode.REPLACE)ReelEditPolicy.localAudioPreview(audioUri,audioDuration,audioStart,trimWindow.second-trimWindow.first)else null
     LaunchedEffect(selected,video,trimWindow.first){if(video&&selected.isNotBlank()){kotlinx.coroutines.delay(120);thumbnail=withContext(Dispatchers.IO){
         val r=MediaMetadataRetriever()
         try{r.setDataSource(ctx,Uri.parse(selected));if(android.os.Build.VERSION.SDK_INT>=27)r.getScaledFrameAtTime(trimWindow.first*1000L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,360,640)else r.getFrameAtTime(trimWindow.first*1000L)}
@@ -207,7 +208,7 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
                 AsyncImage(model=Uri.parse(selected),contentDescription="Selected media",colorFilter=storyToneFilter(tone),contentScale=if(fill) ContentScale.Crop else ContentScale.Fit,modifier=Modifier.fillMaxSize().graphicsLayer { scaleX=zoom;scaleY=zoom;translationX=dx*size.width;translationY=dy*size.height }.pointerInput(busy){detectTransformGestures { _,pan,z,_ -> if(!busy){zoom=(zoom*z).coerceIn(1f,3f);dx=(dx+pan.x/size.width).coerceIn(-.5f,.5f);dy=(dy+pan.y/size.height).coerceIn(-.5f,.5f);draft=""} }})
             }
             if(video&&selected.isNotBlank()) {
-                if(trimWindow.second>trimWindow.first) StoryVideoPreview(selected,trimWindow.first,trimWindow.second,fill,tone,busy,panel!="draw",thumbnail,Modifier.fillMaxSize(),originalAudio=audioMode==ReelAudioMode.ORIGINAL,gain=audioGain)
+                if(trimWindow.second>trimWindow.first) StoryVideoPreview(selected,trimWindow.first,trimWindow.second,fill,tone,busy,panel!="draw",thumbnail,Modifier.fillMaxSize(),originalAudio=audioMode==ReelAudioMode.ORIGINAL,gain=audioGain,replacementAudio=soundtrack)
                 else Box(Modifier.fillMaxSize().background(Color.Black),contentAlignment=Alignment.Center){
                     if(!durationRead) CircularProgressIndicator(color=Color.White)
                     else Text("Cannot read clip length. Choose another video from Media.",color=Color.White,modifier=Modifier.padding(16.dp))
@@ -286,7 +287,7 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
                                 Text("Start at "+String.format(java.util.Locale.US,"%.1fs",audioWindow.first/1000.0))
                                 val maxAudioStart=audioDuration-(trimWindow.second-trimWindow.first)
                                 if(maxAudioStart>0)Slider(audioWindow.first.toFloat(),{audioStart=it.toLong();draft=""},valueRange=0f..maxAudioStart.toFloat(),enabled=!busy)
-                                Text("Video preview is silent in Replace mode; Save exports the selected soundtrack.",style=MaterialTheme.typography.bodySmall)
+                                Text("Turn Sound on to audition the selected soundtrack; Save exports the selection.",style=MaterialTheme.typography.bodySmall)
                             }
                         }
                     }

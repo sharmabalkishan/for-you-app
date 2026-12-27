@@ -84,6 +84,7 @@ internal fun ReelEditorPanel(
     val context=LocalContext.current
     val window=ReelEditPolicy.window(durationMs,settings.startMs,settings.lengthMs,settings.speed)
     val ready=ReelEditPolicy.ready(durationMs,audioDurationMs,settings)
+    val soundtrack=if(settings.audioMode==ReelAudioMode.REPLACE)ReelEditPolicy.localAudioPreview(settings.audioUri,audioDurationMs,settings.audioStartMs,window.outputMs)else null
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null&&editable){
             try{context.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}catch(_:SecurityException){}
@@ -99,7 +100,7 @@ internal fun ReelEditorPanel(
                     StoryVideoPreview(sourceUri,window.startMs,window.endMs,settings.fill,settings.tone,
                         processing||!editable,true,poster,Modifier.fillMaxSize(),speed=settings.speed,
                         originalAudio=settings.audioMode==ReelAudioMode.ORIGINAL,gain=settings.audioGain,
-                        posterFilter=reelToneFilter(settings.tone),tagPrefix="reel")
+                        posterFilter=reelToneFilter(settings.tone),tagPrefix="reel",replacementAudio=soundtrack)
                 } else poster?.let{Image(it.asImageBitmap(),"Selected video frame",Modifier.fillMaxSize(),contentScale=if(settings.fill)ContentScale.Crop else ContentScale.Fit,colorFilter=reelToneFilter(settings.tone))}
                 if(settings.text.isNotBlank()){
                     val align=when(settings.textPosition){ReelTextPosition.TOP->Alignment.TopCenter;ReelTextPosition.CENTER->Alignment.Center;ReelTextPosition.BOTTOM->Alignment.BottomCenter}
@@ -110,7 +111,7 @@ internal fun ReelEditorPanel(
                 }
             }
         }
-        Text(if(prepared!=null)"Rendered MP4 · play to review before posting" else if(settings.audioMode==ReelAudioMode.REPLACE) "Live clip preview · render to hear selected replacement audio" else "Live trim, speed and effect preview · render to review the final MP4",style=MaterialTheme.typography.bodySmall)
+        Text(if(prepared!=null)"Rendered MP4 · play to review before posting" else if(settings.audioMode==ReelAudioMode.REPLACE) "Turn Sound on to audition selected audio. Render the final MP4 to confirm." else "Live trim, speed and effect preview · render to review the final MP4",style=MaterialTheme.typography.bodySmall)
         if(durationMs>0){
             Text("Trim · ${seconds(window.startMs)} – ${seconds(window.endMs)}  •  Output ${seconds(window.outputMs)}",style=MaterialTheme.typography.titleSmall)
             val minimum=minOf(durationMs,kotlin.math.ceil(1000.0*settings.speed).toLong())

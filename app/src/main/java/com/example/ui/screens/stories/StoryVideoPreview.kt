@@ -5,6 +5,8 @@ import android.net.Uri
 import android.view.LayoutInflater
 import com.example.R
 import com.example.core.ReelEditPolicy
+import com.example.core.LocalAudioPreview
+import kotlin.math.abs
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -43,13 +45,16 @@ import kotlinx.coroutines.delay
     uri: String, startMs: Long, endMs: Long, fill: Boolean, tone: Int,
     busy: Boolean, controls: Boolean, poster: Bitmap?, modifier: Modifier = Modifier,
     speed: Float=1f, originalAudio: Boolean=true, gain: Float=1f,
-    posterFilter: ColorFilter?=storyToneFilter(tone), tagPrefix: String="story"
+    posterFilter: ColorFilter?=storyToneFilter(tone), tagPrefix: String="story",
+    replacementAudio: LocalAudioPreview?=null
 ) {
     val context=LocalContext.current
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var retry by remember(uri){mutableIntStateOf(0)}
-    var muted by remember(uri,originalAudio){mutableStateOf(true)}
-    var playing by remember(uri,retry){mutableStateOf(false)}
+    val track=replacementAudio?.takeIf{!originalAudio && it.durationMs>0L}
+    var muted by remember(uri,originalAudio,track?.uri){mutableStateOf(true)}
+    var soundtrackFailed by remember(track,retry){mutableStateOf(false)}
+    var wantsPlay by remember(uri,retry){mutableStateOf(true)}
     var failed by remember(uri,retry){mutableStateOf(false)}
     var ready by remember(uri,retry){mutableStateOf(false)}
     val player=remember(uri,retry){
@@ -61,7 +66,7 @@ import kotlinx.coroutines.delay
     }
     DisposableEffect(player,lifecycle){
         val listener=object:Player.Listener{
-            override fun onIsPlayingChanged(isPlaying:Boolean){playing=isPlaying}
+            override fun onPlayWhenReadyChanged(playWhenReady:Boolean,reason:Int){wantsPlay=playWhenReady}
             override fun onPlaybackStateChanged(state:Int){ready=state==Player.STATE_READY}
             override fun onPlayerError(error:PlaybackException){player.pause();failed=true;ready=false}
         }
@@ -72,15 +77,58 @@ import kotlinx.coroutines.delay
         lifecycle.addObserver(observer)
         onDispose{lifecycle.removeObserver(observer);player.removeListener(listener);player.release()}
     }
+    val soundtrack=remember(track,retry){
+        track?.let{ExoPlayer.Builder(context).build().apply{playWhenReady=false;volume=0f}}
+    }
+    DisposableEffect(soundtrack,lifecycle){
+        if(soundtrack==null||track==null)onDispose{}
+        else{
+            val listener=object:Player.Listener{
+                override fun onPlayerError(error:PlaybackException){soundtrack.pause();soundtrackFailed=true}
+            }
+            val observer=LifecycleEventObserver{_,event->
+                if(event==Lifecycle.Event.ON_PAUSE||event==Lifecycle.Event.ON_STOP)soundtrack.pause()
+            }
+            soundtrack.addListener(listener);lifecycle.addObserver(observer)
+            try{
+                val item=MediaItem.Builder().setUri(Uri.parse(track.uri))
+                    .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(track.startMs).setEndPositionMs(track.endMs).build()).build()
+                soundtrack.setMediaItem(item);soundtrack.prepare()
+            }catch(_:RuntimeException){soundtrackFailed=true}
+            onDispose{lifecycle.removeObserver(observer);soundtrack.removeListener(listener);soundtrack.release()}
+        }
+    }
+    // The video remains the clock. Replacement audio runs at normal speed, matching export.
+    LaunchedEffect(soundtrack,player,muted,gain,speed,busy,failed,soundtrackFailed,ready,startMs,endMs){
+        if(soundtrack==null||track==null)return@LaunchedEffect
+        if(muted||busy||failed||soundtrackFailed||!ready){soundtrack.pause();return@LaunchedEffect}
+        soundtrack.volume=ReelEditPolicy.gain(gain)
+        try{
+            while(true){
+                val target=ReelEditPolicy.previewAudioPosition(player.currentPosition,speed,track.durationMs)
+                if(!player.isPlaying||!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)){
+                    if(soundtrack.playWhenReady)soundtrack.pause()
+                }else{
+                    if(!soundtrack.playWhenReady||soundtrack.playbackState==Player.STATE_ENDED||
+                        (soundtrack.playbackState==Player.STATE_READY&&abs(soundtrack.currentPosition-target)>250L))soundtrack.seekTo(target)
+                    if(!soundtrack.playWhenReady)soundtrack.play()
+                }
+                delay(100)
+            }
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(_:RuntimeException){soundtrackFailed=true}
+        finally{try{soundtrack.pause()}catch(_:RuntimeException){}}
+    }
     val isBusy by rememberUpdatedState(busy)
     LaunchedEffect(player,startMs,endMs){
         // Avoid replacing the media item for every event while the trim slider is moved.
+        ready=false
         delay(140)
         val item=MediaItem.Builder().setUri(Uri.parse(uri)).apply{
             if(endMs>startMs)setClippingConfiguration(MediaItem.ClippingConfiguration.Builder()
               .setStartPositionMs(startMs).setEndPositionMs(endMs).build())
         }.build()
-        ready=false
         val resume=player.playWhenReady&&!isBusy&&lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         player.setMediaItem(item)
         player.prepare()
@@ -117,10 +165,10 @@ import kotlinx.coroutines.delay
             if(!ready&&!busy)CircularProgressIndicator(color=Color.White,modifier=Modifier.size(28.dp))
             if(controls)Row(Modifier.align(Alignment.BottomCenter).padding(8.dp)
                 .background(Color.Black.copy(alpha=.65f),RoundedCornerShape(18.dp)),verticalAlignment=Alignment.CenterVertically){
-                TextButton(onClick={if(player.isPlaying)player.pause()else player.play()},enabled=!busy,
-                    modifier=Modifier.testTag("${tagPrefix}_clip_play")){Text(if(playing)"Pause" else "Play",color=Color.White)}
-                if(originalAudio)TextButton(onClick={muted=!muted},enabled=!busy,
-                    modifier=Modifier.testTag("${tagPrefix}_clip_sound")){Text(if(muted)"Sound off" else "Sound on",color=Color.White)}
+                TextButton(onClick={if(player.playWhenReady)player.pause()else player.play()},enabled=!busy,
+                    modifier=Modifier.testTag("${tagPrefix}_clip_play")){Text(if(wantsPlay)"Pause" else "Play",color=Color.White)}
+                if(originalAudio||track!=null)TextButton(onClick={if(soundtrackFailed){muted=false;retry++}else muted=!muted},enabled=!busy,
+                    modifier=Modifier.testTag("${tagPrefix}_clip_sound")){Text(if(soundtrackFailed)"Retry sound" else if(muted)"Sound off" else "Sound on",color=Color.White)}
             }
         }
     }

@@ -23,6 +23,11 @@ data class ReelEditSettings(
     val audioGain:Float=1f
 )
 
+/** Only local user-selected audio is accepted for the in-editor audition. */
+data class LocalAudioPreview(val uri:String,val startMs:Long,val endMs:Long){
+    val durationMs:Long get()=endMs-startMs
+}
+
 data class ReelClipWindow(val startMs:Long,val endMs:Long,val outputMs:Long,val maxSourceLengthMs:Long)
 
 object ReelEditPolicy {
@@ -44,6 +49,16 @@ object ReelEditPolicy {
         if(outputMs<=0L||durationMs<outputMs)return null
         val start=startMs.coerceIn(0L,durationMs-outputMs)
         return start to start+outputMs
+    }
+    fun localAudioPreview(uri:String,durationMs:Long,startMs:Long,outputMs:Long):LocalAudioPreview? {
+        if(!uri.startsWith("content://")&&!uri.startsWith("file://"))return null
+        val (start,end)=audioWindow(durationMs,startMs,outputMs)?:return null
+        return LocalAudioPreview(uri,start,end)
+    }
+    /** Clip-relative video position maps to the unsped replacement soundtrack's output timeline. */
+    fun previewAudioPosition(sourcePositionMs:Long,speed:Float,audioDurationMs:Long):Long {
+        if(audioDurationMs<=0L||!supportedSpeed(speed))return 0L
+        return (sourcePositionMs.coerceAtLeast(0L)/speed.toDouble()).toLong().coerceIn(0L,audioDurationMs-1L)
     }
     fun ready(durationMs:Long,audioDurationMs:Long,settings:ReelEditSettings):Boolean {
         if(durationMs<=0L||!supportedSpeed(settings.speed))return false

@@ -30,4 +30,13 @@ class ReelEditPolicyTest {
         assertEquals(1f,ReelEditPolicy.gain(2f),0f)
         assertFalse(ReelEditPolicy.supportedSpeed(Float.NaN))
     }
+    @Test fun localSoundtrackPreviewUsesClippedOutputTimeline(){
+        assertEquals(LocalAudioPreview("content://audio",10_000,20_000),ReelEditPolicy.localAudioPreview("content://audio",20_000,99_000,10_000))
+        assertNull(ReelEditPolicy.localAudioPreview("https://example.com/audio",20_000,0,10_000))
+        assertNull(ReelEditPolicy.localAudioPreview("content://short",900,0,1_000))
+        assertEquals(6_000L,ReelEditPolicy.previewAudioPosition(3_000,.5f,10_000))
+        assertEquals(4_000L,ReelEditPolicy.previewAudioPosition(8_000,2f,10_000))
+        assertEquals(9_999L,ReelEditPolicy.previewAudioPosition(99_000,1f,10_000))
+        assertEquals(0L,ReelEditPolicy.previewAudioPosition(-100,1f,10_000))
+    }
 }
