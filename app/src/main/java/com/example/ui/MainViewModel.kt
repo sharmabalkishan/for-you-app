@@ -8,6 +8,10 @@ import com.example.core.FollowRead
 import com.example.core.FollowAction
 import com.example.core.FollowPhase
 import com.example.core.FollowControlPolicy
+import com.example.core.PostLikeRead
+import com.example.core.PostLikeAction
+import com.example.core.PostLikePhase
+import com.example.core.PostLikePolicy
 import com.example.data.model.AppNotification
 import com.example.data.model.BlockedUser
 import com.example.data.model.ChatThread
@@ -318,6 +322,72 @@ class MainViewModel(
             else{
                 setFollowAction(target,confirming.copy(phase=FollowPhase.RETRY))
                 showToast("Follow saved. Tap Retry if the status has not synced.")
+            }
+        }
+    }
+
+    // Feed, clips and deep-linked post detail share one confirmed read and action per post.
+    private val feedLikeReads=mutableMapOf<String,StateFlow<PostLikeRead>>()
+    fun feedLikeRead(postId:String):StateFlow<PostLikeRead> = feedLikeReads.getOrPut(postId){
+        refreshGeneration.flatMapLatest{generation->
+            socialRepo.observeConfirmedPostLikes(postId).map{PostLikeRead(it,generation)}
+                .onStart{emit(PostLikeRead(null,generation))}
+        }.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5_000L,replayExpirationMillis=0L),PostLikeRead(null,refreshGeneration.value))
+    }
+    private val _feedLikeActions=MutableStateFlow<Map<String,PostLikeAction>>(emptyMap())
+    val feedLikeActions=_feedLikeActions.asStateFlow()
+    private fun setLikeAction(id:String,action:PostLikeAction?){
+        _feedLikeActions.value=if(action==null)_feedLikeActions.value-id else _feedLikeActions.value+(id to action)
+    }
+    fun reconcilePostLike(id:String,read:PostLikeRead){
+        val action=_feedLikeActions.value[id]?:return
+        if(action.phase==PostLikePhase.RETRY&&PostLikePolicy.acknowledged(read,action,currentUserId))setLikeAction(id,null)
+    }
+    fun retryPostLikes(id:String){
+        val phase=_feedLikeActions.value[id]?.phase
+        if(phase==PostLikePhase.WRITING||phase==PostLikePhase.CONFIRMING||phase==PostLikePhase.REFRESHING)return
+        val read=feedLikeRead(id)
+        val generation=refreshGeneration.value+1
+        val refreshing=PostLikeAction(null,null,generation,PostLikePhase.REFRESHING)
+        setLikeAction(id,refreshing);refreshGeneration.value=generation
+        viewModelScope.launch{
+            val result=withTimeoutOrNull(PostLikePolicy.READ_TIMEOUT_MS){read.filter{PostLikePolicy.acknowledged(it,refreshing,currentUserId)}.first()}
+            setLikeAction(id,if(result==null)refreshing.copy(phase=PostLikePhase.RETRY)else null)
+        }
+    }
+    fun togglePostLike(post:Post,me:UserProfile,onlyLike:Boolean=false){
+        if(me.userId!=currentUserId)return
+        val id=post.id
+        val pending=_feedLikeActions.value[id]
+        if(pending!=null){if(pending.phase==PostLikePhase.RETRY&&!onlyLike)retryPostLikes(id);return}
+        val read=feedLikeRead(id)
+        val current=read.value
+        if(current.generation!=refreshGeneration.value||current.ids==null){
+            if(!onlyLike)retryPostLikes(id)
+            return
+        }
+        val desired=PostLikePolicy.desired(current,currentUserId,onlyLike)?:return
+        val writing=PostLikeAction(desired,PostLikePolicy.optimisticCount(post.likesCount,desired),current.generation,PostLikePhase.WRITING)
+        setLikeAction(id,writing)
+        viewModelScope.launch{
+            val result=withTimeoutOrNull(PostLikePolicy.WRITE_TIMEOUT_MS){socialRepo.toggleLike(post,me,!desired)}
+            if(result==null){
+                setLikeAction(id,PostLikeAction(null,null,refreshGeneration.value+1,PostLikePhase.RETRY))
+                showToast("Could not confirm like. Tap Retry likes to sync.")
+                return@launch
+            }
+            val committed=result.getOrNull()
+            if(committed==null){
+                setLikeAction(id,null);showToast("Could not update like. Try again.")
+                return@launch
+            }
+            val confirming=writing.copy(desired=committed,phase=PostLikePhase.CONFIRMING)
+            setLikeAction(id,confirming)
+            val acknowledged=withTimeoutOrNull(PostLikePolicy.READ_TIMEOUT_MS){read.filter{PostLikePolicy.acknowledged(it,confirming,currentUserId)}.first()}
+            if(acknowledged!=null)setLikeAction(id,null)
+            else{
+                setLikeAction(id,confirming.copy(phase=PostLikePhase.RETRY))
+                showToast("Like saved. Tap Retry likes if the count has not synced.")
             }
         }
     }

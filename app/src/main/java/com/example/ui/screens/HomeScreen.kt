@@ -61,6 +61,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.example.core.FeedEngagement
+import com.example.core.PostLikeRead
+import com.example.core.PostLikePolicy
 import com.example.core.CommentThreadPolicy
 import com.example.core.CommentThreadNode
 import com.example.data.repository.CommentStreamState
@@ -677,26 +679,26 @@ fun PostFeedCard(
 ) {
     if (!FeedMediaPolicy.hasSupportedMedia(post)) return
     val scope = rememberCoroutineScope()
-    val likesFlow = remember(post.id) { viewModel.socialRepo.observePostLikes(post.id) }
-    val likedBy by likesFlow.collectAsStateWithLifecycle(initialValue = emptySet())
-    val serverLiked = viewer.userId in likedBy
+    val likesFlow = remember(viewModel,viewer.userId,post.id){viewModel.feedLikeRead(post.id)}
+    val actualLikes by likesFlow.collectAsStateWithLifecycle()
+    val likeGeneration by viewModel.feedRefreshGeneration.collectAsStateWithLifecycle()
+    val likeActions by viewModel.feedLikeActions.collectAsStateWithLifecycle()
+    val readLikes=if(actualLikes.generation==likeGeneration)actualLikes else PostLikeRead(null,likeGeneration)
+    val likedBy=readLikes.ids.orEmpty()
+    val likeAction=likeActions[post.id]
+    var likesTimedOut by remember(post.id,viewer.userId,likeGeneration){mutableStateOf(false)}
+    LaunchedEffect(readLikes.ids,likeGeneration,post.id){
+        likesTimedOut=false
+        if(readLikes.ids==null){delay(PostLikePolicy.READ_TIMEOUT_MS);likesTimedOut=true}
+    }
+    LaunchedEffect(readLikes,likeAction){viewModel.reconcilePostLike(post.id,readLikes)}
+    val likeControl=PostLikePolicy.control(readLikes,likeAction,viewer.userId,post.likesCount,likesTimedOut)
+    val isLiked=likeControl.liked
+    val displayLikeCount=likeControl.count
+    val likeInFlight=!likeControl.enabled
     val postReactionsFlow = remember(post.id) { viewModel.socialRepo.observePostReactions(post.id) }
     val postReactions by postReactionsFlow.collectAsStateWithLifecycle(initialValue = emptyMap())
     val myReaction = postReactions[viewer.userId]
-
-    var optimisticLiked by remember(post.id) { mutableStateOf<Boolean?>(null) }
-    var optimisticCount by remember(post.id) { mutableStateOf<Long?>(null) }
-    var likeInFlight by remember(post.id) { mutableStateOf(false) }
-
-    LaunchedEffect(serverLiked, post.likesCount, likeInFlight) {
-        if (!likeInFlight && (optimisticLiked == null || serverLiked == optimisticLiked)) {
-            optimisticLiked = null
-            optimisticCount = null
-        }
-    }
-
-    val isLiked = optimisticLiked ?: serverLiked
-    val displayLikeCount = (optimisticCount ?: post.likesCount).coerceAtLeast(0L)
 
     val repostIds by viewModel.repostIdsState.collectAsStateWithLifecycle()
     val serverReposted = post.id in repostIds.orEmpty()
@@ -755,26 +757,8 @@ fun PostFeedCard(
     }
 
     val performLike: () -> Unit = {
-        if (!likeInFlight) {
-            val targetLiked = !isLiked
-            val prevCount = displayLikeCount
-            val nextCount = if (targetLiked) prevCount + 1L else (prevCount - 1L).coerceAtLeast(0L)
-            optimisticLiked = targetLiked
-            optimisticCount = nextCount
-            likeInFlight = true
-            scope.launch {
-                val res = viewModel.socialRepo.toggleLike(post, viewer, isLiked)
-                likeInFlight = false
-                res.onSuccess { persistedLiked ->
-                    optimisticLiked = persistedLiked
-                    optimisticCount = if (persistedLiked == targetLiked) nextCount else prevCount
-                }.onFailure { err ->
-                    optimisticLiked = null
-                    optimisticCount = null
-                    viewModel.showToast(err.localizedMessage ?: "Could not update like.")
-                }
-            }
-        }
+        if(likeControl.retry)viewModel.retryPostLikes(post.id)
+        else if(likeControl.enabled)viewModel.togglePostLike(post,viewer)
     }
 
     val heartScale by animateFloatAsState(
@@ -927,13 +911,18 @@ fun PostFeedCard(
                             val bounds=coords.boundsInWindow()
                             mediaInViewport=bounds.height>=0.5f*minOf(coords.size.height,view.height).coerceAtLeast(1) && bounds.width>0f
                         }
-                        .pointerInput(post.id, isLiked, likeInFlight, videoActive,currentVideo,pagerState.currentPage) {
+                        .pointerInput(post.id, isLiked, likeInFlight, likeControl.retry, post.likesCount, likeGeneration, videoActive,currentVideo,pagerState.currentPage) {
                             detectTapGestures(
                                 onTap = {
                                     if (currentVideo && videoActive) videoMuted = !videoMuted
                                     else onMediaTapped(pagerState.currentPage)
                                 },
-                                onDoubleTap = { if (!isLiked) performLike(); showHeart = true }
+                                onDoubleTap = {
+                                    if(likeControl.enabled&&!likeControl.retry){
+                                        if(!isLiked)viewModel.togglePostLike(post,viewer,onlyLike=true)
+                                        showHeart=true
+                                    }
+                                }
                             )
                         }
                 ) {
@@ -1010,13 +999,13 @@ fun PostFeedCard(
                         contentAlignment = Alignment.CenterStart
                     ) {
                         Icon(if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                            if (isLiked) "Unlike" else "Like",
+                            if (likeControl.retry) "Retry likes" else if (isLiked) "Unlike" else "Like",
                             tint = if (isLiked) SoftLoveDeepPink else SoftLoveDarkText,
                             modifier = Modifier.size(24.dp).scale(heartScale))
                     }
-                    Text(FeedEngagement.compact(displayLikeCount), fontWeight = FontWeight.SemiBold,
+                    Text(if(likeControl.retry)"Retry" else FeedEngagement.compact(displayLikeCount), fontWeight = FontWeight.SemiBold,
                         fontSize = 12.sp, color = SoftLoveDarkText, maxLines = 1,
-                        modifier = Modifier.clickable { showLikes = true })
+                        modifier = Modifier.clickable { if(likeControl.retry)viewModel.retryPostLikes(post.id)else showLikes = true })
                 }
                 FeedCountAction(Icons.Filled.ChatBubbleOutline, "Comments", post.commentsCount,
                     Modifier.weight(1f), onClick = onOpenComments)
@@ -1127,7 +1116,11 @@ fun PostFeedCard(
         val directory by viewModel.directoryState.collectAsStateWithLifecycle()
         val users = directory.filter { it.userId in likedBy }
         AlertDialog(onDismissRequest = { showLikes = false }, title = { Text("Likes") }, text = {
-            if (users.isEmpty()) Text(if (displayLikeCount == 0L) "No likes yet" else "No available profiles")
+            if(readLikes.ids==null)Column {
+                Text(if(likeControl.retry)"Could not sync likes." else "Loading likes…")
+                TextButton(onClick={viewModel.retryPostLikes(post.id)},enabled=likeControl.retry){Text("Retry likes")}
+            }
+            else if (users.isEmpty()) Text(if (likedBy.isEmpty()) "No likes yet" else "No available profiles")
             else LazyColumn(Modifier.height(240.dp)) {
                 items(users, key = { it.userId }) { user ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface CommentStreamState {
     data object Loading:CommentStreamState
@@ -730,6 +731,12 @@ class SocialRepository(
             .map { snap -> snap.documents.map { it.id }.toSet() }
             .catch { if(it is CancellationException) throw it; emit(emptySet()) }
 
+    /** Unlike the legacy list flow, unknown is never represented as confirmed empty. */
+    fun observeConfirmedPostLikes(postId:String):Flow<Set<String>?> =
+        db.collection("posts").document(postId).collection("likes").snapshots(MetadataChanges.INCLUDE)
+            .map { snap -> if(snap.metadata.isFromCache||snap.metadata.hasPendingWrites())null else snap.documents.map{it.id}.toSet() }
+            .catch { if(it is CancellationException)throw it;android.util.Log.w("SocialRepository","Could not sync likes",it);emit(null) }
+
     suspend fun toggleLike(post: Post, me: UserProfile, currentlyLiked: Boolean): Result<Boolean> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         return try {
@@ -770,8 +777,10 @@ class SocialRepository(
             }.await()
 
             if (nowLiked && post.authorId != uid) {
-                ActivityNotificationWriter.emit(db, post.authorId, uid, "post_like", post.id,
-                    actorName = me.fullName, actorPhoto = me.photoUrl)
+                withTimeoutOrNull(5_000L) {
+                    ActivityNotificationWriter.emit(db, post.authorId, uid, "post_like", post.id,
+                        actorName = me.fullName, actorPhoto = me.photoUrl)
+                }
             }
             Result.success(nowLiked)
         } catch (e: CancellationException) {
