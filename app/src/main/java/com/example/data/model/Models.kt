@@ -124,6 +124,7 @@ data class Post(
     val caption: String = "",
     val mediaUrls: List<String> = emptyList(),
     val mediaType: String = "text",
+    val mediaKinds: List<String> = emptyList(), // ordered kinds for managed carousels only
     val location: String = "",
     val audience: String = "friends",
     val postType: String = "post",

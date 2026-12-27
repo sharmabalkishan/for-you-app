@@ -214,7 +214,7 @@ class ChatRepository(
                 "postId" to post.id, "authorId" to post.authorId,
                 "authorHandle" to (if (publicPreview) "@${post.authorUsername}" else ""),
                 "authorAvatarUrl" to (if (publicPreview) post.authorPhotoUrl.takeIf { it.length <= 250_000 }.orEmpty() else ""),
-                "thumbnailUrl" to (if(publicPreview) (if(post.mediaType=="video")post.thumbnailUrl else post.mediaUrls.firstOrNull().orEmpty()).takeIf{it.length<=250_000&&com.example.core.FeedMediaPolicy.validReference(it,"image")}.orEmpty() else ""),
+                "thumbnailUrl" to (if(publicPreview&&post.mediaType!="carousel") (if(post.mediaType=="video")post.thumbnailUrl else post.mediaUrls.firstOrNull().orEmpty()).takeIf{it.length<=250_000&&com.example.core.FeedMediaPolicy.validReference(it,"image")}.orEmpty() else ""),
                 "captionPreview" to (if (publicPreview) post.caption.take(240) else ""),
                 "mediaType" to if (post.mediaType == "video") "video" else "image"
             )
@@ -225,7 +225,7 @@ class ChatRepository(
                 "deliveredBy" to listOf(uid), "readBy" to listOf(uid), "createdAt" to FieldValue.serverTimestamp()))
             val preview = if(post.mediaType == "video") {
                 if(publicPreview && post.authorUsername.isNotBlank()) "Sent a clip by @"+post.authorUsername.take(60) else "Sent a clip"
-            } else "Shared a post"
+            } else if(post.mediaType=="carousel") "Shared a carousel" else "Shared a post"
             batch.update(chatRef, mapOf("lastMessage" to preview, "lastMessageType" to "shared_post", "lastMessageTypeAt" to FieldValue.serverTimestamp(), "lastSenderId" to uid,
                 "unreadBy" to FieldValue.arrayUnion(otherUid), "unreadCounts.$otherUid" to FieldValue.increment(1L),
                 "updatedAt" to FieldValue.serverTimestamp()))

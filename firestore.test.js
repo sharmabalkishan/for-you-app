@@ -1618,3 +1618,75 @@ test("V23 post from Feed to saved Profile and DM retains references but revokes 
   await assertSucceeds(saved.get());
   await assertSucceeds(bobMessage.get());
 });
+
+
+test("V24 mixed carousel upload requires exact ordered draft, retains likes/save/DM, and deletion revokes access",async()=>{
+  await seedInboxFriendship();
+  const a=testEnv.authenticatedContext(ALICE).firestore(),b=testEnv.authenticatedContext(BOB).firestore();
+  const c=testEnv.authenticatedContext(CHARLIE).firestore();
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const ts=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
+  const id="mixed_v24",marker=a.doc("postVideoUploads/"+id),post=a.doc("posts/"+id);
+  const kinds=["image","video","image"],refs=kinds.map((_,i)=>"https://foryou.invalid/post-carousel/"+id+"/"+i);
+  const data={authorId:ALICE,authorName:"Alice",authorUsername:"alice",caption:"Mixed album",mediaType:"carousel",
+    mediaKinds:kinds,mediaUrls:refs,audience:"public",likesCount:0,commentsCount:0,createdAt:ts,updatedAt:ts};
+  const draft={authorId:ALICE,state:"draft",createdAt:ts,mediaKinds:kinds};
+  await assertFails(post.set(data));
+  await assertFails(b.doc("postVideoUploads/"+id).set(draft));
+  await assertSucceeds(marker.set(draft));
+  await assertFails(b.doc("postVideoUploads/"+id).get());
+  await assertFails(marker.update({mediaKinds:["video","image","image"]}));
+  await assertFails(post.set(data));
+  await assertFails(marker.update({state:"active"}));
+  async function pair(payload){
+    const batch=a.batch();batch.set(post,payload);batch.update(marker,{state:"active"});return batch.commit();
+  }
+  await assertFails(pair({...data,mediaUrls:[refs[0],refs[0],refs[2]]}));
+  await assertFails(pair({...data,mediaKinds:["video","image","image"]}));
+  await assertFails(pair({...data,mediaUrls:[refs[0],refs[1],"https://example.com/forged.jpg"]}));
+  const {mediaKinds:ignoredKinds,...legacy}=data;
+  await assertFails(a.doc("posts/legacy_slot_forge").set({...legacy,mediaType:"photo",mediaUrls:[refs[0]]}));
+  await assertSucceeds(pair(data));
+  await assertSucceeds(b.doc("posts/"+id).get());
+  await assertFails(post.update({mediaKinds:["video","image","image"],updatedAt:ts}));
+  await assertSucceeds(writeLike(b,id,BOB,1));
+  await assertSucceeds(b.doc("users/"+BOB+"/savedPosts/"+id).set({postId:id,createdAt:ts}));
+  const chatId=ALICE+"_"+BOB,chat=a.doc("chats/"+chatId);
+  await assertSucceeds(chat.set({participantUids:[ALICE,BOB],theme:"Soft Love",status:"active",createdAt:ts,updatedAt:ts}));
+  const card={messageId:"mixed_card",senderId:ALICE,receiverId:BOB,participantUids:[ALICE,BOB],type:"shared_post",text:"",
+    sharedPost:{postId:id,authorId:ALICE,authorHandle:"@alice",authorAvatarUrl:"",thumbnailUrl:"",captionPreview:"Mixed album",mediaType:"image"},
+    readBy:[ALICE],deliveredBy:[ALICE],createdAt:ts};
+  await assertFails(chat.collection("messages").doc("leak").set({...card,messageId:"leak",sharedPost:{...card.sharedPost,thumbnailUrl:refs[0]}}));
+  const send=a.batch();send.set(chat.collection("messages").doc("mixed_card"),card);
+  send.update(chat,{lastMessage:"Shared a carousel",lastSenderId:ALICE,updatedAt:ts});
+  await assertSucceeds(send.commit());
+  await assertSucceeds(b.doc("chats/"+chatId+"/messages/mixed_card").get());
+  await assertFails(c.doc("chats/"+chatId+"/messages/mixed_card").get());
+  await assertSucceeds(post.update({audience:"private",updatedAt:ts}));
+  await assertFails(b.doc("posts/"+id).get());
+  await assertSucceeds(b.doc("users/"+BOB+"/savedPosts/"+id).get());
+  await assertFails(post.delete());
+  await assertFails(marker.update({state:"deleting"}));
+  const del=a.batch();del.delete(post);del.update(marker,{state:"deleting"});await assertSucceeds(del.commit());
+  await assertSucceeds(marker.delete());
+  await assertFails(b.doc("posts/"+id).get());
+  await assertSucceeds(b.doc("chats/"+chatId+"/messages/mixed_card").get());
+});
+
+test("V24 ten media slots validate every position and reject malformed or oversized drafts",async()=>{
+  const a=testEnv.authenticatedContext(ALICE).firestore();
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const ts=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
+  const id="ten_v24",marker=a.doc("postVideoUploads/"+id),post=a.doc("posts/"+id);
+  const kinds=Array.from({length:10},(_,i)=>i%2===0?"image":"video");
+  const refs=kinds.map((_,i)=>"https://foryou.invalid/post-carousel/"+id+"/"+i);
+  const draft={authorId:ALICE,state:"draft",createdAt:ts,mediaKinds:kinds};
+  await assertFails(a.doc("postVideoUploads/one").set({...draft,mediaKinds:["image"]}));
+  await assertFails(a.doc("postVideoUploads/eleven").set({...draft,mediaKinds:[...kinds,"image"]}));
+  await assertFails(a.doc("postVideoUploads/bad").set({...draft,mediaKinds:["image","text"]}));
+  await assertSucceeds(marker.set(draft));
+  const data={authorId:ALICE,authorName:"Alice",authorUsername:"alice",caption:"Ten",mediaType:"carousel",mediaKinds:kinds,
+    mediaUrls:refs,audience:"public",likesCount:0,commentsCount:0,createdAt:ts,updatedAt:ts};
+  const bad=a.batch();bad.set(post,{...data,mediaUrls:[...refs.slice(0,9),refs[0]]});bad.update(marker,{state:"active"});await assertFails(bad.commit());
+  const good=a.batch();good.set(post,data);good.update(marker,{state:"active"});await assertSucceeds(good.commit());
+});

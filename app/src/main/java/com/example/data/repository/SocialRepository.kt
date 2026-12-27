@@ -531,19 +531,23 @@ class SocialRepository(
         category: String = "",
         taggedUserIds:List<String> = emptyList(),
         managedVideoId:String="",
-        managedVideoCover:String=""
+        managedVideoCover:String="",
+        mediaKinds:List<String> = emptyList()
     ): Result<String> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val cleanCaption = caption.trim().take(2000)
         // Do not turn a missing/failed media upload into a text-only post.
-        // Keep the existing on-disk photo/video schema until the carousel migration.
-        if (mediaType !in listOf("photo", "video") || !FeedMediaPolicy.hasSupportedMedia(mediaType, mediaDataUris)) {
+        val valid = if(mediaType=="carousel")
+            com.example.core.CarouselMediaPolicy.validRecord(managedVideoId,mediaDataUris,mediaKinds)
+        else mediaKinds.isEmpty() && mediaType in listOf("photo","video") && FeedMediaPolicy.hasSupportedMedia(mediaType,mediaDataUris)
+        if (!valid) {
             return Result.failure(IllegalArgumentException("Attach valid photo or video media before publishing."))
         }
         val cleanPostType = if (postType == "shayari") "shayari" else "post"
         return try {
             val ref = if(managedVideoId.isBlank())db.collection("posts").document() else db.collection("posts").document(managedVideoId)
-            if(managedVideoId.isNotBlank())require(mediaType=="video"&&mediaDataUris==listOf(com.example.core.PostVideoReference.of(managedVideoId)))
+            if(managedVideoId.isNotBlank()&&mediaType!="carousel")
+                require(mediaType=="video"&&mediaDataUris==listOf(com.example.core.PostVideoReference.of(managedVideoId)))
             val payload = mutableMapOf<String, Any>(
                 "authorId" to uid,
                 "authorName" to me.fullName.take(80),
@@ -566,6 +570,7 @@ class SocialRepository(
             )
             val tags=taggedUserIds.filter{com.example.core.PostLinks.validId(it)&&it!=uid}.distinct().take(5)
             if(tags.isNotEmpty())payload["taggedUserIds"]=tags
+            if(mediaType=="carousel")payload["mediaKinds"]=mediaKinds
             if(managedVideoCover.isNotBlank()){
                 require(managedVideoId.isNotBlank()&&mediaType=="video"&&managedVideoCover.startsWith("data:image/jpeg;base64,")&&managedVideoCover.length<=com.example.core.ReelCover.MAX_DATA_URI_CHARS&&FeedMediaPolicy.validReference(managedVideoCover,"image"))
                 payload["thumbnailUrl"]=managedVideoCover
@@ -603,6 +608,33 @@ class SocialRepository(
             createPost(me,caption,listOf(com.example.core.PostVideoReference.of(id)),"video",location,audience,postType,category,tags,id,cover)
         }catch(e:CancellationException){throw e}catch(e:Exception){Result.failure(e)}
     }
+    /** Upload all exact private slots before atomically activating the post and its draft.
+     * A failed or interrupted upload retains the immutable draft for retry/explicit cleanup. */
+    suspend fun createManagedCarouselPost(me:UserProfile,id:String,items:List<com.example.core.PreparedCarouselItem>,caption:String,
+        location:String,audience:String,postType:String,category:String,tags:List<String>,progress:(Float)->Unit):Result<String>{
+        val uid=try{requireUserId()}catch(e:Exception){return Result.failure(e)}
+        return try {
+            check(uid==me.userId)
+            val kinds=items.map{it.kind}
+            val policy=com.example.core.CarouselMediaPolicy
+            require(policy.validKinds(kinds)&&com.example.core.PostLinks.validId(id))
+            require(items.all { it.file.isFile && it.file.length() in 1..(if(it.kind=="video")15L*1024*1024 else 2L*1024*1024) })
+            require(items.sumOf{it.file.length()}<=policy.MAX_TOTAL_BYTES)
+            val marker=db.collection("postVideoUploads").document(id)
+            val existing=marker.get(Source.SERVER).await()
+            if(existing.exists()){
+                check(existing.getString("authorId")==uid&&existing.get("mediaKinds")==kinds){"Upload selection changed. Reset the draft first."}
+                if(existing.getString("state")=="active")return Result.success(id)
+                check(existing.getString("state")=="draft"){"Upload cannot be resumed. Reset the draft first."}
+            } else marker.set(mapOf("authorId" to uid,"state" to "draft","createdAt" to FieldValue.serverTimestamp(),"mediaKinds" to kinds)).await()
+            val refs=kinds.indices.map{policy.ref(id,it)}
+            items.forEachIndexed{index,item->
+                com.example.core.StoryMediaClient.uploadCarouselSlot(id,index,item.file){progress((index+it)/items.size)}
+            }
+            com.example.core.StoryMediaClient.verifyCarousel(id)
+            createPost(me,caption,refs,"carousel",location,audience,postType,category,tags,managedVideoId=id,mediaKinds=kinds)
+        }catch(e:CancellationException){throw e}catch(e:Exception){Result.failure(e)}
+    }
     fun observeManagedVideoUploads(uid:String):Flow<List<com.example.data.model.ManagedVideoUpload>> =
         db.collection("postVideoUploads").whereEqualTo("authorId",uid).limit(100).snapshots()
             .map{it.toObjects(com.example.data.model.ManagedVideoUpload::class.java)}
@@ -610,7 +642,8 @@ class SocialRepository(
         val marker=db.collection("postVideoUploads").document(id)
         val data=marker.get(com.google.firebase.firestore.Source.SERVER).await()
         if(data.exists()&&data.getString("state") in setOf("draft","deleting")){
-            com.example.core.StoryMediaClient.removePostVideo(id)
+            if(data.contains("mediaKinds"))com.example.core.StoryMediaClient.removeCarousel(id)
+            else com.example.core.StoryMediaClient.removePostVideo(id)
             marker.delete().await()
         }
     }
@@ -620,14 +653,16 @@ class SocialRepository(
         return try {
             val ref=db.collection("posts").document(postId)
             val post=ref.get().await().toObject(Post::class.java)
-            val managed=post?.mediaUrls?.firstOrNull()?.let{com.example.core.PostVideoReference.id(it)}==postId
+            val carousel=post!=null&&post.mediaType=="carousel"&&com.example.core.CarouselMediaPolicy.validRecord(postId,post.mediaUrls,post.mediaKinds)
+            val managed=carousel||post?.mediaUrls?.firstOrNull()?.let{com.example.core.PostVideoReference.id(it)}==postId
             if(managed){
                 val batch=db.batch();batch.delete(ref)
                 batch.update(db.collection("postVideoUploads").document(postId),"state","deleting")
                 batch.commit().await()
             }else ref.delete().await()
             if(managed){
-                try{com.example.core.StoryMediaClient.removePostVideo(postId);db.collection("postVideoUploads").document(postId).delete().await()}
+                try{if(carousel)com.example.core.StoryMediaClient.removeCarousel(postId)else com.example.core.StoryMediaClient.removePostVideo(postId)
+                    db.collection("postVideoUploads").document(postId).delete().await()}
                 catch(e:CancellationException){throw e}catch(_:Exception){android.util.Log.w("PostMedia","Deleted post; private media cleanup needs retry")}
             }
             Result.success(Unit)

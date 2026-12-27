@@ -61,7 +61,7 @@ internal fun StoryViewfinder(session:MediaCaptureService, permitted:Boolean, len
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun StoryCameraContainer(me:UserProfile,vm:MainViewModel,onClose:()->Unit,onStory:(StoryCameraResult)->Unit,onPost:(Uri,String)->Unit){
+internal fun StoryCameraContainer(me:UserProfile,vm:MainViewModel,onClose:()->Unit,onStory:(StoryCameraResult)->Unit,onPost:(Uri,String)->Unit,onCarousel:(List<Uri>)->Unit){
     val ctx=LocalContext.current;val scope=rememberCoroutineScope()
     val session=remember(ctx){MediaCaptureService(ctx)}
     val prefs=remember(me.userId){ctx.getSharedPreferences("story_camera_${me.userId}",0)}
@@ -119,6 +119,15 @@ internal fun StoryCameraContainer(me:UserProfile,vm:MainViewModel,onClose:()->Un
             if(mode==StoryCaptureMode.REELS&&!isVideo)session.message("Choose a video for a clip.")
             else if((tool==StoryCaptureTool.GRID||tool==StoryCaptureTool.FRONT_REAR)&&isVideo)session.message("Choose a photo for the collage.")
             else if(isVideo)route(u,true) else finishPhoto(u)
+        }
+    }
+    val carouselPicker=rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(maxItems=com.example.core.CarouselMediaPolicy.MAX_ITEMS)){uris->
+        if(uris.isNotEmpty()&&mode==StoryCaptureMode.POST&&!busy){
+            try{
+                com.example.core.CarouselPreparation.selection(ctx,uris)
+                uris.forEach{try{ctx.contentResolver.takePersistableUriPermission(it,Intent.FLAG_GRANT_READ_URI_PERMISSION)}catch(_:Exception){}}
+                onCarousel(uris)
+            }catch(e:Exception){session.message(e.message?:"Choose 2–10 photos or videos.")}
         }
     }
     fun openGallery(){if(!busy&&mode!=StoryCaptureMode.LIVE){val kind=if(mode==StoryCaptureMode.REELS)ActivityResultContracts.PickVisualMedia.VideoOnly else if(tool==StoryCaptureTool.GRID||tool==StoryCaptureTool.FRONT_REAR)ActivityResultContracts.PickVisualMedia.ImageOnly else ActivityResultContracts.PickVisualMedia.ImageAndVideo;gallery.launch(PickVisualMediaRequest(kind))}}
@@ -220,6 +229,7 @@ internal fun StoryCameraContainer(me:UserProfile,vm:MainViewModel,onClose:()->Un
                     StoryShutter(enabled=allowed&&session.ready&&mode!=StoryCaptureMode.LIVE&&!processing&&countdown==0,recording=session.recordingActive,progress=(session.recordedMs.toFloat()/(if(tool==StoryCaptureTool.LOOP)1000f else 15000f)).coerceIn(0f,1f),onTap=::tapShutter,onHold=::holdShutter,onRelease=::releaseShutter)
                     Column(horizontalAlignment=Alignment.CenterHorizontally){IconButton(onClick={lens=if(lens==CameraSelector.LENS_FACING_BACK)CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK},enabled=allowed&&!busy&&mode!=StoryCaptureMode.LIVE,modifier=Modifier.size(54.dp).clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha=.12f)).testTag("story_flip_camera")){Icon(Icons.Filled.Cameraswitch,"Flip camera",tint=Color.White)};Text("Flip",color=Color.White,style=MaterialTheme.typography.labelSmall)}
                 }
+                if(mode==StoryCaptureMode.POST)TextButton(enabled=!busy,onClick={carouselPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))}){Text("Select multiple media",color=CameraAccent)}
                 StoryModeStrip(mode,!busy,::changeMode)
             }
         }

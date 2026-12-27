@@ -27,15 +27,15 @@ fun ColumnScope.ManagedVideoStorageContent(vm:MainViewModel,uid:String){
     if(error.isNotBlank()){Text(error,Modifier.padding(12.dp));TextButton(onClick={retry++}){Text("Retry")}}
     if(entries==null){if(error.isBlank())CircularProgressIndicator(Modifier.padding(20.dp));return}
     val list=entries.orEmpty()
-    Text("${list.count{it.state=="active"}} published video records",Modifier.padding(12.dp))
-    Text("Remove only incomplete uploads or cleanup records. Published videos are managed from their post menu.",Modifier.padding(horizontal=12.dp),style=MaterialTheme.typography.bodySmall)
+    Text("${list.count{it.state=="active"}} published media records",Modifier.padding(12.dp))
+    Text("Remove only incomplete uploads or cleanup records. Published clips and carousels are managed from their post menu.",Modifier.padding(horizontal=12.dp),style=MaterialTheme.typography.bodySmall)
     val pending=list.filter{it.state in setOf("draft","deleting")}.sortedByDescending{it.createdAt?.seconds?:0}
     if(pending.isEmpty())Text("No incomplete uploads",Modifier.padding(16.dp))
     LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(12.dp)){
         items(pending,key={it.id}){item->Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
-            Column(Modifier.weight(1f)){Text(if(item.state=="deleting")"Deleted video cleanup" else "Unfinished video");Text(item.createdAt?.toDate()?.let{java.text.DateFormat.getDateTimeInstance().format(it)}.orEmpty(),style=MaterialTheme.typography.bodySmall)}
+            Column(Modifier.weight(1f)){Text(if(item.state=="deleting")"Deleted media cleanup" else if(item.mediaKinds.isNotEmpty())"Unfinished carousel (${item.mediaKinds.size} items)" else "Unfinished video");Text(item.createdAt?.toDate()?.let{java.text.DateFormat.getDateTimeInstance().format(it)}.orEmpty(),style=MaterialTheme.typography.bodySmall)}
             TextButton(enabled=busy.isBlank(),onClick={confirm=item}){Text(if(busy==item.id)"Removing…" else "Remove")}
         }}
     }
-    confirm?.let{item->AlertDialog(onDismissRequest={confirm=null},title={Text("Remove incomplete video?")},text={Text("This does not delete a published post.")},confirmButton={TextButton(onClick={confirm=null;busy=item.id;scope.launch{try{vm.socialRepo.abandonManagedVideo(item.id);vm.showToast("Upload cleaned")}catch(e:CancellationException){throw e}catch(_:Exception){vm.showToast("Cleanup failed. Retry.")}finally{busy=""}}}){Text("Remove")}},dismissButton={TextButton(onClick={confirm=null}){Text("Cancel")}})}
+    confirm?.let{item->AlertDialog(onDismissRequest={confirm=null},title={Text("Remove incomplete media?")},text={Text("This does not delete a published post.")},confirmButton={TextButton(onClick={confirm=null;busy=item.id;scope.launch{try{vm.socialRepo.abandonManagedVideo(item.id);vm.showToast("Upload cleaned")}catch(e:CancellationException){throw e}catch(_:Exception){vm.showToast("Cleanup failed. Retry.")}finally{busy=""}}}){Text("Remove")}},dismissButton={TextButton(onClick={confirm=null}){Text("Cancel")}})}
 }

@@ -187,7 +187,7 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
 }
 @Composable internal fun ProfileMediaTile(post:Post,pinned:Boolean=false,onOpen:()->Unit){
     Box(Modifier.aspectRatio(1f).background(Color(0xFF473B48)).clickable(onClick=onOpen)){
-        if(post.mediaType!="video"&&post.mediaUrls.isNotEmpty())MediaImage(post.mediaUrls.first(),post.caption,Modifier.fillMaxSize())
+        if(com.example.core.CarouselMediaPolicy.kindAt(post,0)=="image")PostSlotImage(post,0,post.caption,Modifier.fillMaxSize())
         else ProfileVideoThumbnail(post, Modifier.fillMaxSize())
         if(post.mediaType=="video"||post.mediaUrls.size>1)Icon(if(post.mediaType=="video")Icons.Filled.PlayArrow else Icons.Filled.Collections,"Media type",tint=Color.White,modifier=Modifier.align(Alignment.TopEnd).padding(5.dp).size(19.dp))
         if(pinned)Icon(Icons.Filled.PushPin,"Pinned to profile",tint=Color.White,modifier=Modifier.align(Alignment.TopStart).padding(5.dp).size(20.dp))

@@ -101,7 +101,8 @@ fun ShayariFeedScreen(
     viewModel: MainViewModel,
     me: UserProfile,
     onBack: () -> Unit,
-    onOpenProfile: (String) -> Unit
+    onOpenProfile: (String) -> Unit,
+    onOpenPost:(String)->Unit = {}
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
@@ -320,7 +321,8 @@ fun ShayariFeedScreen(
                                         viewModel.showToast("Shayari copied!")
                                     },
                                     onReport = { reportTargetPost = post },
-                                    onDelete = { deleteTargetPost = post }
+                                    onDelete = { deleteTargetPost = post },
+                                    onOpenMedia={onOpenPost(post.id)}
                                 )
                             }
                         }
@@ -405,7 +407,8 @@ private fun ShayariCard(
     onShare: () -> Unit,
     onCopyText: () -> Unit,
     onReport: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onOpenMedia:()->Unit
 ) {
     val scope = rememberCoroutineScope()
     val likesFlow = remember(post.id) { viewModel.socialRepo.observePostLikes(post.id) }
@@ -565,13 +568,10 @@ private fun ShayariCard(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (post.mediaUrls.isNotEmpty()) {
-                        MediaImage(
-                            mediaUrl = post.mediaUrls.first(),
-                            contentDescription = "Shayari photo",
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(200.dp)
-                        )
+                        val modifier=Modifier.fillMaxWidth().height(200.dp).clickable(onClick=onOpenMedia)
+                        if(com.example.core.CarouselMediaPolicy.kindAt(post,0)=="video")ProfileVideoThumbnail(post,modifier)
+                        else PostSlotImage(post,0,"Shayari photo",modifier)
+                        if(post.mediaType=="carousel")TextButton(onClick=onOpenMedia){Text("Open all ${post.mediaUrls.size} media items")}
                     }
                     Text(
                         text = post.caption,

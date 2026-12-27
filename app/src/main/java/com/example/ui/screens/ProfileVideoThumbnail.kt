@@ -39,9 +39,10 @@ private object ProfileFrames {
     private val misses = LruCache<String, Long>(64)
     suspend fun frame(url: String, cacheDir: File): Bitmap? = withContext(Dispatchers.IO) {
         workers.withPermit {
-            if (!FeedMediaPolicy.validReference(url, "video")) return@withPermit null
+            val carousel=com.example.core.CarouselMediaPolicy.parse(url)!=null
+            if (!carousel&&!FeedMediaPolicy.validReference(url, "video")) return@withPermit null
             val key = MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).joinToString("") { "%02x".format(it) }
-            val managed=com.example.core.PostVideoReference.id(url)!=null
+            val managed=carousel||com.example.core.PostVideoReference.id(url)!=null
             if(!managed)cache.get(key)?.let { return@withPermit it }
             if (System.currentTimeMillis() - (misses.get(key) ?: 0L) < 60_000L) return@withPermit null
             var temp: File? = null

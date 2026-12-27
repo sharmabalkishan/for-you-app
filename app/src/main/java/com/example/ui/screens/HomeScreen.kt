@@ -107,6 +107,11 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.DiscoveryPolicy
 import com.example.core.FeedMediaPolicy
+import com.example.core.CarouselMediaPolicy
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.platform.LocalView
 import com.example.core.FeedViewportPolicy
 import com.example.core.VisibleFeedItem
 import com.example.core.MediaUtils
@@ -131,6 +136,7 @@ import com.example.ui.theme.SoftLovePrimaryPink
 import com.example.ui.theme.SoftLoveSecondaryText
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.runtime.snapshotFlow
@@ -152,7 +158,8 @@ fun HomeScreen(
     listState: LazyListState = rememberLazyListState(),
     clipsOnly: Boolean = false,
     onComposeStory: (() -> Unit)? = null,
-    onOpenStoryV2: (List<com.example.data.model.StoryV2>, Int) -> Unit = { _, _ -> }
+    onOpenStoryV2: (List<com.example.data.model.StoryV2>, Int) -> Unit = { _, _ -> },
+    onOpenPostDetail:(String,Int)->Unit = {_,_->}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -170,21 +177,11 @@ fun HomeScreen(
     val directory by viewModel.directoryState.collectAsStateWithLifecycle()
     val blockedUsers by viewModel.blockedUsersState.collectAsStateWithLifecycle()
 
-    var openedPost by remember { mutableStateOf<Post?>(null) }
-
-    LaunchedEffect(openPostId, postsState, feedFriends, hiddenIds, blockedUsers) {
+    LaunchedEffect(openPostId) {
         val requestedId = openPostId ?: return@LaunchedEffect
-        val loadedPosts = (postsState as? UiState.Success)?.data ?: return@LaunchedEffect
-        val blockedIds = blockedUsers.map { it.blockedUid }.toSet()
-        val match = loadedPosts.firstOrNull { it.id == requestedId &&
-            com.example.core.PostAccessPolicy.visible(it, me.userId, feedFriends, hiddenIds, blockedIds) }
-        if (match != null) {
-            openedPost = match
-            onPostOpened()
-        } else {
-            viewModel.showToast("This post is not available to your account.")
-            onPostOpened()
-        }
+        if(com.example.core.PostLinks.validId(requestedId))onOpenPostDetail(requestedId,0)
+        else viewModel.showToast("This post is not available.")
+        onPostOpened()
     }
 
     val storyV2Repo = viewModel.storyV2Repo
@@ -295,7 +292,8 @@ fun HomeScreen(
     val filteredPosts=remember(eligiblePosts,orderedClipIds,clipsOnly){
         if(!clipsOnly)eligiblePosts else {val index=eligiblePosts.associateBy{it.id};orderedClipIds.mapNotNull{index[it]}}
     }
-    val videoPostIds = remember(filteredPosts) { filteredPosts.filter { it.mediaType == "video" }.map { it.id }.toSet() }
+    val activeMediaPages=remember(me.userId){mutableStateMapOf<String,Int>()}
+    val videoPostIds=filteredPosts.filter{CarouselMediaPolicy.kindAt(it,activeMediaPages[it.id]?:0)=="video"}.map{it.id}.toSet()
     val primaryVideoId by remember(listState, videoPostIds) {
         derivedStateOf {
             val layout = listState.layoutInfo
@@ -306,7 +304,7 @@ fun HomeScreen(
             )
         }
     }
-    val mediaObscured = openedPost != null || commentTargetPost != null || shareTargetPost != null ||
+    val mediaObscured = commentTargetPost != null || shareTargetPost != null ||
         deleteTargetPost != null || reportTargetPost != null || storyCaptionDialogUri != null
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val lifecycleState by lifecycle.currentStateFlow.collectAsStateWithLifecycle()
@@ -473,7 +471,9 @@ fun HomeScreen(
                                 autoPlayVideo = !mediaObscured && lifecycleState == Lifecycle.State.RESUMED && primaryVideoId == post.id && (!clipsOnly||!listState.isScrollInProgress),
                                 cardModifier = if(clipsOnly) Modifier.fillParentMaxHeight() else Modifier,
                                 clipPage = clipsOnly,
-                                onPostTapped = { openedPost = post },
+                                onPostTapped = { onOpenPostDetail(post.id,0) },
+                                onMediaTapped = { page -> onOpenPostDetail(post.id,page) },
+                                onMediaPageChanged = { page -> if(page==null)activeMediaPages.remove(post.id)else activeMediaPages[post.id]=page },
                                 onOpenComments = { commentTargetPost = post },
                                 onOpenProfile = { onOpenProfile(post.authorId) },
                                 onMention = { handle -> directory.firstOrNull { it.username.equals(handle, true) }?.let { onOpenProfile(it.userId) } ?: viewModel.showToast("Profile unavailable") },
@@ -560,40 +560,6 @@ fun HomeScreen(
             },
             dismissButton = {
                 TextButton(onClick = { storyCaptionDialogUri = null }) { Text("Cancel") }
-            }
-        )
-    }
-
-    openedPost?.let { post ->
-        AlertDialog(
-            onDismissRequest = { openedPost = null },
-            containerColor = Color.White,
-            title = { Text(post.authorName, color = SoftLoveDarkText) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (post.mediaUrls.isNotEmpty()) {
-                        if (post.mediaType == "video") PostVideoPlayer(post.mediaUrls.first(), Modifier.fillMaxWidth().height(240.dp))
-                        else MediaImage(
-                            mediaUrl = post.mediaUrls.first(),
-                            contentDescription = post.caption,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                        )
-                    }
-                    Text(post.caption, color = SoftLoveDarkText)
-                    Text(
-                        "${post.likesCount} likes • ${post.commentsCount} comments",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SoftLoveSecondaryText
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { openedPost = null }) {
-                    Text("Close", color = SoftLoveDeepPink)
-                }
             }
         )
     }
@@ -701,9 +667,12 @@ fun PostFeedCard(
     onMention: (String) -> Unit = {},
     onHashtag: (String) -> Unit = {},
     cardModifier:Modifier=Modifier,
-    clipPage:Boolean=false
+    clipPage:Boolean=false,
+    initialMediaPage:Int=0,
+    onMediaTapped:(Int)->Unit = {onPostTapped()},
+    onMediaPageChanged:(Int?)->Unit = {}
 ) {
-    if (!FeedMediaPolicy.hasSupportedMedia(post.mediaType, post.mediaUrls)) return
+    if (!FeedMediaPolicy.hasSupportedMedia(post)) return
     val scope = rememberCoroutineScope()
     val likesFlow = remember(post.id) { viewModel.socialRepo.observePostLikes(post.id) }
     val likedBy by likesFlow.collectAsStateWithLifecycle(initialValue = emptySet())
@@ -811,7 +780,9 @@ fun PostFeedCard(
         label = "heartScale"
     )
 
-    val videoActive=autoPlayVideo&&!menuExpanded&&!showLikes&&!showPostReactionPicker
+    var mediaInViewport by remember(post.id){mutableStateOf(false)}
+    val view=LocalView.current
+    val videoActive=autoPlayVideo&&mediaInViewport&&!menuExpanded&&!showLikes&&!showPostReactionPicker
     Surface(
         modifier = cardModifier.fillMaxWidth(),
         color = Color.White
@@ -847,7 +818,7 @@ fun PostFeedCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     val audio = listOf(post.audioArtist, post.audioTitle).filter { it.isNotBlank() }.joinToString(" · ")
-                    val audioInfo = audio.ifBlank { if (post.mediaType == "video") "Video audio" else "" }
+                    val audioInfo = audio.ifBlank { if (CarouselMediaPolicy.hasVideo(post)) "Video audio" else "" }
                     val subtitle = audioInfo.ifBlank { post.location }
                     if (subtitle.isNotBlank()) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -934,37 +905,47 @@ fun PostFeedCard(
 
             // CENTER: Media only; use actual photo dimensions rather than a decorative square.
             if (post.mediaUrls.isNotEmpty()) {
-                val pagerState = rememberPagerState(pageCount = { post.mediaUrls.size })
+                val pagerState = rememberPagerState(initialPage=initialMediaPage.coerceIn(0,post.mediaUrls.lastIndex),pageCount = { post.mediaUrls.size })
                 val aspectRatios = remember(post.id, post.mediaUrls) { mutableStateMapOf<Int, Float>() }
-                val mediaRatio = aspectRatios[pagerState.currentPage] ?: if (post.mediaType == "video") 4f / 5f else 1f
-                var videoMuted by remember(post.id, autoPlayVideo) { mutableStateOf(true) }
-                var videoPaused by remember(post.id, autoPlayVideo) { mutableStateOf(false) }
+                val currentKind=CarouselMediaPolicy.kindAt(post,pagerState.currentPage)
+                val currentVideo=currentKind=="video"&&!pagerState.isScrollInProgress&&pagerState.currentPage==pagerState.settledPage
+                val mediaRatio = aspectRatios[pagerState.currentPage] ?: if (currentKind == "video") 4f / 5f else 1f
+                var videoMuted by remember(post.id, autoPlayVideo,pagerState.settledPage) { mutableStateOf(true) }
+                var videoPaused by remember(post.id, autoPlayVideo,pagerState.settledPage) { mutableStateOf(false) }
+                LaunchedEffect(pagerState.settledPage,pagerState.isScrollInProgress,mediaInViewport){
+                    onMediaPageChanged(if(pagerState.isScrollInProgress||!mediaInViewport)-1 else pagerState.settledPage)
+                }
+                DisposableEffect(post.id){onDispose{onMediaPageChanged(null)}}
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(if(clipPage) Modifier.weight(1f) else Modifier.aspectRatio(mediaRatio))
-                        .pointerInput(post.id, isLiked, likeInFlight, videoActive) {
+                        .onGloballyPositioned { coords ->
+                            val bounds=coords.boundsInWindow()
+                            mediaInViewport=bounds.height>=0.5f*minOf(coords.size.height,view.height).coerceAtLeast(1) && bounds.width>0f
+                        }
+                        .pointerInput(post.id, isLiked, likeInFlight, videoActive,currentVideo,pagerState.currentPage) {
                             detectTapGestures(
                                 onTap = {
-                                    if (post.mediaType == "video" && videoActive) videoMuted = !videoMuted
-                                    else onPostTapped()
+                                    if (currentVideo && videoActive) videoMuted = !videoMuted
+                                    else onMediaTapped(pagerState.currentPage)
                                 },
                                 onDoubleTap = { if (!isLiked) performLike(); showHeart = true }
                             )
                         }
                 ) {
                     HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
-                        if (post.mediaType == "video") {
-                            if (videoActive && page == pagerState.currentPage) {
+                        if (CarouselMediaPolicy.kindAt(post,page)=="video") {
+                            if (CarouselMediaPolicy.shouldPlay("video",videoActive,!pagerState.isScrollInProgress,page,pagerState.settledPage)) {
                                 InlineFeedVideo(post.mediaUrls[page], muted = videoMuted, paused = videoPaused,
                                     modifier = Modifier.fillMaxSize(), onVideoRatio = { aspectRatios[page] = it })
                             } else Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
                                 if (post.thumbnailUrl.isNotBlank()) MediaImage(mediaUrl = post.thumbnailUrl, contentDescription = "Video preview", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                                 Icon(Icons.Filled.PlayArrow, "Play clip", tint = Color.White, modifier = Modifier.size(44.dp))
                             }
-                        } else MediaImage(
-                            mediaUrl = post.mediaUrls[page],
-                            contentDescription = "Post photo ${page + 1}",
+                        } else PostSlotImage(
+                            post = post,index=page,
+                            description = "Post photo ${page + 1}",
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Fit,
                             onImageDimensions = { width, height ->
@@ -973,7 +954,7 @@ fun PostFeedCard(
                             }
                         )
                     }
-                    if (post.mediaType == "video" && videoActive) {
+                    if (currentVideo && videoActive) {
                         Row(Modifier.align(Alignment.BottomEnd).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             IconButton(onClick = { videoPaused = !videoPaused }, modifier = Modifier.size(44.dp).clip(CircleShape).background(Color.Black.copy(alpha = .55f))) {
                                 Icon(if (videoPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause, if (videoPaused) "Play" else "Pause", tint = Color.White, modifier = Modifier.size(20.dp))
@@ -986,6 +967,10 @@ fun PostFeedCard(
                     if (showHeart) Icon(Icons.Filled.Favorite, contentDescription = "Liked", tint = Color.White,
                         modifier = Modifier.align(Alignment.Center).size(72.dp))
                     if (post.mediaUrls.size > 1) {
+                        Text("${pagerState.currentPage+1}/${post.mediaUrls.size}",color=Color.White,
+                            modifier=Modifier.align(Alignment.TopEnd).padding(8.dp).clip(RoundedCornerShape(12.dp))
+                                .background(Color.Black.copy(alpha=.55f)).padding(horizontal=8.dp,vertical=4.dp),
+                            style=MaterialTheme.typography.labelSmall)
                         Row(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
@@ -1424,14 +1409,36 @@ private fun CommentRow(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PostShareSheet(post: Post, me: UserProfile, viewModel: MainViewModel, onDismiss: () -> Unit) {
+internal fun PostShareSheet(initialPost: Post, me: UserProfile, viewModel: MainViewModel, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val directory by viewModel.directoryState.collectAsStateWithLifecycle()
-    val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
+    val friendUids by viewModel.feedFriendIdsState.collectAsStateWithLifecycle()
     val blockedUsers by viewModel.blockedUsersState.collectAsStateWithLifecycle()
-    val friendUids = remember(friendships) { viewModel.friendUidsFrom(friendships) }
     val blockedUids = remember(blockedUsers) { blockedUsers.map { it.blockedUid }.toSet() }
+    var retry by remember(initialPost.id){androidx.compose.runtime.mutableIntStateOf(0)}
+    val liveFlow=remember(initialPost.id,retry){
+        viewModel.socialRepo.observePostById(initialPost.id)
+    }
+    var resolved by remember(initialPost.id,retry){mutableStateOf(false)}
+    var live by remember(initialPost.id,retry){mutableStateOf<Post?>(null)}
+    LaunchedEffect(liveFlow){
+        try{liveFlow.collect{live=it;resolved=true}}
+        catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){live=null;resolved=true}
+    }
+    val post=live?.takeIf{it.id==initialPost.id&&com.example.core.PostAccessPolicy.sharedPreview(it,me.userId,friendUids,blockedUids)}
+    if(post==null){
+        ModalBottomSheet(onDismissRequest=onDismiss){
+            Column(Modifier.fillMaxWidth().padding(20.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                if(!resolved)CircularProgressIndicator()else{
+                    Text("Post unavailable or private")
+                    TextButton(onClick={retry++}){Text("Retry")}
+                }
+                TextButton(onClick=onDismiss){Text("Close")}
+            }
+        }
+        return
+    }
     val follows by viewModel.followingIdsState.collectAsStateWithLifecycle()
     val profileRepo=viewModel.profileRepo
     val reposted by viewModel.repostIdsState.collectAsStateWithLifecycle()
@@ -1481,7 +1488,10 @@ internal fun PostShareSheet(post: Post, me: UserProfile, viewModel: MainViewMode
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, if (post.audience == "public") "${post.caption}\n$url" else url)
                     }
-                    context.startActivity(Intent.createChooser(intent, "Share post")); onDismiss()
+                    try{
+                        context.startActivity(Intent.createChooser(intent, "Share post"))
+                        scope.launch { viewModel.socialRepo.recordPostShare(post.id).onFailure{viewModel.showToast("Share count could not sync")};onDismiss() }
+                    }catch(_:Exception){viewModel.showToast("Sharing unavailable. Try Copy link.")}
                 }, enabled = post.audience != "private") { Text("Share outside") }
                 Spacer(Modifier.height(12.dp))
             }

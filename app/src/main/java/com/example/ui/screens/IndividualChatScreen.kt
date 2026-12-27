@@ -1575,8 +1575,11 @@ private fun ChatBubble(
                                         UserAvatar(post.authorName, post.authorPhotoUrl, size = 28.dp)
                                         Text("@${post.authorUsername}", fontWeight = FontWeight.Bold, color = txtColor)
                                     }
-                                    if (post.mediaType == "video") Text("▶ Video", color = txtColor)
-                                    else post.mediaUrls.firstOrNull()?.let { MediaImage(it, "Post preview", Modifier.fillMaxWidth().height(140.dp).clip(RoundedCornerShape(10.dp))) }
+                                    if(post.mediaType=="carousel")Text("Carousel · ${post.mediaUrls.size} media",color=txtColor)
+                                    if(com.example.core.CarouselMediaPolicy.kindAt(post,0)=="video"){
+                                        if(post.mediaType=="carousel")ProfileVideoThumbnail(post,Modifier.fillMaxWidth().height(140.dp).clip(RoundedCornerShape(10.dp)))
+                                        else Text("▶ Video",color=txtColor)
+                                    }else if(post.mediaUrls.isNotEmpty())PostSlotImage(post,0,"Post preview",Modifier.fillMaxWidth().height(140.dp).clip(RoundedCornerShape(10.dp)))
                                     if (post.caption.isNotBlank()) Text(post.caption, maxLines = 2, overflow = TextOverflow.Ellipsis, color = txtColor)
                                     Text("Open post", color = txtColor, style = MaterialTheme.typography.labelMedium)
                                 }

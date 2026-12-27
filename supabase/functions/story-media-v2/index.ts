@@ -1,5 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import { createRemoteJWKSet, jwtVerify } from "npm:jose@5.10.0";
+import { kindsValid,slotNumber,objectName,exactRefs,byteLimit,mime,validBytes,inventoryReady,CAROUSEL_MAX_OBJECTS_PER_OWNER } from "./carousel-policy.ts";
 
 const project = "for-you-f6027";
 const bucket = "foryou-story-media-v2";
@@ -40,7 +41,11 @@ Deno.serve(async (req) => {
     try { const {payload}=await jwtVerify(token,jwks,{issuer:"https://securetoken.google.com/"+project,audience:project}); uid=payload.sub??""; if(!idValid(uid)) throw Error(); }
     catch { return response(401,{error:"authentication"}); }
     const url=new URL(req.url); const id=url.searchParams.get("id")??""; const action=url.searchParams.get("action"); const part=url.searchParams.get("part")??"media";
-    if(!idValid(id)||!["media","thumbnail"].includes(part)) return response(400,{error:"invalid request"});
+    const carouselAction=["carousel_upload","carousel_read","carousel_verify","carousel_delete"].includes(action??"");
+    const slot=slotNumber(part);
+    if(!idValid(id)||(!carouselAction&&!["media","thumbnail"].includes(part))||
+      (carouselAction&&(["carousel_upload","carousel_read"].includes(action??"")?slot===null:part!=="media")))
+      return response(400,{error:"invalid request"});
     // Firestore authorizes this exact Firebase identity; never use a privileged Firestore credential.
     const headers: Record<string,string> = {Authorization:"Bearer "+token};
     const appCheck=req.headers.get("x-firebase-appcheck");
@@ -49,7 +54,7 @@ Deno.serve(async (req) => {
     const highlightAction=action==="highlight_read"||action==="highlight_delete";
     const postAction=["post_upload","post_read","post_delete"].includes(action??"");
     const archiveAction=["archive_read","archive_delete","highlight_from_archive"].includes(action??"");
-    const doc=await fetch(root+(postAction?(action==="post_read"?"posts/":"postVideoUploads/"):highlightAction?"storyHighlightsV2/":archiveAction?"storyArchiveV2/":"storiesV2/")+id,{headers});
+    const doc=await fetch(root+((postAction||carouselAction)?(["post_read","carousel_read"].includes(action??"")?"posts/":"postVideoUploads/"):highlightAction?"storyHighlightsV2/":archiveAction?"storyArchiveV2/":"storiesV2/")+id,{headers});
     if(!doc.ok) return response(doc.status===404?404:403,{error:"unavailable"});
     const f=(await doc.json()).fields??{};
     const author=f.authorId?.stringValue??""; const state=f.state?.stringValue;
@@ -58,7 +63,49 @@ Deno.serve(async (req) => {
     const prefix=highlightAction?"highlight/":archiveAction?"archive/":"story/";
     const path=prefix+author+"."+id+"."+part+"."+ext;
     const store=storage.from(bucket);
+    if(carouselAction){
+      const kinds=(f.mediaKinds?.arrayValue?.values??[]).map((v:{stringValue?:string})=>v.stringValue);
+      if(!kindsValid(kinds))return response(403,{error:"invalid carousel"});
+      const folder="post-carousel/";
+      if(action==="carousel_read"){
+        // The caller's Firestore token has already authorized the live post.
+        const refs=(f.mediaUrls?.arrayValue?.values??[]).map((v:{stringValue?:string})=>v.stringValue);
+        if(f.mediaType?.stringValue!=="carousel"||!exactRefs(id,kinds,refs)||slot===null||slot>=kinds.length)
+          return response(403,{error:"invalid carousel slot"});
+        const {data,error}=await store.createSignedUrl(folder+objectName(author,id,slot,kinds[slot]),60);
+        return error||!data?response(404,{error:"media unavailable"}):response(200,{url:data.signedUrl});
+      }
+      if(author!==uid)return response(403,{error:"owner required"});
+      if(action==="carousel_delete"){
+        if(!["draft","deleting"].includes(state))return response(403,{error:"delete post first"});
+        const {error}=await store.remove(kinds.map((kind,index)=>folder+objectName(author,id,index,kind)));
+        return response(error?503:200,{ok:!error});
+      }
+      const age=Date.now()-Date.parse(f.createdAt?.timestampValue??"");
+      if(state!=="draft"||!Number.isFinite(age)||age>900000||age< -60000)
+        return response(403,{error:"fresh carousel draft required"});
+      const {data,error}=await store.list("post-carousel",{limit:100,search:author+"."});
+      if(error)return response(503,{error:"storage unavailable"});
+      const owned=(data??[]).filter(x=>x.name.startsWith(author+"."));
+      if(action==="carousel_verify"){
+        return inventoryReady(author,id,kinds,owned.map(x=>({name:x.name,size:Number(x.metadata?.size)})))
+          ?response(200,{ok:true}):response(409,{error:"carousel upload incomplete or too large"});
+      }
+      if(slot===null||slot>=kinds.length)return response(403,{error:"invalid carousel slot"});
+      const kind=kinds[slot], name=objectName(author,id,slot,kind);
+      // Idempotent retry of the immutable object for the same draft/slot.
+      if(owned.some(x=>x.name===name))return response(200,{ok:true});
+      if(owned.length>=CAROUSEL_MAX_OBJECTS_PER_OWNER)return response(409,{error:"carousel storage full"});
+      const length=Number(req.headers.get("content-length")),type=req.headers.get("content-type");
+      if(!Number.isInteger(length)||length<1||length>byteLimit(kind)||type!==mime(kind))
+        return response(413,{error:"media size/type"});
+      const bytes=new Uint8Array(await req.arrayBuffer());
+      if(!validBytes(kind,bytes,length,type))return response(400,{error:"invalid media format"});
+      const result=await store.upload(folder+name,bytes,{contentType:mime(kind),upsert:false,cacheControl:"0"});
+      return response(result.error?503:200,{ok:!result.error});
+    }
     if(postAction){
+      if(f.mediaKinds)return response(403,{error:"use carousel action"});
       const path="post-video/"+author+"."+id+".mp4";
       if(action==="post_read"){
         // The Firestore GET above used the caller's Firebase token and enforces the current post audience.

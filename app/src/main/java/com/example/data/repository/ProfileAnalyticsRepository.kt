@@ -32,7 +32,7 @@ class ProfileAnalyticsRepository(private val db: FirebaseFirestore) {
     }
     suspend fun record(uid: String, post: Post) {
         if (uid == post.authorId || post.audience != "public" || !PostLinks.validId(post.id) ||
-            !PostLinks.validId(post.authorId) || !FeedMediaPolicy.hasSupportedMedia(post.mediaType, post.mediaUrls)) return
+            !PostLinks.validId(post.authorId) || !FeedMediaPolicy.hasSupportedMedia(post)) return
         val date = ProfileAnalyticsPolicy.dayStart(System.currentTimeMillis())
         val dayKey = date.toString()
         val dayStart = Timestamp(Date(date))

@@ -97,6 +97,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.FeedMediaPolicy
+import com.example.core.CarouselMediaPolicy
+import com.example.core.CarouselPreparation
 import com.example.core.MediaUtils
 import com.example.core.ReelCover
 import com.example.core.ReelEditSettings
@@ -144,6 +146,10 @@ fun CreatePostScreen(
 
     val mediaItems = remember { mutableStateListOf<SelectedMediaItem>() }
     var selectedVideoUri by remember { mutableStateOf<Uri?>(null) }
+    var carouselUris by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var carouselUploadId by rememberSaveable { mutableStateOf("") }
+    val carouselInputs=remember(carouselUris){runCatching{CarouselPreparation.selection(context,carouselUris.map(Uri::parse))}.getOrDefault(emptyList())}
+    val carouselMode=carouselUris.isNotEmpty()
     var loadingInitialMedia by remember { mutableStateOf(false) }
 
     val taggedUsers = remember { mutableStateListOf<DirectoryEntry>() }
@@ -243,9 +249,19 @@ fun CreatePostScreen(
         }
     }
 
+    fun selectCarousel(uris:List<Uri>){
+        if(uris.isEmpty()||processing||uploadId.isNotBlank()||carouselUploadId.isNotBlank())return
+        try {
+            val inputs=CarouselPreparation.selection(context,uris)
+            inputs.forEach { try{context.contentResolver.takePersistableUriPermission(it.uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)}catch(_:Exception){} }
+            mediaItems.clear();selectedVideoUri=null;preparedClip=null;coverDataUri=""
+            carouselUris=ArrayList(inputs.map{it.uri.toString()});errorMsg=null
+        } catch(e:Exception){errorMsg=e.message?.take(180)?:"Choose valid photos and videos."}
+    }
     LaunchedEffect(initialMediaUris, initialMediaType) {
-        if (initialMediaUris.isEmpty()) return@LaunchedEffect
-        if (initialMediaType == "video") {
+        if (carouselMode||initialMediaUris.isEmpty()) return@LaunchedEffect
+        if (initialMediaType == "carousel") selectCarousel(initialMediaUris)
+        else if (initialMediaType == "video") {
             selectedVideoUri = initialMediaUris.first()
         } else {
             loadingInitialMedia = true
@@ -258,15 +274,18 @@ fun CreatePostScreen(
         }
     }
 
+    val carouselPicker=rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(maxItems=CarouselMediaPolicy.MAX_ITEMS)){uris->
+        if(uris.isNotEmpty())selectCarousel(uris)
+    }
     val videoPicker=rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()){uri->
-        if(uri!=null&&!processing){val previous=uploadId;scope.launch{if(previous.isNotBlank())try{viewModel.socialRepo.abandonManagedVideo(previous)}catch(e:CancellationException){throw e}catch(_:Exception){}}
+        if(uri!=null&&!processing&&!carouselMode){val previous=uploadId;scope.launch{if(previous.isNotBlank())try{viewModel.socialRepo.abandonManagedVideo(previous)}catch(e:CancellationException){throw e}catch(_:Exception){}}
             mediaItems.clear();selectedVideoUri=uri;reelEdits=ReelEditSettings();preparedClip=null;uploadId="";errorMsg=null}
     }
     val multiPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 3)
     ) { uris ->
         scope.launch {
-            if(processing)return@launch
+            if(processing||carouselMode)return@launch
             if (uris.isNotEmpty()) {if(uploadId.isNotBlank())try{viewModel.socialRepo.abandonManagedVideo(uploadId)}catch(e:CancellationException){throw e}catch(_:Exception){};uploadId="";selectedVideoUri = null}
             uris.take((3 - mediaItems.size).coerceAtLeast(0)).forEach { addAndCompressUri(it) }
         }
@@ -276,7 +295,7 @@ fun CreatePostScreen(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
         val uri = pendingCameraUri
-        if (success && uri != null && !processing) {
+        if (success && uri != null && !processing && !carouselMode) {
             scope.launch {
                 if(uploadId.isNotBlank())try{viewModel.socialRepo.abandonManagedVideo(uploadId)}catch(e:CancellationException){throw e}catch(_:Exception){};uploadId="";selectedVideoUri = null
                 addAndCompressUri(uri)
@@ -347,13 +366,14 @@ fun CreatePostScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = SoftLoveDarkText)
                 }
                 Text(
-                    text = if(selectedVideoUri!=null)"New Clip" else "New Post",
+                    text = if(carouselMode)"New Carousel" else if(selectedVideoUri!=null)"New Clip" else "New Post",
                     style = MaterialTheme.typography.headlineMedium,
                     color = SoftLoveDarkText,
                     modifier = Modifier.weight(1f)
                 )
                 Button(
-                    enabled = !processing && !loadingInitialMedia && (if(selectedVideoUri!=null) videoReady else
+                    enabled = !processing && !loadingInitialMedia && (if(carouselMode)CarouselMediaPolicy.validKinds(carouselInputs.map{it.kind})
+                        else if(selectedVideoUri!=null) videoReady else
                         FeedMediaPolicy.hasSupportedMedia("photo", mediaItems.map { it.dataUri })),
                     onClick = {
                         publishing = true
@@ -363,7 +383,15 @@ fun CreatePostScreen(
                             val videoUri=selectedVideoUri
                             val targetAudience=if(postType=="shayari"&&audience=="friends")"public" else audience
                             val res=try{
-                                if(videoUri!=null){
+                                if(carouselMode){
+                                    uploadProgress=0f
+                                    val prepared=CarouselPreparation.prepare(context,carouselInputs){uploadProgress=it*.55f}
+                                    try{
+                                        val id=carouselUploadId.ifBlank{java.util.UUID.randomUUID().toString().also{carouselUploadId=it}}
+                                        viewModel.socialRepo.createManagedCarouselPost(me,id,prepared,finalCaption,location,targetAudience,postType,
+                                            if(postType=="shayari")shayariCategory else "",tags.toList()){uploadProgress=.55f+it*.45f}
+                                    }finally{prepared.forEach{it.file.delete()}}
+                                }else if(videoUri!=null){
                                     uploadProgress=0f
                                     val result=prepareReel()
                                     val id=uploadId.ifBlank{java.util.UUID.randomUUID().toString().also{uploadId=it}}
@@ -415,8 +443,26 @@ fun CreatePostScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // Hero media preview (captured photo / selected gallery media)
-            if (selectedVideoUri==null) TextButton(onClick={videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))},enabled=!processing&&!loadingInitialMedia){Text("Choose video / Clip")}
-            if (loadingInitialMedia && mediaItems.isEmpty()) {
+            TextButton(onClick={carouselPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))},
+                enabled=!processing&&!loadingInitialMedia&&uploadId.isBlank()&&carouselUploadId.isBlank(),modifier=Modifier.testTag("pick_carousel_media")){
+                Text(if(carouselMode)"Replace selected media" else "Create carousel (2–10 photos / videos)")
+            }
+            if(!carouselMode&&selectedVideoUri==null) TextButton(onClick={videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))},enabled=!processing&&!loadingInitialMedia){Text("Choose video / Clip")}
+            if(carouselMode){
+                if(carouselInputs.isEmpty())Text("Selected media is no longer readable. Reset and select again.",color=SoftLoveDeepPink)
+                else CarouselEditorPanel(carouselInputs,!processing&&carouselUploadId.isBlank(),
+                    onMove={from,to->carouselUris=ArrayList(carouselUris.toMutableList().apply{add(to,removeAt(from))})},
+                    onRemove={index->carouselUris=ArrayList(carouselUris.toMutableList().apply{removeAt(index)})},
+                    onExit={carouselUris=arrayListOf();errorMsg=null})
+                if(publishing){LinearProgressIndicator(progress={uploadProgress},modifier=Modifier.fillMaxWidth());Text("Preparing and uploading carousel…")}
+                if(carouselUploadId.isNotBlank()&&!processing)TextButton(onClick={
+                    val previous=carouselUploadId
+                    preparing=true
+                    scope.launch{try{viewModel.socialRepo.abandonManagedVideo(previous);carouselUploadId="";errorMsg=null}
+                        catch(e:CancellationException){throw e}catch(_:Exception){errorMsg="Draft cleanup failed. Retry."}finally{preparing=false}}
+                }){Text("Reset incomplete carousel upload")}
+                if(carouselInputs.isEmpty()&&carouselUploadId.isBlank())TextButton(enabled=!processing,onClick={carouselUris=arrayListOf();errorMsg=null}){Text("Clear selection")}
+            } else if (loadingInitialMedia && mediaItems.isEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = Color.White,
@@ -591,7 +637,7 @@ fun CreatePostScreen(
                 }){Text("Reset video upload")}
             }
 
-            if (mediaItems.isEmpty() && selectedVideoUri == null) {
+            if (!carouselMode && mediaItems.isEmpty() && selectedVideoUri == null) {
                 Text("Choose at least one photo or video to share a post.",
                     style = MaterialTheme.typography.bodySmall, color = SoftLoveSecondaryText)
             }
@@ -727,7 +773,7 @@ fun CreatePostScreen(
                         .weight(1f)
                         .height(48.dp)
                         .testTag("pick_photo_button")
-                        .clickable(enabled=!processing) {
+                        .clickable(enabled=!processing&&!carouselMode) {
                             multiPhotoPicker.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
@@ -756,7 +802,7 @@ fun CreatePostScreen(
                         .weight(1f)
                         .height(48.dp)
                         .testTag("camera_capture_button")
-                        .clickable(enabled=!processing) {
+                        .clickable(enabled=!processing&&!carouselMode) {
                             val granted = ContextCompat.checkSelfPermission(
                                 context, Manifest.permission.CAMERA
                             ) == PackageManager.PERMISSION_GRANTED
@@ -852,7 +898,7 @@ fun CreatePostScreen(
                 }
             }
             Text(
-                text = "Photos are compressed cleanly before sharing so your feed loads fast.",
+                text = if(carouselMode)"Media is compressed and uploaded in the selected order." else "Photos are compressed cleanly before sharing so your feed loads fast.",
                 style = MaterialTheme.typography.bodySmall,
                 color = SoftLoveSecondaryText
             )

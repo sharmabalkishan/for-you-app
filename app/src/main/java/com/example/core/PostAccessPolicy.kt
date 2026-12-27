@@ -7,7 +7,7 @@ object PostAccessPolicy {
     fun validMediaRecord(post: Post): Boolean =
         PostLinks.validId(post.id) && PostLinks.validId(post.authorId) &&
             post.audience in setOf("public", "friends", "private") &&
-            FeedMediaPolicy.hasSupportedMedia(post.mediaType, post.mediaUrls)
+            FeedMediaPolicy.hasSupportedMedia(post)
 
     /** Friends must be verified accepted pairs, never just an unverified edge. */
     fun accessible(post: Post, viewer: String, verifiedFriends: Set<String>, blocked: Set<String>): Boolean =

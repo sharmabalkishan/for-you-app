@@ -151,7 +151,7 @@ sealed interface AppOverlay {
     data class LiveGame(val sessionId: String) : AppOverlay
     data class FriendProfile(val userId: String) : AppOverlay
     data object ShayariFeed : AppOverlay
-    data class PostDetail(val postId: String) : AppOverlay
+    data class PostDetail(val postId: String,val mediaPage:Int=0) : AppOverlay
 }
 
 // Save route identifiers, not Firestore media or user documents, across Activity recreation.
@@ -181,7 +181,7 @@ private val overlayStackSaver = listSaver<SnapshotStateList<AppOverlay>, String>
             is AppOverlay.LiveGame -> j.put("kind","game").put("id",route.sessionId)
             is AppOverlay.FriendProfile -> j.put("kind","profile").put("id",route.userId)
             AppOverlay.ShayariFeed -> j.put("kind","shayari")
-            is AppOverlay.PostDetail -> j.put("kind","post").put("id",route.postId)
+            is AppOverlay.PostDetail -> j.put("kind","post").put("id",route.postId).put("mediaPage",route.mediaPage)
         }?.toString()
     } },
     restore = { saved -> mutableStateListOf<AppOverlay>().apply {
@@ -210,7 +210,7 @@ private val overlayStackSaver = listSaver<SnapshotStateList<AppOverlay>, String>
                 "game" -> AppOverlay.LiveGame(j.getString("id"))
                 "profile" -> AppOverlay.FriendProfile(j.getString("id"))
                 "shayari" -> AppOverlay.ShayariFeed
-                "post" -> AppOverlay.PostDetail(j.getString("id"))
+                "post" -> AppOverlay.PostDetail(j.getString("id"),j.optInt("mediaPage",0))
                 else -> null
             }
         } catch(_:Exception){null} })
@@ -604,7 +604,8 @@ private fun ForYouMainShell(
                     )
                     AppOverlay.StoryCamera -> com.example.ui.screens.stories.StoryCameraContainer(me,viewModel,onClose=pop,
                         onStory={r->push(AppOverlay.StoryComposerV2(initialUri=r.uri,initialVideo=r.video,textMode=r.textMode,autoSave=r.autoSave,tone=r.tone,allowReplies=r.allowReplies))},
-                        onPost={uri,type->pop();push(AppOverlay.NewPostDetails(listOf(uri),type))})
+                        onPost={uri,type->pop();push(AppOverlay.NewPostDetails(listOf(uri),type))},
+                        onCarousel={uris->pop();push(AppOverlay.NewPostDetails(uris,"carousel"))})
                     is AppOverlay.StoryComposerV2 -> com.example.ui.screens.stories.StoryComposerScreen(
                         me,viewModel,viewModel.storyV2Repo,overlay.repostId,onBack=pop,
                         onPublished={backStack.clear();currentTab=MainTab.HOME}, initialUri=overlay.initialUri, initialVideo=overlay.initialVideo, initialText=overlay.textMode, autoSave=overlay.autoSave, initialTone=overlay.tone, allowReplies=overlay.allowReplies,
@@ -762,7 +763,7 @@ private fun ForYouMainShell(
                     )
 
                     is AppOverlay.PostDetail -> com.example.ui.screens.PostDetailScreen(
-                        postId = overlay.postId, me = me, viewModel = viewModel, onBack = pop,
+                        postId = overlay.postId, me = me, viewModel = viewModel, onBack = pop, initialMediaPage=overlay.mediaPage,
                         onOpenProfile = openProfile,
                         onOpenStory = { stories, index -> push(AppOverlay.StoryViewer(stories, index)) },
                         onOpenStoryV2 = { stories,index -> push(AppOverlay.StoryViewerV2(stories.map { it.id },index,stories.map { it.authorId })) }
@@ -771,7 +772,7 @@ private fun ForYouMainShell(
                     is AppOverlay.ShayariFeed -> ShayariFeedScreen(
                         viewModel = viewModel,
                         me = me,
-                        onBack = pop,
+                        onBack = pop,onOpenPost={push(AppOverlay.PostDetail(it))},
                         onOpenProfile = { targetUid ->
                             push(AppOverlay.FriendProfile(targetUid))
                         }
@@ -861,7 +862,8 @@ private fun ForYouMainShell(
                                             listState = if (tab == MainTab.CLIPS) clipsListState else homeListState,
                                             onComposeStory = { push(AppOverlay.StoryCamera) },
                                             onOpenStoryV2 = { stories,index -> push(AppOverlay.StoryViewerV2(stories.map { it.id },index,stories.map { it.authorId })) },
-                                            clipsOnly = tab == MainTab.CLIPS
+                                            clipsOnly = tab == MainTab.CLIPS,
+                                            onOpenPostDetail = { id,page -> push(AppOverlay.PostDetail(id,page)) }
                                         ) }
 
                                         MainTab.SEARCH -> SearchScreen(

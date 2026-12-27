@@ -161,11 +161,27 @@ service cloud.firestore {
     // Require media on new posts only; retain legacy documents and fields.
     function isValidFeedMediaRef(value, kind) {
       return value is string && value.size() > 0 && value.size() <= 350000 &&
+        !value.matches('^https://foryou[.]invalid/post-carousel/.*$') &&
+        (kind=='video' || !value.matches('^https://foryou[.]invalid/post-video/.*$')) &&
         (value.matches('^https://[^\\s/@]+(/[^\\s]*)?$') ||
          (kind == 'image' && value.matches('^data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/]+={0,2}$')) ||
          (kind == 'video' && value.matches('^data:video/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/]+={0,2}$')));
     }
 
+    // Carousel refs are immutable, exact private storage slots; no arbitrary URL substitution.
+    function validCarouselKinds(kinds) {
+      return kinds is list && kinds.size() >= 2 && kinds.size() <= 10 && kinds.hasOnly(['image','video']);
+    }
+    function carouselSlot(p,id,i,suffix) {
+      return p.mediaUrls.size() <= i || p.mediaUrls[i] == 'https://foryou.invalid/post-carousel/'+id+'/'+suffix;
+    }
+    function validCarouselRecord(p,id) {
+      return p.mediaType=='carousel' && 'mediaKinds' in p && validCarouselKinds(p.mediaKinds) &&
+        p.mediaUrls is list && p.mediaUrls.size()==p.mediaKinds.size() &&
+        carouselSlot(p,id,0,'0') && carouselSlot(p,id,1,'1') && carouselSlot(p,id,2,'2') &&
+        carouselSlot(p,id,3,'3') && carouselSlot(p,id,4,'4') && carouselSlot(p,id,5,'5') &&
+        carouselSlot(p,id,6,'6') && carouselSlot(p,id,7,'7') && carouselSlot(p,id,8,'8') && carouselSlot(p,id,9,'9');
+    }
     function isValidMediaOnlyPost(data) {
       return 'mediaUrls' in data && data.mediaUrls is list &&
         ((data.mediaType == 'photo' &&
@@ -174,7 +190,9 @@ service cloud.firestore {
           (data.mediaUrls.size() < 2 || isValidFeedMediaRef(data.mediaUrls[1], 'image')) &&
           (data.mediaUrls.size() < 3 || isValidFeedMediaRef(data.mediaUrls[2], 'image'))) ||
          (data.mediaType == 'video' && data.mediaUrls.size() == 1 &&
-          isValidFeedMediaRef(data.mediaUrls[0], 'video')));
+          isValidFeedMediaRef(data.mediaUrls[0], 'video')) ||
+         (data.mediaType == 'carousel' && 'mediaKinds' in data &&
+           validCarouselKinds(data.mediaKinds) && data.mediaUrls.size()==data.mediaKinds.size()));
     }
 
     function isValidPost(data) {
@@ -182,7 +200,7 @@ service cloud.firestore {
         data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
         data.authorUsername is string && data.authorUsername.size() >= 1 && data.authorUsername.size() <= 40 &&
         data.caption is string && data.caption.size() <= 2000 &&
-        data.mediaType in ['text', 'photo', 'video'] &&
+        data.mediaType in ['text', 'photo', 'video','carousel'] &&
         data.audience in ['public', 'friends', 'private'] &&
         data.likesCount is int && data.likesCount >= 0 &&
         data.commentsCount is int && data.commentsCount >= 0 &&
@@ -198,7 +216,9 @@ service cloud.firestore {
         isOptBool(data, 'botPost') &&
         isOptString(data, 'botId', 24) &&
         isOptString(data, 'dailyKey', 64) &&
-        (!('mediaUrls' in data) || isBoundedStringList(data, 'mediaUrls', 3, 350000));
+        (data.mediaType=='carousel'
+          ? ('mediaKinds' in data && validCarouselKinds(data.mediaKinds) && data.mediaUrls is list && data.mediaUrls.size()==data.mediaKinds.size())
+          : (!('mediaKinds' in data) && (!('mediaUrls' in data) || isBoundedStringList(data, 'mediaUrls', 3, 350000))));
     }
 
     function isValidComment(data) {
@@ -301,6 +321,7 @@ service cloud.firestore {
         data.receiverId != data.senderId && data.receiverId in chat.participantUids &&
         post.authorId == data.sharedPost.authorId && post.audience in ['public', 'friends'] &&
         postAudience(post,request.auth.uid) &&
+        (post.mediaType!='carousel' || data.sharedPost.thumbnailUrl=='') &&
         (post.audience == 'public' ||
           (data.sharedPost.authorHandle == '' && data.sharedPost.authorAvatarUrl == '' &&
            data.sharedPost.thumbnailUrl == '' && data.sharedPost.captionPreview == ''));
@@ -803,18 +824,30 @@ service cloud.firestore {
           getAfter(/databases/$(database)/documents/postVideoUploads/$(id)).data.authorId==request.auth.uid &&
           getAfter(/databases/$(database)/documents/postVideoUploads/$(id)).data.state=='active');
     }
+    function validManagedCarousel(p,id) {
+      let marker = /databases/$(database)/documents/postVideoUploads/$(id);
+      return p.mediaType!='carousel' ||
+        (validCarouselRecord(p,id) && get(marker).data.authorId==request.auth.uid &&
+          get(marker).data.state=='draft' && get(marker).data.mediaKinds==p.mediaKinds &&
+          getAfter(marker).data.authorId==request.auth.uid && getAfter(marker).data.state=='active' &&
+          getAfter(marker).data.mediaKinds==p.mediaKinds);
+    }
+    function activatesManagedUpload(id) {
+      let p=getAfter(/databases/$(database)/documents/posts/$(id)).data;
+      return p.authorId==request.auth.uid &&
+        (('mediaKinds' in existing() && validCarouselRecord(p,id) && p.mediaKinds==existing().mediaKinds) ||
+         (!('mediaKinds' in existing()) && p.mediaType=='video' && p.mediaUrls==[managedVideoRef(id)]));
+    }
     match /postVideoUploads/{id} {
       allow list: if isOwner(resource.data.authorId);
       allow get: if isSignedIn() && isValidId(id) &&
         (!exists(/databases/$(database)/documents/postVideoUploads/$(id)) || isOwner(existing().authorId));
       allow create: if isSignedIn() && isValidId(id) && incoming().keys().hasAll(['authorId','state','createdAt']) &&
-        incoming().keys().hasOnly(['authorId','state','createdAt']) && incoming().authorId==request.auth.uid &&
+        incoming().keys().hasOnly(['authorId','state','createdAt','mediaKinds']) && incoming().authorId==request.auth.uid &&
+        (!('mediaKinds' in incoming()) || validCarouselKinds(incoming().mediaKinds)) &&
         incoming().state=='draft' && incoming().createdAt==request.time;
       allow update: if isOwner(existing().authorId) && incoming().diff(existing()).affectedKeys().hasOnly(['state']) && (
-        (existing().state=='draft' && incoming().state=='active' &&
-         getAfter(/databases/$(database)/documents/posts/$(id)).data.authorId==request.auth.uid &&
-         getAfter(/databases/$(database)/documents/posts/$(id)).data.mediaType=='video' &&
-         getAfter(/databases/$(database)/documents/posts/$(id)).data.mediaUrls==[managedVideoRef(id)]) ||
+        (existing().state=='draft' && incoming().state=='active' && activatesManagedUpload(id)) ||
         (existing().state=='active' && incoming().state=='deleting' && !existsAfter(/databases/$(database)/documents/posts/$(id)))
       );
       allow delete: if isOwner(existing().authorId) &&
@@ -829,10 +862,10 @@ service cloud.firestore {
         incoming().authorId == request.auth.uid &&
         incoming().likesCount == 0 &&
         incoming().commentsCount == 0 && incoming().get('shareCount',0) == 0 && incoming().get('viewCount',0)==0 && incoming().get('repostCount',0)==0 &&
-        isValidPost(incoming()) && isValidMediaOnlyPost(incoming()) && validManagedVideo(incoming(),postId) && validManagedCover(incoming(),postId) &&
+        isValidPost(incoming()) && isValidMediaOnlyPost(incoming()) && validManagedVideo(incoming(),postId) && validManagedCover(incoming(),postId) && validManagedCarousel(incoming(),postId) &&
         isValidTs(incoming().createdAt) && isValidTs(incoming().updatedAt) &&
         incoming().keys().hasAll(['authorId', 'authorName', 'authorUsername', 'caption', 'mediaType', 'audience', 'likesCount', 'commentsCount', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['authorId', 'authorName', 'authorUsername', 'authorPhotoUrl', 'caption', 'mediaUrls', 'mediaType', 'location', 'audience', 'postType', 'category', 'botPost', 'botId', 'dailyKey', 'likesCount', 'commentsCount', 'shareCount','viewCount','repostCount','audioTitle','audioArtist','taggedUserIds','thumbnailUrl', 'createdAt', 'updatedAt']);
+        incoming().keys().hasOnly(['authorId', 'authorName', 'authorUsername', 'authorPhotoUrl', 'caption', 'mediaUrls', 'mediaType', 'mediaKinds', 'location', 'audience', 'postType', 'category', 'botPost', 'botId', 'dailyKey', 'likesCount', 'commentsCount', 'shareCount','viewCount','repostCount','audioTitle','audioArtist','taggedUserIds','thumbnailUrl', 'createdAt', 'updatedAt']);
       allow update: if isSignedIn() && isValidId(postId) &&
         isValidPost(incoming()) &&
         incoming().authorId == existing().authorId &&
@@ -851,7 +884,11 @@ service cloud.firestore {
             !exists(/databases/$(database)/documents/posts/$(postId)/shares/$(request.auth.uid)) &&
             existsAfter(/databases/$(database)/documents/posts/$(postId)/shares/$(request.auth.uid)))
         );
-      allow delete: if isSignedIn() && isValidId(postId) && existing().authorId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(postId) && existing().authorId == request.auth.uid &&
+        (existing().mediaType!='carousel' ||
+          (get(/databases/$(database)/documents/postVideoUploads/$(postId)).data.state=='active' &&
+           getAfter(/databases/$(database)/documents/postVideoUploads/$(postId)).data.state=='deleting' &&
+           getAfter(/databases/$(database)/documents/postVideoUploads/$(postId)).data.authorId==request.auth.uid));
 
       match /dailyAnalyticsViewers/{viewer} {
         allow get: if isOwner(viewer);

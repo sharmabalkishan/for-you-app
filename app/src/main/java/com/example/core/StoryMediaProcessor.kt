@@ -133,9 +133,8 @@ object StoryMediaProcessor {
         override fun isUnityUntil(samplePosition:Long,sampleRate:Int):Long=C.TIME_UNSET
     })
     suspend fun video(ctx: Context, uri: Uri, fill: Boolean, hd: Boolean, overlays: List<StoryOverlay> = emptyList(), strokes:List<StoryStroke> = emptyList(), tone:Int=0, trimStartMs:Long=0L, trimLengthMs:Long=15_000L,
-        speed:Float=1f,originalAudioGain:Float=1f,replacementAudio:Uri?=null,replacementAudioStartMs:Long=0L,replacementAudioGain:Float=1f): PreparedStory {
+        speed:Float=1f,originalAudioGain:Float=1f,replacementAudio:Uri?=null,replacementAudioStartMs:Long=0L,replacementAudioGain:Float=1f,preserveAspect:Boolean=false): PreparedStory {
         require(ReelEditPolicy.supportedSpeed(speed)){"Unsupported clip speed"}
-        val w = if(hd) 1080 else 720; val h = if(hd) 1920 else 1280
         data class SourceInfo(val duration:Long,val width:Int,val height:Int,val start:Int,val end:Int,val hasAudio:Boolean)
         val source = withContext(Dispatchers.IO) {
             val r = MediaMetadataRetriever()
@@ -155,6 +154,8 @@ object StoryMediaProcessor {
         }
         val duration=source.duration
         require(duration > 0 && source.width > 0 && source.height > 0) { "Invalid video" }
+        val (w,h) = if(preserveAspect) CarouselMediaPolicy.videoDimensions(source.width,source.height)
+            else if(hd) 1080 to 1920 else 720 to 1280
         val clip=ReelEditPolicy.window(duration,trimStartMs,trimLengthMs,speed)
         val start=clip.startMs;val end=clip.endMs
         val keepOriginalAudio=replacementAudio==null&&ReelEditPolicy.gain(originalAudioGain)>0f

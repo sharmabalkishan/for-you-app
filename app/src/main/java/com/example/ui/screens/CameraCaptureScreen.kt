@@ -49,6 +49,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -118,6 +119,16 @@ fun CameraCaptureScreen(
             val mime = context.contentResolver.getType(uri).orEmpty()
             val type = if (mime.startsWith("video/")) "video" else "photo"
             onMediaReady(listOf(uri), type)
+        }
+    }
+
+    val multiplePicker=rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(maxItems=com.example.core.CarouselMediaPolicy.MAX_ITEMS)){uris->
+        if(uris.isNotEmpty()&&!capturing){
+            try{
+                com.example.core.CarouselPreparation.selection(context,uris)
+                uris.forEach{try{context.contentResolver.takePersistableUriPermission(it,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)}catch(_:Exception){}}
+                onMediaReady(uris,"carousel")
+            }catch(e:Exception){android.widget.Toast.makeText(context,e.message?:"Choose 2–10 photos or videos.",android.widget.Toast.LENGTH_SHORT).show()}
         }
     }
 
@@ -340,7 +351,7 @@ fun CameraCaptureScreen(
         }
 
         // Bottom camera controls (Gallery | Shutter | Switch Camera)
-        Box(
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -350,8 +361,11 @@ fun CameraCaptureScreen(
                     )
                 )
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 24.dp, vertical = 26.dp)
+                .padding(horizontal = 24.dp, vertical = 26.dp),
+            horizontalAlignment=Alignment.CenterHorizontally
         ) {
+            TextButton(onClick={multiplePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))},
+                enabled=!capturing){Text("Select multiple media",color=Color.White)}
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,

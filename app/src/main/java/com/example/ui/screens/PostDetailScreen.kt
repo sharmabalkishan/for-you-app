@@ -31,7 +31,8 @@ import kotlinx.coroutines.launch
 fun PostDetailScreen(postId: String, me: UserProfile, viewModel: MainViewModel, onBack: () -> Unit,
     onOpenProfile: (String) -> Unit,
     onOpenStory: (List<Story>, Int) -> Unit = { _, _ -> },
-    onOpenStoryV2: (List<StoryV2>, Int) -> Unit = { _, _ -> }
+    onOpenStoryV2: (List<StoryV2>, Int) -> Unit = { _, _ -> },
+    initialMediaPage:Int=0
 ) {
     BackHandler { onBack() }
     var retry by remember(postId) { mutableIntStateOf(0) }
@@ -52,7 +53,7 @@ fun PostDetailScreen(postId: String, me: UserProfile, viewModel: MainViewModel, 
     val seenV2 by viewModel.storyTraySeenIdsState.collectAsStateWithLifecycle()
     val blockedIds = blocked.map { it.blockedUid }.toSet()
     val post = (state as? UiState.Success)?.data?.takeIf {
-        com.example.core.PostAccessPolicy.accessible(it, me.userId, feedFriends, blockedIds)
+        it.id==postId && com.example.core.PostAccessPolicy.accessible(it, me.userId, feedFriends, blockedIds)
     }
     val analytics = remember(viewModel){com.example.data.repository.ProfileAnalyticsRepository(viewModel.socialRepo.firestoreDb)}
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -113,7 +114,8 @@ fun PostDetailScreen(postId: String, me: UserProfile, viewModel: MainViewModel, 
                             li >= 0 -> onOpenStory(activeLegacy, li)
                             else -> onOpenProfile(post.authorId)
                         }
-                    }, autoPlayVideo = !comments && !share && !delete && !report
+                    }, autoPlayVideo = lifecycleState==androidx.lifecycle.Lifecycle.State.RESUMED && !comments && !share && !delete && !report,
+                    initialMediaPage=initialMediaPage
                 )
             }
         }
