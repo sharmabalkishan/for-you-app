@@ -1,0 +1,49 @@
+name: V27 authorized Firebase rules and additive index rollout
+on:
+  push:
+    branches: [ops/for-you-v27-backend]
+    paths: ['.github/workflows/rollout-v27-backend.yml','scripts/rollout-social-backend-v27.mjs']
+permissions:
+  contents: read
+concurrency:
+  group: foryou-social-backend-production
+  cancel-in-progress: false
+jobs:
+  compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save firebase-tools @firebase/rules-unit-testing firebase
+      - run: npx firebase emulators:exec --only firestore --project demo-no-project "node --test firestore.test.js"
+  production:
+    if: github.ref == 'refs/heads/ops/for-you-v27-backend'
+    needs: compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Add reviewed indexes and activate only verified rules
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ROLLOUT_TOKEN="$(gcloud auth print-access-token)"
+          echo "::add-mask::$ROLLOUT_TOKEN"
+          node scripts/rollout-social-backend-v27.mjs
+          unset ROLLOUT_TOKEN
