@@ -1,0 +1,120 @@
+package com.example.ui.screens.stories
+
+import android.graphics.Bitmap
+import android.net.Uri
+import android.view.LayoutInflater
+import com.example.R
+import androidx.annotation.OptIn
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.Effect
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.RgbAdjustment
+import androidx.media3.effect.RgbFilter
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.delay
+
+/** In-canvas playback of the selected trim window. Preview sound is independent of export. */
+@OptIn(UnstableApi::class)
+@Composable internal fun StoryVideoPreview(
+    uri: String, startMs: Long, endMs: Long, fill: Boolean, tone: Int,
+    busy: Boolean, controls: Boolean, poster: Bitmap?, modifier: Modifier = Modifier
+) {
+    val context=LocalContext.current
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    var retry by remember(uri){mutableIntStateOf(0)}
+    var muted by remember(uri){mutableStateOf(true)}
+    var playing by remember(uri,retry){mutableStateOf(false)}
+    var failed by remember(uri,retry){mutableStateOf(false)}
+    var ready by remember(uri,retry){mutableStateOf(false)}
+    val player=remember(uri,retry){
+        ExoPlayer.Builder(context).build().apply {
+            repeatMode=Player.REPEAT_MODE_ONE
+            volume=0f
+            playWhenReady=true
+        }
+    }
+    DisposableEffect(player,lifecycle){
+        val listener=object:Player.Listener{
+            override fun onIsPlayingChanged(isPlaying:Boolean){playing=isPlaying}
+            override fun onPlaybackStateChanged(state:Int){ready=state==Player.STATE_READY}
+            override fun onPlayerError(error:PlaybackException){player.pause();failed=true;ready=false}
+        }
+        val observer=LifecycleEventObserver{_,event->
+            if(event==Lifecycle.Event.ON_PAUSE||event==Lifecycle.Event.ON_STOP){player.pause()}
+        }
+        player.addListener(listener)
+        lifecycle.addObserver(observer)
+        onDispose{lifecycle.removeObserver(observer);player.removeListener(listener);player.release()}
+    }
+    val isBusy by rememberUpdatedState(busy)
+    LaunchedEffect(player,startMs,endMs){
+        // Avoid replacing the media item for every event while the trim slider is moved.
+        delay(140)
+        val item=MediaItem.Builder().setUri(Uri.parse(uri)).apply{
+            if(endMs>startMs)setClippingConfiguration(MediaItem.ClippingConfiguration.Builder()
+              .setStartPositionMs(startMs).setEndPositionMs(endMs).build())
+        }.build()
+        ready=false
+        val resume=player.playWhenReady&&!isBusy&&lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        player.setMediaItem(item)
+        player.prepare()
+        player.playWhenReady=resume
+    }
+    LaunchedEffect(player,tone){
+        val effects:List<Effect> = when(tone){
+            1->listOf(RgbAdjustment.Builder().setRedScale(1.08f).setBlueScale(.88f).build())
+            2->listOf(RgbAdjustment.Builder().setRedScale(.88f).setBlueScale(1.08f).build())
+            3->listOf(RgbFilter.createGrayscaleFilter())
+            else->emptyList()
+        }
+        try { player.setVideoEffects(effects) } catch (_:RuntimeException){player.pause();failed=true}
+    }
+    LaunchedEffect(player,muted){player.volume=if(muted)0f else 1f}
+    LaunchedEffect(player,busy){if(busy)player.pause()}
+    Box(modifier.background(Color.Black),contentAlignment=Alignment.Center){
+        if(failed){
+            poster?.let{Image(it.asImageBitmap(),"Clip poster",Modifier.fillMaxSize(),
+                contentScale=if(fill)ContentScale.Crop else ContentScale.Fit,colorFilter=storyToneFilter(tone))}
+            if(controls)Surface(color=Color.Black.copy(alpha=.72f),shape=RoundedCornerShape(12.dp)){
+                Column(Modifier.padding(10.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                    Text("Clip preview unavailable",color=Color.White)
+                    TextButton(onClick={retry++},enabled=!busy){Text("Retry",color=Color.White)}
+                }
+            }
+        }else{
+            AndroidView(factory={ctx->(LayoutInflater.from(ctx).inflate(R.layout.story_video_preview,null,false) as PlayerView).apply{useController=false;isClickable=false}},
+                update={view->view.player=player;view.resizeMode=if(fill)AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT},
+                modifier=Modifier.fillMaxSize().testTag("story_clip_preview"))
+            if(!ready&&!busy)CircularProgressIndicator(color=Color.White,modifier=Modifier.size(28.dp))
+            if(controls)Row(Modifier.align(Alignment.BottomCenter).padding(8.dp)
+                .background(Color.Black.copy(alpha=.65f),RoundedCornerShape(18.dp)),verticalAlignment=Alignment.CenterVertically){
+                TextButton(onClick={if(player.isPlaying)player.pause()else player.play()},enabled=!busy,
+                    modifier=Modifier.testTag("story_clip_play")){Text(if(playing)"Pause" else "Play",color=Color.White)}
+                TextButton(onClick={muted=!muted},enabled=!busy,
+                    modifier=Modifier.testTag("story_clip_sound")){Text(if(muted)"Sound off" else "Sound on",color=Color.White)}
+            }
+        }
+    }
+}

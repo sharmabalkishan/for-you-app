@@ -30,6 +30,7 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontFamily
@@ -55,6 +56,7 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
     var selected by rememberSaveable { mutableStateOf(initialUri) }; var video by rememberSaveable { mutableStateOf(initialVideo) }
     var capture by rememberSaveable { mutableStateOf("") }
     var videoDuration by remember(selected,video){mutableLongStateOf(0L)}
+    var durationRead by remember(selected,video){mutableStateOf(false)}
     var trimStart by rememberSaveable(selected,video){mutableLongStateOf(0L)}
     var trimLength by rememberSaveable(selected,video){mutableLongStateOf(15_000L)}
     var thumbnail by remember(selected,video){mutableStateOf<Bitmap?>(null)}
@@ -62,6 +64,7 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
         if(video&&selected.isNotBlank())videoDuration=withContext(Dispatchers.IO){
             val r=MediaMetadataRetriever();try{r.setDataSource(ctx,Uri.parse(selected));r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L}catch(_:Exception){0L}finally{r.release()}
         }
+        durationRead=true
     }
     val trimWindow=com.example.core.StoryClipTrim.window(videoDuration,trimStart,trimLength)
     LaunchedEffect(selected,video,trimWindow.first){if(video&&selected.isNotBlank()){kotlinx.coroutines.delay(120);thumbnail=withContext(Dispatchers.IO){
@@ -79,7 +82,7 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
     var textColor by rememberSaveable { mutableIntStateOf(android.graphics.Color.WHITE) }; var pill by rememberSaveable { mutableStateOf(true) }
     var font by rememberSaveable { mutableIntStateOf(0) }; var alignment by rememberSaveable { mutableIntStateOf(1) }
     var draft by rememberSaveable { mutableStateOf("") }
-    var panel by rememberSaveable { mutableStateOf(if(initialText)"text" else "") }
+    var panel by rememberSaveable { mutableStateOf(StoryEditorPolicy.initialPanel(initialText,initialUri.isNotBlank(),repostId.isNotBlank())) }
     var tone by rememberSaveable { mutableIntStateOf(initialTone.coerceIn(0,3)) }
     val strokes=remember{mutableStateListOf<StoryStroke>()}
     var brush by rememberSaveable{mutableStateOf("pen")}
@@ -114,10 +117,10 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
     val gradients=listOf(Color(0xFF885B50) to Color(0xFFE3BA8D),Color(0xFF324B43) to Color(0xFFB4C6A0),Color(0xFF59496F) to Color(0xFFCE9CAF),Color(0xFF23272E) to Color(0xFF7C8D91))
     val palette=gradients[gradient]
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if(uri!=null){ selected=uri.toString(); video=ctx.contentResolver.getType(uri)?.startsWith("video/")==true; draft=""; error="" }
+        if(uri!=null){ selected=uri.toString(); video=ctx.contentResolver.getType(uri)?.startsWith("video/")==true; draft=""; error="";zoom=1f;dx=0f;dy=0f;panel="" }
     }
-    val photoCam=rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> if(ok){selected=capture;video=false;draft=""} }
-    val videoCam=rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { ok -> if(ok){selected=capture;video=true;draft=""} }
+    val photoCam=rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> if(ok){selected=capture;video=false;draft="";zoom=1f;dx=0f;dy=0f;panel=""} }
+    val videoCam=rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { ok -> if(ok){selected=capture;video=true;draft="";zoom=1f;dx=0f;dy=0f;panel=""} }
     fun launchCamera(isVideo:Boolean) {
         try {
             val f=File.createTempFile("story_",if(isVideo) ".mp4" else ".jpg",File(ctx.cacheDir,"camera").apply{mkdirs()})
@@ -140,7 +143,7 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
             catch(e:CancellationException){throw e}catch(e:Exception){if(!hd)throw e;stage="Retrying at 720p";hd=false;StoryMediaProcessor.video(ctx,uri,fill,false,overlays,strokes.toList(),tone,trimStart,trimLength)}
         }else StoryMediaProcessor.photo(ctx,uri,fill,overlays,palette.first.toArgb() to palette.second.toArgb(),zoom,dx,dy,hd,strokes.toList(),tone)
     }
-    fun valid()=selected.isNotBlank()||text.isNotBlank()||layers.isNotEmpty()||strokes.isNotEmpty()||repostId.isNotBlank()||interactive!=null
+    fun valid()=(!video || (selected.isNotBlank() && durationRead && videoDuration>0L)) && (selected.isNotBlank()||text.isNotBlank()||layers.isNotEmpty()||strokes.isNotEmpty()||repostId.isNotBlank()||interactive!=null)
     fun saveEdited(){
         if(busy||!valid()){error="Choose media or add text first.";return}
         busy=true;stage="Saving edited media";progress=0f;error="";saved=""
@@ -166,59 +169,61 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
             finally {prepared?.clear();busy=false}
         }
     }
-    androidx.activity.compose.BackHandler(busy) { }
-    Column(Modifier.fillMaxSize().background(Color(0xFFF4F1EA)).verticalScroll(rememberScrollState()).padding(14.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-            TextButton(onClick=onBack,enabled=!busy){Text("Cancel")};Text("Create story",style=MaterialTheme.typography.titleLarge);TextButton(onClick={saveEdited()},enabled=!busy){Text("Save") }
+    androidx.activity.compose.BackHandler(enabled=busy||panel.isNotBlank()){if(!busy)panel=""}
+    LaunchedEffect(video,panel){if(panel=="trim"&&!video)panel=""}
+    Column(Modifier.fillMaxSize().background(Color(0xFF191A20)).imePadding(),verticalArrangement=Arrangement.spacedBy(2.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
+            TextButton(onClick={if(panel.isNotBlank())panel="" else onBack()},enabled=!busy,colors=ButtonDefaults.textButtonColors(contentColor=Color.White),modifier=Modifier.testTag("story_editor_back")){Text(if(panel.isNotBlank())"Done" else "Close")}
+            Text("Story studio",color=Color.White,style=MaterialTheme.typography.titleMedium)
+            TextButton(onClick={saveEdited()},enabled=!busy&&valid(),colors=ButtonDefaults.textButtonColors(contentColor=Color.White),modifier=Modifier.testTag("story_editor_save")){Text("Save")}
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            listOf("text" to "Aa Text","draw" to "Draw","tone" to "Tones").forEach{(key,label)->FilterChip(selected=panel==key,onClick={panel=if(panel==key)"" else key},label={Text(label)},enabled=!busy)}
-            FilterChip(selected=stickers,onClick={stickers=true},label={Text("Stickers")},enabled=!busy)
-        }
-        StoryEditorCanvas(Modifier.align(Alignment.CenterHorizontally).widthIn(max=420.dp).fillMaxWidth().background(Brush.linearGradient(listOf(palette.first,palette.second)))) {
+        StoryEditingToolbar(panel,video,!busy,onSelect={panel=StoryEditorPolicy.toggle(panel,it,video)},onStickers={stickers=true;panel=""})
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),contentAlignment=Alignment.Center){
+            val canvasWidth=minOf(maxWidth,maxHeight*9f/16f).coerceAtLeast(1.dp)
+        StoryEditorCanvas(Modifier.align(Alignment.Center).width(canvasWidth).background(Brush.linearGradient(listOf(palette.first,palette.second)))) {
             val pw=maxWidth;val ph=maxHeight
             if(selected.isNotBlank()&&!video) {
-                AsyncImage(model=Uri.parse(selected),contentDescription="Selected media",colorFilter=storyToneFilter(tone),contentScale=if(fill) ContentScale.Crop else ContentScale.Fit,modifier=Modifier.fillMaxSize().graphicsLayer { scaleX=zoom;scaleY=zoom;translationX=dx*size.width;translationY=dy*size.height }.pointerInput(busy){detectTransformGestures { _,pan,z,_ -> if(!busy){zoom=(zoom*z).coerceIn(1f,3f);dx=(dx+pan.x/size.width).coerceIn(-.5f,.5f);dy=(dy+pan.y/size.height).coerceIn(-.5f,.5f)} }})
+                AsyncImage(model=Uri.parse(selected),contentDescription="Selected media",colorFilter=storyToneFilter(tone),contentScale=if(fill) ContentScale.Crop else ContentScale.Fit,modifier=Modifier.fillMaxSize().graphicsLayer { scaleX=zoom;scaleY=zoom;translationX=dx*size.width;translationY=dy*size.height }.pointerInput(busy){detectTransformGestures { _,pan,z,_ -> if(!busy){zoom=(zoom*z).coerceIn(1f,3f);dx=(dx+pan.x/size.width).coerceIn(-.5f,.5f);dy=(dy+pan.y/size.height).coerceIn(-.5f,.5f);draft=""} }})
             }
-            if(video) {
-                thumbnail?.let{Image(it.asImageBitmap(),"Selected video frame",Modifier.fillMaxSize(),contentScale=if(fill)ContentScale.Crop else ContentScale.Fit,colorFilter=storyToneFilter(tone))}
-                Text("Video · selected clip · MP4",color=Color.White,modifier=Modifier.align(Alignment.BottomCenter).padding(8.dp))
+            if(video&&selected.isNotBlank()) {
+                if(trimWindow.second>trimWindow.first) StoryVideoPreview(selected,trimWindow.first,trimWindow.second,fill,tone,busy,panel!="draw",thumbnail,Modifier.fillMaxSize())
+                else Box(Modifier.fillMaxSize().background(Color.Black),contentAlignment=Alignment.Center){
+                    if(!durationRead) CircularProgressIndicator(color=Color.White)
+                    else Text("Cannot read clip length. Choose another video from Media.",color=Color.White,modifier=Modifier.padding(16.dp))
+                }
             }
             if(panel=="text") Box(Modifier.fillMaxSize().padding(start=pw*.055f,end=pw*.055f,top=ph*.14f,bottom=ph*.18f).border(1.dp,Color.White.copy(alpha=.6f),RoundedCornerShape(8.dp)))
-            if(panel=="text") Text("Keep text inside this area",color=Color.White,fontSize=10.sp,modifier=Modifier.align(Alignment.TopCenter).padding(8.dp))
+            if(panel=="text") Text("Text safe area",color=Color.White,fontSize=10.sp,modifier=Modifier.align(Alignment.TopCenter).padding(8.dp))
             StoryInkCanvas(strokes,panel=="draw"&&!busy,brush,inkColor,inkWidth,onAdd={if(strokes.size<50){strokes.add(it);draft=""}},onErase={point->val i=strokes.indexOfLast{it.points.any{p->kotlin.math.hypot((p.x-point.x).toDouble(),(p.y-point.y).toDouble())<.055}};if(i>=0){strokes.removeAt(i);draft=""}},modifier=Modifier.matchParentSize())
             layers.forEachIndexed{i,o->
-                Text(o.text,color=Color(o.color),fontSize=19.sp,fontFamily=storyFont(o.font),modifier=Modifier.offset(pw*o.x-36.dp,ph*o.y-14.dp).graphicsLayer{scaleX=o.scale;scaleY=o.scale;rotationZ=o.angle}.background(if(o.pill)Color.Black.copy(alpha=.6f)else Color.Transparent,RoundedCornerShape(8.dp)).clickable(enabled=!busy){selectLayer(i)}.padding(5.dp))
+                Text(o.text,color=Color(o.color),fontSize=19.sp,fontFamily=storyFont(o.font),modifier=Modifier.offset(pw*o.x-36.dp,ph*o.y-14.dp).graphicsLayer{scaleX=o.scale;scaleY=o.scale;rotationZ=o.angle}.background(if(o.pill)Color.Black.copy(alpha=.6f)else Color.Transparent,RoundedCornerShape(8.dp)).clickable(enabled=!busy){selectLayer(i);panel="text"}.padding(5.dp))
             }
             interactive?.let{sticker->
                 StoryStickerCard(sticker,0L,Modifier.align(Alignment.BottomCenter).padding(horizontal=16.dp,vertical=36.dp),onClick={if(!busy)interactiveKind=sticker.kind})
             }
             if(text.isNotBlank()) {
                 Text(text,color=Color(textColor),fontSize=20.sp,fontFamily=storyFont(font),textAlign=when(alignment){0->TextAlign.Start;2->TextAlign.End;else->TextAlign.Center},modifier=Modifier.offset{IntOffset((pw.toPx()*x-overlaySize.width/2f).roundToInt(), (ph.toPx()*y-overlaySize.height/2f).roundToInt())}.onSizeChanged{overlaySize=it}.graphicsLayer{scaleX=scale;scaleY=scale;rotationZ=angle}.background(if(pill) Color.Black.copy(alpha=.6f) else Color.Transparent,RoundedCornerShape(9.dp)).padding(6.dp).pointerInput(busy){ detectTransformGestures { _,pan,z,r ->
-                    if(!busy){val pos=StorySpec.clampOverlay(x+pan.x/(pw.toPx()),y+pan.y/(ph.toPx()));x=if(kotlin.math.abs(pos.first-.5f)<.025f) .5f else pos.first;y=pos.second;scale=(scale*z).coerceIn(.5f,2.5f);angle+=r}
+                    if(!busy){val pos=StorySpec.clampOverlay(x+pan.x/(pw.toPx()),y+pan.y/(ph.toPx()));x=if(kotlin.math.abs(pos.first-.5f)<.025f) .5f else pos.first;y=pos.second;scale=(scale*z).coerceIn(.5f,2.5f);angle+=r;draft=""}
                 } })
             }
         }
-        interactive?.let{sticker->Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            Text("Interactive: "+sticker.kind.replaceFirstChar{it.uppercase()},Modifier.weight(1f))
-            TextButton(onClick={interactiveKind=sticker.kind},enabled=!busy){Text("Edit")}
-            TextButton(onClick={interactiveJson="";draft=""},enabled=!busy){Text("Remove")}
-        }}
-        Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-            OutlinedButton(onClick={picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))},enabled=!busy){Text("Gallery")}
-            OutlinedButton(onClick={camera(false)},enabled=!busy){Text("Camera")}
-            OutlinedButton(onClick={camera(true)},enabled=!busy){Text("Video")}
         }
+        if(panel.isNotBlank())Surface(color=MaterialTheme.colorScheme.surface,shape=RoundedCornerShape(topStart=20.dp,topEnd=20.dp),modifier=Modifier.fillMaxWidth()){
+            Column(Modifier.heightIn(max=230.dp).verticalScroll(rememberScrollState()).padding(horizontal=12.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text(StoryEditorPolicy.label(panel),style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f))
+                    TextButton(onClick={panel=""},enabled=!busy){Text("Done")}
+                }
         if(panel=="text") {
-            OutlinedTextField(text,{text=it.take(120);draft=""},label={Text("Text / emoji")},modifier=Modifier.fillMaxWidth(),enabled=!busy)
+            OutlinedTextField(text,{text=it.take(120);draft=""},label={Text("Text / emoji")},modifier=Modifier.fillMaxWidth().testTag("story_text_input"),enabled=!busy)
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 gradients.forEachIndexed { i,g -> Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(Brush.linearGradient(listOf(g.first,g.second))).clickable(enabled=!busy){gradient=i;draft=""}.then(if(i==gradient) Modifier.border(2.dp,Color.White,RoundedCornerShape(8.dp)) else Modifier)) }
-                TextButton(onClick={val colors=listOf(android.graphics.Color.WHITE,android.graphics.Color.BLACK,0xFFFFD18B.toInt(),0xFFFF7896.toInt(),0xFF9EE3D0.toInt());textColor=colors[(colors.indexOf(textColor)+1)%colors.size]},enabled=!busy){Text("Color")}
-                TextButton(onClick={pill=!pill},enabled=!busy){Text("Pill")}
+                TextButton(onClick={val colors=listOf(android.graphics.Color.WHITE,android.graphics.Color.BLACK,0xFFFFD18B.toInt(),0xFFFF7896.toInt(),0xFF9EE3D0.toInt());textColor=colors[(colors.indexOf(textColor)+1)%colors.size];draft=""},enabled=!busy){Text("Color")}
+                TextButton(onClick={pill=!pill;draft=""},enabled=!busy){Text("Pill")}
             }
-            Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                TextButton(onClick={font=(font+1)%6},enabled=!busy){Text(listOf("Sans","Serif","Mono","Condensed","Script","Light")[font])}
-                TextButton(onClick={alignment=(alignment+1)%3},enabled=!busy){Text(listOf("Left","Center","Right")[alignment])}
+            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                TextButton(onClick={font=(font+1)%6;draft=""},enabled=!busy){Text(listOf("Sans","Serif","Mono","Condensed","Script","Light")[font])}
+                TextButton(onClick={alignment=(alignment+1)%3;draft=""},enabled=!busy){Text(listOf("Left","Center","Right")[alignment])}
                 TextButton(onClick=::commitLayer,enabled=!busy&&text.isNotBlank()&&layers.size<11){Text("Add layer")}
                 TextButton(onClick={text="";draft=""},enabled=!busy&&text.isNotBlank()){Text("Clear")}
             }
@@ -231,7 +236,7 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
             TextButton(onClick={if(strokes.isNotEmpty()){strokes.removeAt(strokes.lastIndex);draft=""}},enabled=!busy&&strokes.isNotEmpty()){Text("Undo stroke")}
         }
         if(panel=="tone") Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){listOf("Natural","Apricot","Blue hour","Mono").forEachIndexed{i,name->FilterChip(selected=tone==i,onClick={tone=i;draft=""},label={Text(name)},enabled=!busy)}}
-        if(video){
+        if(panel=="trim"&&video){
             if(videoDuration>0){
                 fun seconds(ms:Long)=String.format(java.util.Locale.US,"%.1fs",ms/1000.0)
                 Text("Trim clip · ${seconds(trimWindow.first)} – ${seconds(trimWindow.second)}",style=MaterialTheme.typography.titleSmall)
@@ -243,10 +248,23 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
                     Slider(value=(trimWindow.second-trimWindow.first).toFloat(),onValueChange={trimLength=it.toLong();draft=""},valueRange=1000f..maxLength.toFloat(),enabled=!busy)
                 }
                 Text("Selected segment only · maximum 15 seconds. Lower quality is used if HD export fails.",style=MaterialTheme.typography.bodySmall)
-            }else Text("Reading video duration…",style=MaterialTheme.typography.bodySmall)
+            }else Text(if(durationRead) "Cannot read video duration. Choose another clip." else "Reading video duration…",style=MaterialTheme.typography.bodySmall)
+        }
+                if(panel=="media"){
+        Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+            OutlinedButton(onClick={picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))},enabled=!busy){Text("Gallery")}
+            OutlinedButton(onClick={camera(false)},enabled=!busy){Text("Camera")}
+            OutlinedButton(onClick={camera(true)},enabled=!busy){Text("Video")}
         }
         Row(verticalAlignment=Alignment.CenterVertically){Text("Fill media",Modifier.weight(1f));Switch(fill,{fill=it;draft=""},enabled=!busy)}
         Row(verticalAlignment=Alignment.CenterVertically){Text("1080 × 1920 HD (more data)",Modifier.weight(1f));Switch(hd,{hd=it;draft=""},enabled=!busy)}
+                }
+                if(panel=="privacy"){
+        interactive?.let{sticker->Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            Text("Interactive: "+sticker.kind.replaceFirstChar{it.uppercase()},Modifier.weight(1f))
+            TextButton(onClick={interactiveKind=sticker.kind},enabled=!busy){Text("Edit")}
+            TextButton(onClick={interactiveJson="";draft=""},enabled=!busy){Text("Remove")}
+        }}
         Text("Audience",style=MaterialTheme.typography.titleMedium)
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){listOf("public" to "Public","followers_only" to "Followers","followers" to "Friends","close_friends" to "Close friends").forEach{(key,label)->FilterChip(selected=audience==key,onClick={audience=key;draft=""},label={Text(label)},enabled=!busy)}}
         TextButton(onClick={picks=true},enabled=!busy){Text("Manage close friends")}
@@ -254,14 +272,21 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
         Row(verticalAlignment=Alignment.CenterVertically){Text("Allow sharing",Modifier.weight(1f));Switch(share,{share=it;draft=""},enabled=!busy)}
         Row(verticalAlignment=Alignment.CenterVertically){Text("Allow resharing",Modifier.weight(1f));Switch(reshare,{reshare=it;draft=""},enabled=!busy)}
         Row(verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text("Save private story archive");Text("Keep a private media copy for 30 days",style=MaterialTheme.typography.bodySmall)};Switch(archiveEnabled,{archiveEnabled=it;archivePrefs.edit().putBoolean(me.userId,it).apply()},enabled=!busy)}
-        if(saved.isNotBlank())Text(saved,color=MaterialTheme.colorScheme.primary)
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
-            Button(onClick={publish(audience)},enabled=!busy&&(audience!="close_friends"||!closeSyncError),modifier=Modifier.weight(1f)){Text("Your Story")}
-            FilledTonalButton(onClick={publish("close_friends")},enabled=!busy&&!closeSyncError,modifier=Modifier.weight(1f)){Text("Close Friends")}
-            OutlinedButton(onClick={sendConfirm=true},enabled=!busy&&share){Text("Send")}
+                }
+            }
         }
-        if(busy){Text(stage);LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth())}
-        if(error.isNotBlank()) {Text(error,color=MaterialTheme.colorScheme.error);if(draft.isNotBlank())TextButton(onClick={draft="";error=""},enabled=!busy){Text("Start a new upload")}}
+        Surface(color=MaterialTheme.colorScheme.surface,modifier=Modifier.fillMaxWidth()){
+            Column(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=6.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                if(saved.isNotBlank())Text(saved,color=MaterialTheme.colorScheme.primary)
+                if(busy){Text(stage,style=MaterialTheme.typography.bodySmall);LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth())}
+                if(error.isNotBlank()){Text(error,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall,maxLines=3);if(draft.isNotBlank())TextButton(onClick={draft="";error=""},enabled=!busy){Text("Start a new upload")}}
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                    Button(onClick={publish(audience)},enabled=!busy&&valid()&&(audience!="close_friends"||!closeSyncError),modifier=Modifier.weight(1f).testTag("story_publish_primary")){Text("Your Story",maxLines=1)}
+                    FilledTonalButton(onClick={publish("close_friends")},enabled=!busy&&valid()&&!closeSyncError,modifier=Modifier.weight(1.15f).testTag("story_publish_close_friends")){Text("Close Friends",maxLines=1)}
+                    OutlinedButton(onClick={sendConfirm=true},enabled=!busy&&valid()&&share,modifier=Modifier.testTag("story_publish_send")){Text("Send")}
+                }
+            }
+        }
     }
     if(stickers)StickerSheet(onDismiss={stickers=false},onMention={stickers=false;mentionDialog=true},onLabel={label->if(layers.size<11){if(text.isNotBlank())commitLayer();text=label.take(120);pill=true;draft="";panel="text"};stickers=false},onInteractive={kind->stickers=false;interactiveKind=kind})
     if(interactiveKind.isNotBlank())ConfigureStorySticker(interactiveKind,interactive?.takeIf{it.kind==interactiveKind},onDismiss={interactiveKind=""},onSave={sticker->interactiveJson=encodeStorySticker(sticker);interactiveKind="";draft=""})
