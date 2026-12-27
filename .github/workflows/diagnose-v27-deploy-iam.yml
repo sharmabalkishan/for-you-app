@@ -1,0 +1,32 @@
+name: V27 deployment permission check (read-only)
+on:
+  push:
+    branches: [ops/for-you-v27-backend]
+    paths: ['.github/workflows/diagnose-v27-deploy-iam.yml']
+permissions:
+  contents: read
+jobs:
+  permissions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Inspect only permissions needed by the exact reviewed rollout
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ACCESS_TOKEN="$(gcloud auth print-access-token)"
+          echo "::add-mask::$ACCESS_TOKEN"
+          node --input-type=module <<'JS'
+          const permissions=["datastore.indexes.create","datastore.indexes.get","datastore.indexes.list","firebaserules.rulesets.create","firebaserules.rulesets.get","firebaserules.releases.get","firebaserules.releases.update"];
+          const r=await fetch("https://cloudresourcemanager.googleapis.com/v1/projects/for-you-f6027:testIamPermissions",{method:"POST",headers:{Authorization:"Bearer "+process.env.ACCESS_TOKEN,"Content-Type":"application/json"},body:JSON.stringify({permissions})});
+          const d=await r.json();
+          console.log("IAM permission check HTTP:",r.status);
+          if(!r.ok)throw Error("Unable to inspect current project grants");
+          for(const permission of permissions)console.log(permission+": "+((d.permissions??[]).includes(permission)?"granted":"NOT_GRANTED"));
+          JS
+          unset ACCESS_TOKEN
