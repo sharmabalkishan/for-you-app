@@ -1,0 +1,52 @@
+name: V27 authorized billing-status API access
+on:
+  push:
+    branches: [ops/for-you-v27-backend]
+    paths: ['.github/workflows/enable-v27-billing-status.yml']
+permissions:
+  contents: read
+concurrency:
+  group: foryou-social-backend-production
+  cancel-in-progress: false
+jobs:
+  billing-status:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Enable only the authorized status API if disabled; verify billing stays off
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ACCESS_TOKEN="$(gcloud auth print-access-token)"
+          echo "::add-mask::$ACCESS_TOKEN"
+          node --input-type=module <<'JS'
+          import {execFileSync} from "node:child_process";
+          const root="https://cloudbilling.googleapis.com/v1/projects/for-you-f6027/billingInfo";
+          const headers={Authorization:"Bearer "+process.env.ACCESS_TOKEN};
+          const get=async()=>{const r=await fetch(root,{headers});return {status:r.status,ok:r.ok,data:await r.json()};};
+          const disabled=r=>r.status===403&&(r.data.error?.details??[]).some(d=>d.reason==="SERVICE_DISABLED"&&d.metadata?.service==="cloudbilling.googleapis.com");
+          const verify=r=>{if(r.data.billingEnabled!==false)throw Error("Billing enabled or unverified. No Firestore deployment.");console.log("Verified billingEnabled: false");};
+          let s=await get();
+          console.log("Initial billing-status HTTP:",s.status);
+          if(s.ok){console.log("API already available; no service configuration changed.");verify(s);process.exit(0);}
+          if(!disabled(s))throw Error("Not the diagnosed SERVICE_DISABLED error; no changes.");
+          console.log("Enabling only cloudbilling.googleapis.com for status verification, without assigning any billing account.");
+          execFileSync("gcloud",["services","enable","cloudbilling.googleapis.com","--project=for-you-f6027","--quiet"],{stdio:"inherit"});
+          for(let i=0;i<18;i++){
+            s=await get();
+            console.log("Read-only billing-status HTTP:",s.status);
+            if(s.ok){verify(s);process.exit(0);}
+            if(!disabled(s))throw Error("Unexpected API status; no Firestore deployment.");
+            await new Promise(r=>setTimeout(r,10000));
+          }
+          throw Error("Billing status unavailable after API propagation; no Firestore deployment.");
+          JS
+          unset ACCESS_TOKEN
