@@ -823,6 +823,27 @@ test("V2 view count requires a single atomic viewer marker and blocks forged inc
   const alice=testEnv.authenticatedContext(ALICE).firestore();
   await assertSucceeds(alice.collection("storiesV2/story_1/views").get());
 });
+test("V2 heart state remains private and cannot change expired stories or inflate view counts",async()=>{
+  await seedV2("public");
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const ts=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
+  const bob=testEnv.authenticatedContext(BOB).firestore();
+  const alice=testEnv.authenticatedContext(ALICE).firestore();
+  const charlie=testEnv.authenticatedContext(CHARLIE).firestore();
+  const ref=bob.doc("storiesV2/story_1"),view=ref.collection("views").doc(BOB);
+  const batch=bob.batch();batch.set(view,{viewerId:BOB,viewerName:"Bob",viewerAvatar:"",viewedAt:ts,reaction:""});batch.update(ref,{viewCount:1});
+  await assertSucceeds(batch.commit());
+  await assertSucceeds(view.update({liked:true}));
+  await assertSucceeds(view.update({liked:true}));
+  await assertSucceeds(view.update({liked:false}));
+  require("node:assert/strict").equal((await ref.get()).data().viewCount,1);
+  await assertSucceeds(alice.doc("storiesV2/story_1/views/"+BOB).get());
+  await assertFails(charlie.doc("storiesV2/story_1/views/"+BOB).get());
+  await assertFails(charlie.doc("storiesV2/story_1/views/"+BOB).update({liked:true}));
+  await testEnv.withSecurityRulesDisabled(async c=>c.firestore().doc("storiesV2/story_1").update({expiresAt:pastTs()}));
+  await assertFails(view.update({liked:true}));
+  await assertFails(ref.update({viewCount:2}));
+});
 test("V2 exact draft expiry and media dimensions",async()=>{
   const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
   const alice=testEnv.authenticatedContext(ALICE).firestore();

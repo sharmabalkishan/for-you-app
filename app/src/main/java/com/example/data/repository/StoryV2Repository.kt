@@ -111,21 +111,24 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
             transaction.update(ref, mapOf("state" to "active", "expiresAt" to Timestamp(created.seconds + 86400L, created.nanoseconds)))
         }.await()
     }
+    private fun rememberSeen(id:String){_recordedSeenIds.update{(it+id).toList().takeLast(500).toSet()}}
     suspend fun recordView(story: StoryV2, me: UserProfile) {
-        if (story.authorId == me.userId || !story.isActive()) return
+        if (story.authorId == me.userId) return
+        check(story.isActive()){"Story expired"}
         val ref = stories.document(story.id)
         val view = ref.collection("views").document(me.userId)
         db.runTransaction { txn ->
-            val current = txn.get(ref)
+            val current=txn.get(ref).toObject(StoryV2::class.java)?:error("Story unavailable")
+            check(current.isActive()&&current.authorId==story.authorId&&current.authorId!=me.userId){"Story unavailable"}
             val old = txn.get(view)
-            if (!old.exists() && current.getString("state") == "active") {
+            if (!old.exists()) {
                 txn.set(view, mapOf("viewerId" to me.userId, "viewerName" to me.fullName.take(80),
                     "viewerAvatar" to me.photoUrl.take(150000), "viewedAt" to FieldValue.serverTimestamp(), "reaction" to ""))
                 txn.update(ref, "viewCount", FieldValue.increment(1L))
             }
         }.await()
         // Only publish local seen state after the server transaction succeeds.
-        _recordedSeenIds.update { (it+story.id).toList().takeLast(500).toSet() }
+        rememberSeen(story.id)
     }
     suspend fun react(story: StoryV2, me: UserProfile, emoji: String) {
         recordView(story, me)
@@ -133,13 +136,25 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
     }
     // Heart likes are independent of emoji reactions and visible only to the viewer and author.
     fun observeLiked(storyId:String,uid:String):Flow<Boolean?> =
-        if(!com.example.core.PostLinks.validId(storyId))flowOf(null) else stories.document(storyId).collection("views").document(uid).snapshots()
-            .map { (it.getBoolean("liked")==true) as Boolean? }
+        if(!com.example.core.PostLinks.validId(storyId))flowOf(null) else stories.document(storyId).collection("views").document(uid).snapshots(MetadataChanges.INCLUDE)
+            .map { doc ->
+                if(doc.metadata.isFromCache||doc.metadata.hasPendingWrites())null
+                else {if(doc.exists())rememberSeen(storyId);doc.getBoolean("liked")==true}
+            }
             .catch { if(it is CancellationException)throw it;emit(null) }
     suspend fun setLiked(story:StoryV2,me:UserProfile,liked:Boolean) {
         check(story.authorId!=me.userId && story.isActive())
-        recordView(story,me)
-        stories.document(story.id).collection("views").document(me.userId).update("liked",liked).await()
+        if(story.id !in recordedSeenIds.value)recordView(story,me)
+        // An absolute, server-side mutation cannot queue a blind toggle offline.
+        val ref=stories.document(story.id);val view=ref.collection("views").document(me.userId)
+        db.runTransaction{tx->
+            val current=tx.get(ref).toObject(StoryV2::class.java)?:error("Story unavailable")
+            check(current.isActive()&&current.authorId==story.authorId&&current.authorId!=me.userId)
+            val marker=tx.get(view)
+            check(marker.exists()){"View not confirmed"}
+            if((marker.getBoolean("liked")==true)!=liked)tx.update(view,"liked",liked)
+            Unit
+        }.await()
     }
     fun observeComments(storyId:String):Flow<List<StoryV2Comment>> =
         stories.document(storyId).collection("comments").orderBy("createdAt", Query.Direction.DESCENDING).limit(100)
@@ -181,9 +196,12 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
             Unit
         }.await()
     }
-    suspend fun seen(storyId: String, uid: String): Boolean = try {
-        stories.document(storyId).collection("views").document(uid).get().await().exists()
-    } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+    suspend fun confirmedSeen(storyId:String,uid:String):Boolean? = try {
+        val marker=stories.document(storyId).collection("views").document(uid).get(Source.SERVER).await()
+        if(marker.metadata.isFromCache||marker.metadata.hasPendingWrites())null
+        else marker.exists().also{if(it)rememberSeen(storyId)}
+    } catch(e:CancellationException){throw e}catch(_:Exception){null}
+    suspend fun seen(storyId:String,uid:String):Boolean=confirmedSeen(storyId,uid)==true
     fun observeViews(storyId: String): Flow<List<StoryV2View>> =
         stories.document(storyId).collection("views").orderBy("viewedAt", Query.Direction.DESCENDING).limit(300)
             .snapshots().map { it.toObjects(StoryV2View::class.java) }

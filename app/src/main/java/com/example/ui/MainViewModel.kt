@@ -73,6 +73,7 @@ class MainViewModel(
     val voiceManager: VoiceGreetingManager
 ) : ViewModel() {
     val storyV2Repo = com.example.data.repository.StoryV2Repository(socialRepo.firestoreDb)
+    val storyInteractions=StoryInteractionController(currentUserId,storyV2Repo,viewModelScope,::showToast)
 
     private fun <T> Flow<T>.toSafeUiState(tag: String): StateFlow<UiState<T>> =
         this.map<T, UiState<T>> { UiState.Success(it) }
@@ -387,16 +388,29 @@ class MainViewModel(
 
     private val seenStoryCache = mutableMapOf<String, Boolean>()
     private var seenStoryGeneration = (-1 to -1)
+    private var seenStoryLastAttempt:String?=null
     private val trayServerSeen = combine(storyTrayV2State.map { stories -> stories.map { it.id }.toSet() }.distinctUntilChanged(),
         refreshGeneration, storyTrayGeneration) { ids, generation, trayGeneration -> ids to (generation to trayGeneration) }.flatMapLatest { (ids, generation) ->
         kotlinx.coroutines.flow.flow {
-            if (seenStoryGeneration != generation) { seenStoryCache.clear(); seenStoryGeneration = generation }
-            seenStoryCache.keys.retainAll(ids)
-            val locallySeen = storyV2Repo.recordedSeenIds.value
-            for (id in ids) if (id !in seenStoryCache && id !in locallySeen) {
-                seenStoryCache[id] = storyV2Repo.seen(id, currentUserId)
+            if(seenStoryGeneration!=generation){
+                // Confirmed existing markers cannot be deleted by clients; refresh unknown/unseen only.
+                seenStoryCache.entries.removeAll{!it.value};seenStoryGeneration=generation
             }
-            emit(seenStoryCache.filterValues { it }.keys.toSet())
+            seenStoryCache.keys.retainAll(ids)
+            emit(seenStoryCache.filterValues{it}.keys.toSet())
+            val deadline=android.os.SystemClock.elapsedRealtime()+7_000L
+            val ordered=ids.toList()
+            val start=seenStoryLastAttempt?.let{ordered.indexOf(it)+1}?:0
+            for(id in ordered.drop(start)+ordered.take(start))if(id !in seenStoryCache&&id !in storyV2Repo.recordedSeenIds.value){
+                val remaining=deadline-android.os.SystemClock.elapsedRealtime()
+                if(remaining<=0L)break
+                seenStoryLastAttempt=id
+                val seen=withTimeoutOrNull(remaining.coerceAtMost(2_000L)){storyV2Repo.confirmedSeen(id,currentUserId)}
+                if(seen!=null){
+                    seenStoryCache[id]=seen
+                    if(seen)emit(seenStoryCache.filterValues{it}.keys.toSet())
+                }
+            }
         }
     }
     val storyTraySeenIdsState = combine(trayServerSeen, storyV2Repo.recordedSeenIds) { server, local -> server + local }

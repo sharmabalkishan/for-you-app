@@ -88,8 +88,6 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
     var stickerSheet by remember(id){mutableStateOf(false)}
     var reactionsSheet by remember(id){mutableStateOf(false)}
     var replyFocused by remember(id){mutableStateOf(false)}
-    var likeBusy by remember(id){mutableStateOf(false)}
-    var optimisticLike by remember(id){mutableStateOf<Boolean?>(null)}
     var restart by remember(id){mutableIntStateOf(0)}
     val focusManager=LocalFocusManager.current
     var burst by remember(id){mutableStateOf("")}
@@ -97,7 +95,6 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
     var reply by rememberSaveable(id){mutableStateOf("")};var notice by remember(id){mutableStateOf("")};var sending by remember(id){mutableStateOf(false)}
     var playingReady by remember(id,retry){mutableStateOf(false)}
     var buffering by remember(id,retry){mutableStateOf(false)}
-    var viewAttempted by remember(id,retry){mutableStateOf(false)}
     val owner=LocalLifecycleOwner.current
     var foreground by remember(owner){mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
     DisposableEffect(owner){
@@ -194,28 +191,23 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
         }
     }
     LaunchedEffect(s?.id,playingReady,foreground,error){
-        if(s!=null&&playingReady&&foreground&&error.isBlank()&&!viewAttempted){
-            viewAttempted=true
-            try{repo.recordView(s,me)}catch(e:CancellationException){viewAttempted=false;throw e}catch(_:Exception){notice="View will not be counted until connected."}
-        }
+        if(s!=null&&playingReady&&foreground&&error.isBlank())vm.storyInteractions.markViewed(s,me)
     }
     val friendIds by vm.feedFriendIdsState.collectAsStateWithLifecycle()
-    val likedFlow=remember(id,me.userId,s?.authorId){if(s?.authorId==me.userId)flowOf<Boolean?>(false)else repo.observeLiked(id,me.userId)}
-    val savedLike by likedFlow.collectAsStateWithLifecycle(initialValue=null)
-    val liked=optimisticLike?:savedLike?:false
-    LaunchedEffect(savedLike,likeBusy){if(!likeBusy && savedLike==optimisticLike)optimisticLike=null}
+    val likedFlow=remember(id,me.userId,s?.authorId){
+        if(s==null||s.authorId==me.userId)flowOf(StoryHeartRead(null,0L))else vm.storyInteractions.read(id)
+    }
+    val heartRead=key(id,s?.authorId){
+        val read by likedFlow.collectAsStateWithLifecycle(initialValue=StoryHeartRead(null,0L))
+        read
+    }
+    val heartActions by vm.storyInteractions.actions.collectAsStateWithLifecycle()
+    val heart=StoryInteractionPolicy.control(heartRead,heartActions[id],playingReady&&error.isBlank()&&!sending)
     fun toggleLike(){
         val item=s?:return
-        if(likeBusy || savedLike==null || item.authorId==me.userId || !playingReady)return
-        val desired=!liked
-        optimisticLike=desired;likeBusy=true
-        if(desired)burst="♥"
-        scope.launch{
-            try{repo.setLiked(item,me,desired)}
-            catch(e:CancellationException){throw e}catch(_:Exception){optimisticLike=null;notice="Could not update like. Try again."}
-            finally{likeBusy=false}
-            delay(2500);if(optimisticLike==desired)optimisticLike=null
-        }
+        if(!heart.enabled||item.authorId==me.userId)return
+        if(heart.retry)vm.storyInteractions.retry(id)
+        else if(vm.storyInteractions.toggle(item,me)==true)burst="♥"
     }
     fun sendReply(note:String) {
         val item=s?:return;if(note.isBlank()||sending||!item.allowReplies)return
@@ -317,8 +309,14 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
                             colors=OutlinedTextFieldDefaults.colors(focusedTextColor=Color.White,unfocusedTextColor=Color.White,focusedBorderColor=Color(0xFFFF6AA2),unfocusedBorderColor=Color.White.copy(alpha=.4f)),
                             trailingIcon={if(reply.isNotBlank())IconButton(onClick={sendReply(reply)},enabled=!sending){Icon(Icons.AutoMirrored.Filled.Send,"Send private reply",tint=Color(0xFFFF6AA2))}})
                         else Text("Replies off",color=Color.LightGray,modifier=Modifier.weight(1f),fontSize=12.sp)
-                        Box(Modifier.size(44.dp).combinedClickable(enabled=!likeBusy&&savedLike!=null&&playingReady,onClick={toggleLike()},onLongClick={reactionsSheet=true}),contentAlignment=Alignment.Center){
-                            Icon(if(liked)Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,if(liked)"Unlike story" else "Like story",tint=if(liked)Color(0xFFFF6AA2)else Color.White,modifier=Modifier.size(27.dp))
+                        if(heart.retry){
+                            IconButton(onClick={toggleLike()},enabled=heart.enabled,modifier=Modifier.size(44.dp)){
+                                Icon(Icons.Filled.Refresh,"Retry story like sync",tint=Color.White)
+                            }
+                        }else Box(Modifier.size(44.dp).combinedClickable(enabled=heart.enabled,onClick={toggleLike()},onLongClick={reactionsSheet=true}),contentAlignment=Alignment.Center){
+                            Icon(if(heart.liked)Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                if(heart.busy)"Updating story like" else if(heart.liked)"Unlike story" else "Like story",
+                                tint=if(heart.liked)Color(0xFFFF6AA2)else Color.White,modifier=Modifier.size(27.dp))
                         }
                     }
                     if(s.allowReplies)IconButton(onClick={focusManager.clearFocus();commentsSheet=true},modifier=Modifier.size(44.dp)){Icon(Icons.Filled.ChatBubbleOutline,"Story comments",tint=Color.White,modifier=Modifier.size(25.dp))}
