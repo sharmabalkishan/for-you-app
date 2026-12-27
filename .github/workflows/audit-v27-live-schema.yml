@@ -1,0 +1,54 @@
+name: For You read-only live backend compatibility audit
+on:
+  push:
+    branches: [fix/for-you-phone-regressions-v27]
+    paths: ['.github/workflows/audit-v27-live-schema.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Read active rules release and index metadata without exposing data or credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          export AUDIT_TOKEN="$(gcloud auth print-access-token)"
+          node --input-type=module <<'JS'
+          import fs from "node:fs";
+          import crypto from "node:crypto";
+          const headers={Authorization:"Bearer "+process.env.AUDIT_TOKEN};
+          const root="https://firebaserules.googleapis.com/v1/";
+          const release=await fetch(root+"projects/for-you-f6027/releases/cloud.firestore",{headers});
+          console.log("Live Firestore release HTTP:",release.status);
+          if (!release.ok) process.exit(1);
+          const {rulesetName,updateTime}=await release.json();
+          if(!/^projects\/for-you-f6027\/rulesets\/[\w-]+$/.test(rulesetName))throw Error("Unexpected ruleset path");
+          const rule=await fetch(root+rulesetName,{headers});
+          console.log("Live rules source HTTP:",rule.status);
+          if(!rule.ok)process.exit(1);
+          const rules=(await rule.json()).source.files.map(x=>x.content).join("\n");
+          const expected=fs.readFileSync("firestore.rules","utf8");
+          const hash=s=>crypto.createHash("sha256").update(s.trim()).digest("hex");
+          console.log("Live rules modified:",updateTime);
+          console.log("Live rules SHA256:",hash(rules));
+          console.log("Staged rules SHA256:",hash(expected));
+          console.log("Exact staged match:",hash(rules)===hash(expected));
+          for(const key of ["followRequests","followers","following","inboxPreferences","inboxNotes","storiesV2","postVideoUploads","profilePins","notifications","savedPosts","postActivityMarkers"]){
+            const match=s=>s.includes(key);
+            console.log("Schema",key,"live="+match(rules),"staged="+match(expected));
+          }
+          const index=await fetch("https://firestore.googleapis.com/v1/projects/for-you-f6027/databases/(default)/collectionGroups/-/indexes",{headers});
+          console.log("Composite index metadata HTTP:",index.status);
+          if(index.ok){const info=await index.json();console.log("Composite indexes:",(info.indexes??[]).length,"ready:",(info.indexes??[]).filter(x=>x.state==="READY").length);}
+          JS
+          unset AUDIT_TOKEN
