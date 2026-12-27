@@ -640,11 +640,11 @@ fun HomeScreen(
 
 @Composable
 private fun FeedCountAction(icon: ImageVector, label: String, count: Long, modifier: Modifier,
-                            tint: Color = SoftLoveDarkText, enabled: Boolean = true, onClick: () -> Unit) {
+                            tint: Color = SoftLoveDarkText, enabled: Boolean = true, countLabel:String?=null,onClick: () -> Unit) {
     Row(modifier.height(48.dp).clickable(enabled = enabled, onClick = onClick),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Icon(icon, label, tint = if (enabled) tint else SoftLoveSecondaryText, modifier = Modifier.size(23.dp))
-        Text(FeedEngagement.compact(count), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+        Text(countLabel?:FeedEngagement.compact(count), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
             color = if (enabled) tint else SoftLoveSecondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -698,34 +698,16 @@ fun PostFeedCard(
     val postReactions by postReactionsFlow.collectAsStateWithLifecycle(initialValue = emptyMap())
     val myReaction = postReactions[viewer.userId]
 
-    val repostIds by viewModel.repostIdsState.collectAsStateWithLifecycle()
-    val serverReposted = post.id in repostIds.orEmpty()
-    var pendingRepost by remember(post.id, viewer.userId) { mutableStateOf<Boolean?>(null) }
-    var repostBusy by remember(post.id, viewer.userId) { mutableStateOf(false) }
-    val displayReposted = pendingRepost ?: serverReposted
-    val displayRepostCount = (post.repostCount + when {
-        displayReposted && !serverReposted -> 1L
-        !displayReposted && serverReposted -> -1L
-        else -> 0L
-    }).coerceAtLeast(0L)
-    LaunchedEffect(serverReposted, pendingRepost, repostBusy) {
-        if (!repostBusy && serverReposted == pendingRepost) pendingRepost = null
+    val repostState=repostControl(viewModel,viewer.userId,post)
+    val performRepost:()->Unit={
+        if(repostState.retry)viewModel.retryReposts()
+        else if(repostState.enabled)viewModel.togglePostRepost(post,viewer.userId)
     }
-    val performRepost: () -> Unit = {
-        if (!repostBusy && pendingRepost == null && repostIds != null && post.audience == "public") {
-            val desired = !displayReposted
-            pendingRepost = desired
-            repostBusy = true
-            scope.launch {
-                viewModel.profileRepo.setRepost(viewer.userId, post, desired)
-                    .onSuccess { viewModel.showToast(if (desired) "Reposted to profile" else "Repost removed") }
-                    .onFailure { pendingRepost = null; viewModel.showToast(it.localizedMessage ?: "Could not update repost.") }
-                repostBusy = false
-                // Recover if a listener is disconnected after the transaction completes.
-                delay(3500)
-                if (pendingRepost == desired) pendingRepost = null
-            }
-        }
+    val repostLabel=when{
+        repostState.retry->"Retry repost sync"
+        repostState.busy->"Syncing repost…"
+        repostState.reposted->"Remove repost"
+        else->"Repost"
     }
     val pinnedIds by viewModel.pinnedPostsState.collectAsStateWithLifecycle()
     var pinBusy by remember(post.id){mutableStateOf(false)}
@@ -1003,11 +985,11 @@ fun PostFeedCard(
                 }
                 FeedCountAction(Icons.Filled.ChatBubbleOutline, "Comments", post.commentsCount,
                     Modifier.weight(1f), onClick = onOpenComments)
-                FeedCountAction(Icons.Filled.Repeat, if (displayReposted) "Remove repost" else "Repost",
-                    displayRepostCount, Modifier.weight(1f),
-                    tint = if (displayReposted) SoftLoveDeepPink else SoftLoveDarkText,
-                    enabled = post.audience == "public" && repostIds != null && !repostBusy && pendingRepost == null,
-                    onClick = performRepost)
+                FeedCountAction(if(repostState.retry)Icons.Filled.Refresh else Icons.Filled.Repeat,repostLabel,
+                    repostState.count,Modifier.weight(1f),
+                    tint=if(repostState.reposted)SoftLoveDeepPink else SoftLoveDarkText,
+                    enabled=repostState.enabled,countLabel=if(repostState.retry)"Retry" else null,
+                    onClick=performRepost)
                 FeedCountAction(Icons.AutoMirrored.Filled.Send, "Send post", post.shareCount,
                     Modifier.weight(1f), enabled = post.audience != "private", onClick = onShare)
                 IconButton(onClick = performSave, enabled = saveControl.enabled, modifier = Modifier.size(44.dp)) {
@@ -1452,8 +1434,7 @@ internal fun PostShareSheet(initialPost: Post, me: UserProfile, viewModel: MainV
         return
     }
     val follows by viewModel.followingIdsState.collectAsStateWithLifecycle()
-    val profileRepo=viewModel.profileRepo
-    val reposted by viewModel.repostIdsState.collectAsStateWithLifecycle()
+    val repostState=repostControl(viewModel,me.userId,post)
         var query by remember(post.id) { mutableStateOf("") }
         var sending by remember(post.id) { mutableStateOf(false) }
         val chats by viewModel.chatsState.collectAsStateWithLifecycle()
@@ -1489,7 +1470,17 @@ internal fun PostShareSheet(initialPost: Post, me: UserProfile, viewModel: MainV
                         }
                     }
                 }
-                if(post.audience=="public")TextButton(enabled=!sending&&reposted!=null,onClick={val desired=post.id !in reposted.orEmpty();sending=true;scope.launch{profileRepo.setRepost(me.userId,post,desired).onSuccess{viewModel.showToast(if(desired)"Reposted to profile" else "Repost removed");onDismiss()}.onFailure{viewModel.showToast(it.message?:"Could not repost")};sending=false}}){Text(if(post.id in reposted.orEmpty())"Remove repost" else "Repost to profile")}
+                if(post.audience=="public")TextButton(enabled=!sending&&repostState.enabled,onClick={
+                    if(repostState.retry)viewModel.retryReposts()
+                    else viewModel.togglePostRepost(post,me.userId)
+                }){
+                    Text(when{
+                        repostState.retry->"Retry repost sync"
+                        repostState.busy->"Syncing repost…"
+                        repostState.reposted->"Remove repost"
+                        else->"Repost to profile"
+                    })
+                }
                 TextButton(onClick = {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("For You Post", url)); viewModel.showToast("Link copied")

@@ -16,6 +16,10 @@ import com.example.core.SavedPostRead
 import com.example.core.SavedPostAction
 import com.example.core.SavedPostPhase
 import com.example.core.SavedPostPolicy
+import com.example.core.RepostRead
+import com.example.core.RepostAction
+import com.example.core.RepostPhase
+import com.example.core.RepostPolicy
 import com.example.data.model.AppNotification
 import com.example.data.model.BlockedUser
 import com.example.data.model.ChatThread
@@ -277,9 +281,82 @@ class MainViewModel(
     val pinnedPostsState: StateFlow<List<String>?> = refreshGeneration.flatMapLatest {
         profileRepo.observePins(currentUserId)
     }.toSafeStateFlow("Profile pins", null)
-    val repostIdsState: StateFlow<Set<String>?> = refreshGeneration.flatMapLatest {
-        profileRepo.repostIds(currentUserId)
-    }.toSafeStateFlow("Reposts", null)
+    // Account-scoped repost markers, shared across Feed, Clips, Share and own Profile.
+    private val repostRetryGeneration=MutableStateFlow(0)
+    private fun repostGeneration():Long=refreshGeneration.value.toLong()+repostRetryGeneration.value.toLong()
+    private val _repostActions=MutableStateFlow<Map<String,RepostAction>>(emptyMap())
+    val repostActions=_repostActions.asStateFlow()
+    private val _repostRetrying=MutableStateFlow(false)
+    val repostRetrying=_repostRetrying.asStateFlow()
+    private fun setRepostAction(id:String,action:RepostAction?){
+        _repostActions.value=if(action==null)_repostActions.value-id else _repostActions.value+(id to action)
+    }
+    val repostReadState:StateFlow<RepostRead> =
+        combine(refreshGeneration,repostRetryGeneration){home,retry->home.toLong()+retry.toLong()}
+            .distinctUntilChanged().flatMapLatest{generation->
+                profileRepo.observeConfirmedRepostMarkers(currentUserId).map{RepostRead(it,generation)}
+                    .onStart{emit(RepostRead(null,generation))}
+            }.onEach{read->
+                if(read.markers!=null&&read.generation==repostGeneration()){
+                    _repostActions.value=_repostActions.value.filterNot{(id,action)->
+                        action.phase==RepostPhase.RETRY&&RepostPolicy.acknowledged(read,id,action)
+                    }
+                }
+            }.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5_000L,replayExpirationMillis=0L),RepostRead(null,0L))
+    val repostIdsState:StateFlow<Set<String>?> =
+        combine(repostReadState,repostActions){read,actions->RepostPolicy.displayIds(read,actions)}
+            .stateIn(viewModelScope,SharingStarted.WhileSubscribed(5_000L,replayExpirationMillis=0L),null)
+
+    fun retryReposts(){
+        if(_repostRetrying.value)return
+        _repostRetrying.value=true
+        val generation=repostGeneration()+1L
+        // No repeated mutation on an uncertain transaction; only restart the marker listener.
+        _repostActions.value=_repostActions.value.mapValues{(_,action)->
+            if(action.phase==RepostPhase.RETRY)RepostAction(null,null,generation,RepostPhase.RETRY)else action
+        }
+        repostRetryGeneration.value+=1
+        viewModelScope.launch{
+            try{
+                val confirmed=withTimeoutOrNull(RepostPolicy.READ_TIMEOUT_MS){
+                    repostReadState.filter{it.markers!=null&&it.generation>=generation}.first()
+                }
+                if(confirmed==null)showToast("Could not sync reposts. Retry when connected.")
+            }finally{_repostRetrying.value=false}
+        }
+    }
+
+    fun togglePostRepost(post:Post,viewerId:String){
+        if(viewerId!=currentUserId||post.audience!="public"||_repostRetrying.value)return
+        val id=post.id
+        val action=_repostActions.value[id]
+        if(action!=null){if(action.phase==RepostPhase.RETRY)retryReposts();return}
+        val read=repostReadState.value
+        if(read.generation!=repostGeneration()||read.markers==null){retryReposts();return}
+        val desired=RepostPolicy.desired(read,id)?:return
+        val writing=RepostAction(desired,RepostPolicy.optimisticCount(read,id,post.repostCount,desired),read.generation,RepostPhase.WRITING)
+        setRepostAction(id,writing)
+        viewModelScope.launch{
+            val result=withTimeoutOrNull(RepostPolicy.WRITE_TIMEOUT_MS){profileRepo.setRepost(currentUserId,post,desired)}
+            if(result?.isSuccess!=true){
+                setRepostAction(id,RepostAction(null,null,repostGeneration()+1L,RepostPhase.RETRY))
+                showToast("Could not confirm repost. Tap Retry to sync.")
+                return@launch
+            }
+            val confirming=writing.copy(phase=RepostPhase.CONFIRMING)
+            setRepostAction(id,confirming)
+            val acknowledged=withTimeoutOrNull(RepostPolicy.READ_TIMEOUT_MS){
+                repostReadState.filter{RepostPolicy.acknowledged(it,id,confirming)}.first()
+            }
+            if(acknowledged!=null){
+                setRepostAction(id,null)
+                showToast(if(desired)"Reposted to profile" else "Repost removed")
+            }else{
+                setRepostAction(id,confirming.copy(phase=RepostPhase.RETRY))
+                showToast("Repost update sent. Tap Retry to sync.")
+            }
+        }
+    }
     private val _followingActivityError = MutableStateFlow<String?>(null)
     private val followingEdgesState: StateFlow<Map<String, com.google.firebase.Timestamp?>?> =
         refreshGeneration.flatMapLatest {

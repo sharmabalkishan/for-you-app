@@ -24,9 +24,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.FeedMediaPolicy
 import com.example.core.ProfileLinks
+import com.example.core.RepostPolicy
+import com.example.core.RepostPhase
 import com.example.data.model.*
 import com.example.data.repository.FollowRepository
 import com.example.data.repository.ProfileRepository
+import com.example.data.repository.RepostMediaRead
 import com.example.ui.MainViewModel
 import com.example.ui.components.MediaImage
 import com.example.ui.components.UserAvatar
@@ -99,13 +102,58 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
     val pins by pinFlow.collectAsStateWithLifecycle(initialValue=null)
     var clearPins by remember(uid){mutableStateOf(false)}
     val rankedAuthored=authored.sortedWith(compareBy<Post>{pins.orEmpty().indexOf(it.id).let{index->if(index<0)Int.MAX_VALUE else index}}.thenByDescending{it.createdAt?.seconds?:0})
-    val repostFlow=remember(uid,generation){repo.observeReposts(uid)}
-    val reposts by repostFlow.collectAsStateWithLifecycle(initialValue=emptyList())
+    var tab by rememberSaveable(uid){mutableIntStateOf(0)}
+    var repostTabRetry by remember(uid,me.userId){mutableIntStateOf(0)}
+    val repostsRestricted=!own&&(entry.privateProfile||uid in blockedIds)
+    val myRepostActions by vm.repostActions.collectAsStateWithLifecycle()
+    val myRepostRetrying by vm.repostRetrying.collectAsStateWithLifecycle()
+    val repostNeedsRetry=own&&myRepostActions.values.any{it.phase==RepostPhase.RETRY}
+    // Attach the other-user list and source documents only on Reposts. Own markers are shared with cards.
+    val repostMarkerFlow:Flow<Set<String>?> = remember(vm,uid,me.userId,tab,generation,repostTabRetry,repostsRestricted){
+        when{
+            tab!=2||repostsRestricted->flowOf(null)
+            own->vm.repostIdsState
+            else->repo.repostIds(uid)
+        }
+    }
+    val markerIds by key(uid,me.userId,tab,generation,repostTabRetry,repostsRestricted){
+        repostMarkerFlow.collectAsStateWithLifecycle(initialValue=null)
+    }
+    val visibleMarkerIds=if(repostsRestricted||(own&&myRepostRetrying))null else markerIds
+    val repostMediaFlow:Flow<RepostMediaRead?> = remember(uid,me.userId,tab,generation,repostTabRetry,visibleMarkerIds){
+        if(tab!=2||visibleMarkerIds==null)flowOf(null)
+        else repo.observeRepostMedia(visibleMarkerIds).map<RepostMediaRead,RepostMediaRead?>{it}
+    }
+    val repostMedia by key(uid,me.userId,tab,generation,repostTabRetry,visibleMarkerIds){
+        repostMediaFlow.collectAsStateWithLifecycle(initialValue=null)
+    }
+    var repostTimedOut by remember(uid,me.userId,tab,generation,repostTabRetry){mutableStateOf(false)}
+    LaunchedEffect(uid,tab,generation,repostTabRetry,visibleMarkerIds,repostMedia?.pending){
+        repostTimedOut=false
+        if(tab==2&&!repostsRestricted&&(visibleMarkerIds==null||repostMedia==null||(repostMedia?.pending?:0)>0)){
+            delay(RepostPolicy.READ_TIMEOUT_MS);repostTimedOut=true
+        }
+    }
+    fun retryRepostTab(){
+        repostTabRetry++
+        if(own)vm.retryReposts()
+    }
     val taggedFlow=remember(uid,me.userId,generation){repo.observeTagged(uid,me.userId)}
     val directTagged by taggedFlow.collectAsStateWithLifecycle(initialValue=emptyList())
     val tagged=(directTagged+(feed as? UiState.Success)?.data.orEmpty()+source).filter{uid in it.taggedUserIds&&canSee(it)}.distinctBy{it.id}.sortedByDescending{it.createdAt?.seconds?:0}
-    var tab by rememberSaveable(uid){mutableIntStateOf(0)}
-    val displayed=when(tab){1->authored.filter{it.mediaType=="video"};2->reposts.filter{it.audience=="public"&&canSee(it)};3->tagged;else->rankedAuthored}
+    val displayed=when(tab){1->authored.filter{it.mediaType=="video"};2->if(repostsRestricted||visibleMarkerIds==null)emptyList() else repostMedia?.posts.orEmpty().filter{it.id in visibleMarkerIds&&it.audience=="public"&&canSee(it)};3->tagged;else->rankedAuthored}
+    val repostStatus=if(tab!=2)null else when{
+        repostsRestricted->"Reposts are private or unavailable."
+        own&&myRepostRetrying->"Syncing reposts…"
+        repostNeedsRetry->"Repost update unconfirmed."
+        visibleMarkerIds==null||repostMedia==null->if(repostTimedOut)"Could not sync reposts." else "Syncing reposts…"
+        (repostMedia?.pending?:0)>0->if(repostTimedOut)"Some reposts could not sync." else "Loading reposted media…"
+        visibleMarkerIds.isEmpty()->"No public reposts yet"
+        displayed.isEmpty()->"Reposted posts are no longer public or available."
+        (repostMedia?.unavailable?:0)>0->"Some reposts are no longer public or available."
+        repostMedia?.limited==true->"Showing up to ${RepostPolicy.PROFILE_LIMIT} reposts."
+        else->null
+    }
     fun launchLink(raw:String){val safe=ProfileLinks.safeLink(raw)?:return;try{context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(safe)))}catch(_:Exception){vm.showToast("No browser is available.")}}
     fun whatsapp(){val phone=ProfileLinks.phone(me.whatsappPhone);if(phone.isNullOrBlank()){actions.onEdit();return}
         val uri=Uri.parse("https://wa.me/$phone")
@@ -175,8 +223,14 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
                 }
             }
         }
-        if(displayed.isEmpty())item(span={GridItemSpan(3)}){Column(Modifier.fillMaxWidth().padding(30.dp),horizontalAlignment=Alignment.CenterHorizontally){Text(listOf("No posts yet","No clips yet","No public reposts yet","No tagged posts yet")[tab],color=ProfileInk);if(own&&tab==0)TextButton(onClick=actions.onCreate){Text("Create a post")}}}
-        else items(displayed,key={it.id}){post->ProfileMediaTile(post,pinned=tab==0&&post.id in pins.orEmpty()&&post.audience=="public"){actions.onPost(post.id)}}
+        if(tab==2&&repostStatus!=null)item(span={GridItemSpan(3)}){
+            Column(Modifier.fillMaxWidth().padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                Text(repostStatus,color=ProfileInk)
+                if(!repostsRestricted&&!(own&&myRepostRetrying)&&(repostTimedOut||repostNeedsRetry||(repostMedia?.unavailable?:0)>0))TextButton(onClick=::retryRepostTab){Text("Retry")}
+            }
+        }
+        if(displayed.isEmpty()&&tab!=2)item(span={GridItemSpan(3)}){Column(Modifier.fillMaxWidth().padding(30.dp),horizontalAlignment=Alignment.CenterHorizontally){Text(listOf("No posts yet","No clips yet","No public reposts yet","No tagged posts yet")[tab],color=ProfileInk);if(own&&tab==0)TextButton(onClick=actions.onCreate){Text("Create a post")}}}
+        else if(displayed.isNotEmpty())items(displayed,key={it.id}){post->ProfileMediaTile(post,pinned=tab==0&&post.id in pins.orEmpty()&&post.audience=="public"){actions.onPost(post.id)}}
     }
     }
     if(clearPins)AlertDialog(onDismissRequest={clearPins=false},title={Text("Clear pinned posts?")},text={Text("Posts will remain on your profile. Only their pinned position will be removed.")},confirmButton={TextButton(onClick={clearPins=false;scope.launch{repo.clearPins(uid).onSuccess{vm.showToast("Pins cleared")}.onFailure{vm.showToast("Could not clear pins")}}}){Text("Clear pins")}},dismissButton={TextButton(onClick={clearPins=false}){Text("Cancel")}})

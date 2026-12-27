@@ -1767,3 +1767,57 @@ test("Private bookmark absolute transitions are idempotent and never overwrite a
   assert.equal((await assertSucceeds(marker.get())).exists, false);
   await assertFails(other.doc(path).set({postId, createdAt: now}));
 });
+
+
+test("Repost absolute transactions preserve paired counters, legacy markers and private profiles", async () => {
+  const assert=require("node:assert/strict");
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const ts=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
+  const bob=testEnv.authenticatedContext(BOB).firestore();
+  const charlie=testEnv.authenticatedContext(CHARLIE).firestore();
+  const alice=testEnv.authenticatedContext(ALICE).firestore();
+  const id="repost_idempotent_v28";
+  await testEnv.withSecurityRulesDisabled(async ctx=>{
+    const db=ctx.firestore();
+    for(const uid of [ALICE,BOB,CHARLIE])await db.doc("directory/"+uid).set({userId:uid,privateProfile:false});
+    await db.doc("posts/"+id).set({authorId:ALICE,authorName:"Alice",authorUsername:"alice",
+      caption:"Photo",mediaType:"photo",mediaUrls:["https://example.com/photo.jpg"],audience:"public",
+      likesCount:0,commentsCount:0,repostCount:0,createdAt:pastTs(),updatedAt:pastTs()});
+  });
+  const setTarget=(db,uid,desired)=>db.runTransaction(async tx=>{
+    const marker=db.doc("users/"+uid+"/reposts/"+id),post=db.doc("posts/"+id);
+    const prior=await tx.get(marker);
+    if(prior.exists===desired)return;
+    if(!desired&&prior.data().counted!==true){tx.delete(marker);return;}
+    const source=await tx.get(post);
+    if(!source.exists||source.data().audience!=="public")throw Error("Not public");
+    const count=source.data().repostCount||0;
+    if(desired)tx.set(marker,{createdAt:ts,counted:true});
+    else tx.delete(marker);
+    tx.update(post,{repostCount:desired?count+1:Math.max(0,count-1),updatedAt:ts});
+  });
+  const count=async()=> (await assertSucceeds(bob.doc("posts/"+id).get())).data().repostCount;
+  await assertSucceeds(setTarget(bob,BOB,true));
+  await assertSucceeds(setTarget(bob,BOB,true));
+  assert.equal(await count(),1);
+  await assertSucceeds(setTarget(charlie,CHARLIE,true));
+  assert.equal(await count(),2);
+  await assertSucceeds(setTarget(bob,BOB,false));
+  await assertSucceeds(setTarget(bob,BOB,false));
+  assert.equal(await count(),1);
+
+  await testEnv.withSecurityRulesDisabled(async ctx=>{
+    await ctx.firestore().doc("users/"+BOB+"/reposts/"+id).set({createdAt:pastTs()});
+  });
+  await assertSucceeds(setTarget(bob,BOB,false));
+  assert.equal(await count(),1);
+  assert.equal((await assertSucceeds(charlie.doc("users/"+CHARLIE+"/reposts/"+id).get())).exists,true);
+  await assertSucceeds(setTarget(bob,BOB,true));
+  await assertSucceeds(alice.collection("users/"+BOB+"/reposts").get());
+  await testEnv.withSecurityRulesDisabled(async ctx=>{
+    await ctx.firestore().doc("directory/"+BOB).update({privateProfile:true});
+  });
+  await assertFails(alice.collection("users/"+BOB+"/reposts").get());
+  await assertSucceeds(bob.collection("users/"+BOB+"/reposts").get());
+  assert.equal(await count(),2);
+});

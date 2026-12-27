@@ -1,14 +1,25 @@
 package com.example.data.repository
 import com.example.core.ProfileLinks
 import com.example.core.PostLinks
+import com.example.core.RepostPolicy
 import com.example.data.model.Post
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.tasks.await
+
+data class RepostMediaRead(val posts:List<Post>,val pending:Int,val unavailable:Int,val limited:Boolean)
+private sealed interface RepostSourceRead {
+    data object Loading:RepostSourceRead
+    data object Unavailable:RepostSourceRead
+    data class Available(val post:Post):RepostSourceRead
+}
 
 data class ProfileEdit(val name:String,val handle:String,val gender:String,val bio:String,val marital:String,val location:String,val dob:String,val photo:String,val links:List<String>,val whatsapp:String,val category:String)
 
@@ -83,7 +94,13 @@ class ProfileRepository(private val db:FirebaseFirestore){
         // Never issue an unrestricted friends-only query from the profile tab.
         return combine(readPosts(base.whereEqualTo("audience","public")),readPosts(base.whereEqualTo("authorId",viewer))){a,b->(a+b).distinctBy{it.id}}
     }
-    fun repostIds(uid:String):Flow<Set<String>?> = user(uid).collection("reposts").snapshots().map{it.documents.map{d->d.id}.toSet() as Set<String>?}.catch{if(it is CancellationException)throw it;emit(null)}
+    /** Both private-owner and public-profile reads reject cached or pending markers. */
+    fun observeConfirmedRepostMarkers(uid:String):Flow<Map<String,Boolean>?> =
+        user(uid).collection("reposts").snapshots(MetadataChanges.INCLUDE)
+            .map{snap->if(snap.metadata.isFromCache||snap.metadata.hasPendingWrites())null
+                else snap.documents.associate{it.id to (it.getBoolean("counted")==true)}}
+            .catch{if(it is CancellationException)throw it;android.util.Log.w("ProfileRepository","Could not sync repost markers",it);emit(null)}
+    fun repostIds(uid:String):Flow<Set<String>?> = observeConfirmedRepostMarkers(uid).map{it?.keys}
     /** Explicit desired state makes retries and concurrent taps idempotent. */
     suspend fun setRepost(uid:String,post:Post,desired:Boolean):Result<Unit> = safe{
         require(PostLinks.validId(post.id)&&post.audience=="public"){"Only public posts can be reposted."}
@@ -111,10 +128,35 @@ class ProfileRepository(private val db:FirebaseFirestore){
         val marker=user(uid).collection("reposts").document(post.id).get().await()
         setRepost(uid,post,!marker.exists()).getOrThrow()
     }
+    /** A cached source must never bypass deletion, a privacy change or a blocked-user read rule. */
+    fun observeRepostMedia(ids:Set<String>):Flow<RepostMediaRead> {
+        val limited=ids.size>RepostPolicy.PROFILE_LIMIT
+        val flows=ids.take(RepostPolicy.PROFILE_LIMIT).map{id->
+            if(!PostLinks.validId(id))flowOf<RepostSourceRead>(RepostSourceRead.Unavailable)
+            else db.collection("posts").document(id).snapshots(MetadataChanges.INCLUDE)
+                .map<DocumentSnapshot,RepostSourceRead>{snap->
+                    if(snap.metadata.isFromCache||snap.metadata.hasPendingWrites())RepostSourceRead.Loading
+                    else {
+                        val post=runCatching{snap.toObject(Post::class.java)}.getOrNull()
+                        if(post!=null&&post.audience=="public")RepostSourceRead.Available(post)else RepostSourceRead.Unavailable
+                    }
+                }.onStart{emit(RepostSourceRead.Loading)}
+                .catch{error->
+                    if(error is CancellationException)throw error
+                    val code=(error as? FirebaseFirestoreException)?.code
+                    emit(if(code==FirebaseFirestoreException.Code.PERMISSION_DENIED||code==FirebaseFirestoreException.Code.NOT_FOUND)
+                        RepostSourceRead.Unavailable else RepostSourceRead.Loading)
+                }
+        }
+        return if(flows.isEmpty())flowOf(RepostMediaRead(emptyList(),0,0,limited))
+        else combine(flows){states->
+            RepostMediaRead(states.filterIsInstance<RepostSourceRead.Available>().map{it.post},
+                states.count{it==RepostSourceRead.Loading},states.count{it==RepostSourceRead.Unavailable},limited)
+        }
+    }
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun observeReposts(uid:String):Flow<List<Post>> = repostIds(uid).flatMapLatest{ids->
-        val flows=ids.orEmpty().take(50).map{id->db.collection("posts").document(id).snapshots().map{it.toObject(Post::class.java)?.takeIf{p->p.audience=="public"}}.catch{if(it is CancellationException)throw it;emit(null)}}
-        if(flows.isEmpty())flowOf(emptyList())else combine(flows){it.filterNotNull()}
+        if(ids==null)flowOf(emptyList())else observeRepostMedia(ids).map{it.posts}
     }
     // Unique explicit post opens, not feed impressions. The viewer's own marker is private.
     suspend fun recordOpen(uid:String,post:Post):Result<Unit> = safe{
