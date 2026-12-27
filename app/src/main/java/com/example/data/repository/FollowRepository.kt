@@ -17,7 +17,7 @@ class FollowRepository(private val db: FirebaseFirestore) {
 
     fun ids(uid: String, field: String): Flow<Set<String>?> =
         db.collection("users").document(uid).collection(field).snapshots()
-            .map { it.documents.map { doc -> doc.id }.toSet() as Set<String>? }.catch { emit(null) }
+            .map { it.documents.map { doc -> doc.id }.toSet() as Set<String>? }.catch { if(it is CancellationException)throw it;android.util.Log.w("FollowRepository","Connection list unavailable",it);emit(null) }
 
     /** One listener shared by following navigation and post activity; null timestamps are not eligible. */
     fun followingEdges(uid: String): Flow<Map<String, com.google.firebase.Timestamp?>> =
@@ -28,9 +28,9 @@ class FollowRepository(private val db: FirebaseFirestore) {
         }
 
     fun relationship(viewer: String, target: String): Flow<String?> =
-        combine(edge(viewer, "following", target).snapshots(), edge(target, "followRequests", viewer).snapshots()) { follows, request ->
-            (if (follows.exists()) "following" else if (request.exists()) "requested" else "none") as String?
-        }.catch { emit(null) }
+        combine(edge(viewer, "following", target).snapshots(com.google.firebase.firestore.MetadataChanges.INCLUDE), edge(target, "followRequests", viewer).snapshots(com.google.firebase.firestore.MetadataChanges.INCLUDE)) { follows, request ->
+            (if(follows.metadata.isFromCache||request.metadata.isFromCache) "unavailable" else if (follows.exists()) "following" else if (request.exists()) "requested" else "none") as String?
+        }.catch { if(it is CancellationException)throw it;android.util.Log.w("FollowRepository","Relationship unavailable",it);emit("unavailable") }
 
     private suspend fun safe(action: suspend () -> Unit): Result<Unit> = try {
         action(); Result.success(Unit)

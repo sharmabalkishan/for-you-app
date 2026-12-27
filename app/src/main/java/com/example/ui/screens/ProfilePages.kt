@@ -101,12 +101,13 @@ import com.google.zxing.qrcode.QRCodeWriter
     if(viewer==entry.userId)return
     val action: () -> Unit = action@{
         if(busy||actual==null)return@action
+        if(actual=="unavailable"){vm.retrySocial();return@action}
         val next=if(state=="following"||state=="requested")"none" else if(entry.privateProfile)"requested" else "following"
         busy=true;optimistic=next
-        scope.launch{try{val result=if(next=="none")repo.remove(viewer,entry.userId)else repo.follow(viewer,entry.userId,entry.privateProfile);result.onFailure{optimistic=null;vm.showToast(it.message?:"Follow action failed")}}
+        scope.launch{try{val result=if(next=="none")repo.remove(viewer,entry.userId)else repo.follow(viewer,entry.userId,entry.privateProfile);result.onFailure{optimistic=null;vm.showToast("Could not update follow. Check your connection or try again.")}}
             finally{busy=false};delay(2500);optimistic=null}
     }
-    val title=when(state){"following"->"Following";"requested"->"Requested";null->"Loading";else->"Follow"}
+    val title=when(state){"following"->"Following";"requested"->"Requested";"unavailable"->"Retry";null->"Connecting…";else->"Follow"}
     if(compact){
         TextButton(onClick=action, modifier=modifier, enabled=!busy&&actual!=null,
             colors=ButtonDefaults.textButtonColors(contentColor=if(state=="none")ProfileAccent else Color(0xFF6F5965))){
@@ -121,7 +122,8 @@ import com.google.zxing.qrcode.QRCodeWriter
     require(kind in listOf("followers","following","followRequests"))
     val repo=remember(vm){FollowRepository(vm.socialRepo.firestoreDb)};val scope=rememberCoroutineScope()
     var query by rememberSaveable(uid,kind){mutableStateOf("")};var retry by remember{mutableIntStateOf(0)}
-    val flow=remember(uid,kind,retry){repo.ids(uid,kind)}
+    val generation by vm.feedRefreshGeneration.collectAsStateWithLifecycle()
+    val flow=remember(uid,kind,retry,generation){repo.ids(uid,kind)}
     val ids by flow.collectAsStateWithLifecycle(initialValue=null)
     val directory by vm.directoryState.collectAsStateWithLifecycle();val blocked by vm.blockedUsersState.collectAsStateWithLifecycle()
     val entries=directory.filter{it.userId in ids.orEmpty()&&blocked.none{b->b.blockedUid==it.userId}&&(it.fullName.contains(query,true)||it.username.contains(query,true))}.sortedBy{it.username}
@@ -131,7 +133,7 @@ import com.google.zxing.qrcode.QRCodeWriter
     ProfilePage(when(kind){"followers"->"Followers";"following"->"Following";else->"Follow requests"},onBack){
         OutlinedTextField(query,{query=it},label={Text("Search people")},singleLine=true,modifier=Modifier.fillMaxWidth().padding(12.dp))
         if(ids==null){Text("Syncing list or access is restricted",Modifier.padding(16.dp));TextButton(onClick={retry++}){Text("Retry")}}
-        else if(entries.filter{it.userId !in removed}.isEmpty())Text("No matching people",Modifier.padding(20.dp))
+        else if(entries.filter{it.userId !in removed}.isEmpty())Text(if(ids?.isEmpty()==true && query.isBlank()) "No "+when(kind){"followers"->"followers";"following"->"accounts followed";else->"follow requests"}+" yet" else "No matching people",Modifier.padding(20.dp))
         LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
             items(entries.filter{it.userId !in removed},key={it.userId}){person->
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){

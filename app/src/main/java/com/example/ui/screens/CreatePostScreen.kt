@@ -79,6 +79,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -148,6 +149,7 @@ fun CreatePostScreen(
     }
 
     val mediaItems = remember { mutableStateListOf<SelectedMediaItem>() }
+    var editingPhoto by rememberSaveable { mutableIntStateOf(-1) }
     var selectedVideoUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var uploadId by rememberSaveable { mutableStateOf("") }
     var carouselUris by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
@@ -273,6 +275,7 @@ fun CreatePostScreen(
         val res = MediaUtils.compressUriToDataUri(context, uri, maxDimension = 720, quality = 72)
         res.onSuccess { dataUri ->
             mediaItems.add(SelectedMediaItem(uri = uri, dataUri = dataUri))
+            if(editingPhoto<0)editingPhoto=mediaItems.lastIndex
         }.onFailure {
             errorMsg = "Could not process selected photo."
         }
@@ -376,6 +379,14 @@ fun CreatePostScreen(
         }
     }
 
+    if(editingPhoto in mediaItems.indices && !loadingInitialMedia && !processing){
+        val index=editingPhoto
+        PhotoEditScreen(mediaItems[index].dataUri,onBack={editingPhoto=-1},onApply={edited->
+            if(index in mediaItems.indices)mediaItems[index]=mediaItems[index].copy(dataUri=edited)
+            editingPhoto=-1
+        })
+        return
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -520,6 +531,7 @@ fun CreatePostScreen(
                     }
                 }
             } else if (mediaItems.isNotEmpty()) {
+                TextButton(onClick={editingPhoto=0},enabled=!processing){Text("Edit photo")}
                 if (mediaItems.size == 1) {
                     val item = mediaItems.first()
                     Box(
@@ -532,7 +544,7 @@ fun CreatePostScreen(
                         MediaImage(
                             mediaUrl = item.dataUri,
                             contentDescription = "Selected post photo",
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier.fillMaxSize().clickable(enabled=!processing){editingPhoto=0}
                         )
                         Row(
                             modifier = Modifier
@@ -542,15 +554,7 @@ fun CreatePostScreen(
                         ) {
                             IconButton(
                                 onClick = {
-                                    scope.launch {
-                                        val nextRot = (item.rotation + 90f) % 360f
-                                        val res = MediaUtils.compressUriToDataUri(
-                                            context, item.uri, maxDimension = 720, quality = 72, rotationDegrees = nextRot
-                                        )
-                                        res.onSuccess { rotated ->
-                                            mediaItems[0] = item.copy(rotation = nextRot, dataUri = rotated)
-                                        }
-                                    }
+                                    if(!processing)editingPhoto=0
                                 },
                                 modifier = Modifier
                                     .size(48.dp)
@@ -584,7 +588,7 @@ fun CreatePostScreen(
                                 MediaImage(
                                     mediaUrl = item.dataUri,
                                     contentDescription = "Selected photo ${idx + 1}",
-                                    modifier = Modifier.fillMaxSize()
+                                    modifier = Modifier.fillMaxSize().clickable(enabled=!processing){editingPhoto=idx}
                                 )
                                 Row(
                                     modifier = Modifier
@@ -598,15 +602,7 @@ fun CreatePostScreen(
                                             .clip(CircleShape)
                                             .background(Color.Black.copy(alpha = 0.55f))
                                             .clickable {
-                                                scope.launch {
-                                                    val nextRot = (item.rotation + 90f) % 360f
-                                                    val res = MediaUtils.compressUriToDataUri(
-                                                        context, item.uri, maxDimension = 720, quality = 72, rotationDegrees = nextRot
-                                                    )
-                                                    res.onSuccess { rotated ->
-                                                        mediaItems[idx] = item.copy(rotation = nextRot, dataUri = rotated)
-                                                    }
-                                                }
+                                                if(!processing)editingPhoto=idx
                                             },
                                         contentAlignment = Alignment.Center
                                     ) {

@@ -93,6 +93,11 @@ class MainViewModel(
     val directoryState: StateFlow<List<DirectoryEntry>> =
         refreshGeneration.flatMapLatest { socialRepo.observeDirectory() }.toSafeStateFlow("Directory", emptyList())
     val feedRefreshGeneration = refreshGeneration.asStateFlow()
+    /** Restart social listeners without invoking the hourly/daily bot or restarting Auth. */
+    fun retrySocial() { refreshGeneration.value += 1 }
+    val followRequestIdsState:StateFlow<Set<String>?> = refreshGeneration.flatMapLatest {
+        com.example.data.repository.FollowRepository(socialRepo.firestoreDb).ids(currentUserId,"followRequests")
+    }.toSafeStateFlow("Follow requests",null)
     private val _refreshing = MutableStateFlow(false)
     val refreshing = _refreshing.asStateFlow()
 
@@ -454,7 +459,9 @@ class MainViewModel(
         if(_inboxRefreshing.value)return
         _inboxRefreshing.value=true
         viewModelScope.launch{
-            try{chatRepo.refreshInbox(currentUserId);inboxRepo.refresh(currentUserId)}
+            try{chatRepo.refreshInbox(currentUserId)
+                try{inboxRepo.refresh(currentUserId)}catch(e:CancellationException){throw e}catch(e:Exception){Log.w("MainVM","Inbox preferences refresh unavailable",e)}
+            }
             catch(e:CancellationException){throw e}
             catch(e:Exception){showToast("Could not refresh inbox. Check your connection.")}
             finally{inboxGeneration.value+=1;storyTrayGeneration.value+=1;_inboxRefreshing.value=false}

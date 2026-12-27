@@ -950,7 +950,7 @@ class SocialRepository(
     }
 
     suspend fun refreshHome(userId: String, friendAuthors: Set<String>) {
-        kotlinx.coroutines.coroutineScope {
+        kotlinx.coroutines.supervisorScope {
             val queries = listOf(
                 db.collection("posts").whereEqualTo("audience", "public"),
                 db.collection("posts").whereEqualTo("authorId", userId),
@@ -960,7 +960,11 @@ class SocialRepository(
                 db.collection("users").document(userId).collection("savedPosts"),
                 db.collection("users").document(userId).collection("hiddenPosts")
             )
-            queries.map { query -> async { query.get(Source.SERVER).await() } }.forEach { it.await() }
+            val failures=queries.mapIndexed{index,query->async{
+                try{query.get(Source.SERVER).await();null}catch(e:CancellationException){throw e}catch(e:Exception){android.util.Log.w("HomeRefresh","Query $index failed",e);e}
+            }}.map{it.await()}
+            // Optional collections must not cancel an otherwise successful public/own refresh.
+            failures.take(2).filterNotNull().firstOrNull()?.let{throw it}
             // Revocation can race the already-observed friend state. Do not fail the public refresh.
             for (author in friendAuthors.sorted()) {
                 try { friendPostQuery(author).get(Source.SERVER).await() }
@@ -972,7 +976,7 @@ class SocialRepository(
     /** Force fresh snapshots for discovery, without writing data or refreshing unrelated bot jobs. */
     suspend fun refreshDiscovery(userId:String,friendAuthors:Set<String>) {
         require(requireUserId()==userId)
-        kotlinx.coroutines.coroutineScope {
+        kotlinx.coroutines.supervisorScope {
             val privateUser=db.collection("users").document(userId)
             val queries=listOf(
                 db.collection("posts").whereEqualTo("audience","public"),
@@ -982,7 +986,10 @@ class SocialRepository(
                 privateUser.collection("blockedUsers"),
                 privateUser.collection("following")
             )
-            queries.map{query->async{query.get(Source.SERVER).await()}}.forEach{it.await()}
+            val failures=queries.mapIndexed{index,query->async{
+                try{query.get(Source.SERVER).await();null}catch(e:CancellationException){throw e}catch(e:Exception){android.util.Log.w("DiscoveryRefresh","Query $index failed",e);e}
+            }}.map{it.await()}
+            failures.take(3).filterNotNull().firstOrNull()?.let{throw it}
             for(author in friendAuthors.sorted()){
                 try{friendPostQuery(author).get(Source.SERVER).await()}
                 catch(e:FirebaseFirestoreException){if(e.code!=FirebaseFirestoreException.Code.PERMISSION_DENIED)throw e}

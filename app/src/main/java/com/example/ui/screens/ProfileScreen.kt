@@ -53,15 +53,16 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
         links=me.links,banners=me.banners,category=me.category,privateProfile=me.privateProfile),mine,actions)
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun ProfileBody(vm:MainViewModel,me:UserProfile,entry:DirectoryEntry,source:List<Post>,actions:ProfileActions,otherActions:@Composable ()->Unit={}){
     val uid=entry.userId;val own=uid==me.userId
     val scope=rememberCoroutineScope();val context=LocalContext.current
     val followRepo=remember(vm){FollowRepository(vm.socialRepo.firestoreDb)}
     val repo=remember(vm){ProfileRepository(vm.socialRepo.firestoreDb)}
-    val followerFlow=remember(uid){followRepo.ids(uid,"followers")};val followingFlow=remember(uid){followRepo.ids(uid,"following")}
+    val generation by vm.feedRefreshGeneration.collectAsStateWithLifecycle()
+    val refreshing by vm.refreshing.collectAsStateWithLifecycle()
+    val followerFlow=remember(uid,generation){followRepo.ids(uid,"followers")};val followingFlow=remember(uid,generation){followRepo.ids(uid,"following")}
     val followers by followerFlow.collectAsStateWithLifecycle(initialValue=null);val following by followingFlow.collectAsStateWithLifecycle(initialValue=null)
-    val requestFlow=remember(uid,own){if(own)followRepo.ids(uid,"followRequests")else flowOf(emptySet<String>())}
-    val requests by requestFlow.collectAsStateWithLifecycle(initialValue=null)
     val friends by vm.feedFriendIdsState.collectAsStateWithLifecycle()
     val myFollowing by vm.followingIdsState.collectAsStateWithLifecycle()
     val followsAuthor=uid in myFollowing.orEmpty()
@@ -72,7 +73,7 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
     var now by remember{mutableLongStateOf(System.currentTimeMillis())}
     LaunchedEffect(uid){while(true){now=System.currentTimeMillis();delay(15_000)}}
     var storyRetry by remember(uid){mutableIntStateOf(0)}
-    val storyFlow=remember(uid,me.userId,friends,followsAuthor,storyRetry){vm.storyV2Repo.observeForProfile(me.userId,uid,uid in friends,followsAuthor)
+    val storyFlow=remember(uid,me.userId,friends,followsAuthor,storyRetry,generation){vm.storyV2Repo.observeForProfile(me.userId,uid,uid in friends,followsAuthor)
         .map<List<StoryV2>,UiState<List<StoryV2>>>{UiState.Success(it)}.catch{if(it is CancellationException)throw it;emit(UiState.Error("Story ring could not sync."))}}
     val storyState by storyFlow.collectAsStateWithLifecycle(initialValue=UiState.Loading)
     val stories=(storyState as? UiState.Success)?.data.orEmpty().filter{it.authorId==uid&&it.isActive(now)}
@@ -90,16 +91,16 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
     }
     val feedFriends by vm.feedFriendIdsState.collectAsStateWithLifecycle()
     fun canSee(post:Post):Boolean=com.example.core.PostAccessPolicy.accessible(post,me.userId,feedFriends,blockedIds)
-    val authoredFlow=remember(uid,me.userId,feedFriends){repo.observeProfilePosts(me.userId,uid,uid in feedFriends)}
+    val authoredFlow=remember(uid,me.userId,feedFriends,generation){repo.observeProfilePosts(me.userId,uid,uid in feedFriends)}
     val directPosts by authoredFlow.collectAsStateWithLifecycle(initialValue=emptyList())
     val authored=(source+directPosts).filter{it.authorId==uid&&canSee(it)}.distinctBy{it.id}.sortedByDescending{it.createdAt?.seconds?:0}
-    val pinFlow=remember(uid,own){if(own)vm.pinnedPostsState else repo.observePins(uid)}
+    val pinFlow=remember(uid,own,generation){if(own)vm.pinnedPostsState else repo.observePins(uid)}
     val pins by pinFlow.collectAsStateWithLifecycle(initialValue=null)
     var clearPins by remember(uid){mutableStateOf(false)}
     val rankedAuthored=authored.sortedWith(compareBy<Post>{pins.orEmpty().indexOf(it.id).let{index->if(index<0)Int.MAX_VALUE else index}}.thenByDescending{it.createdAt?.seconds?:0})
-    val repostFlow=remember(uid){repo.observeReposts(uid)}
+    val repostFlow=remember(uid,generation){repo.observeReposts(uid)}
     val reposts by repostFlow.collectAsStateWithLifecycle(initialValue=emptyList())
-    val taggedFlow=remember(uid,me.userId){repo.observeTagged(uid,me.userId)}
+    val taggedFlow=remember(uid,me.userId,generation){repo.observeTagged(uid,me.userId)}
     val directTagged by taggedFlow.collectAsStateWithLifecycle(initialValue=emptyList())
     val tagged=(directTagged+(feed as? UiState.Success)?.data.orEmpty()+source).filter{uid in it.taggedUserIds&&canSee(it)}.distinctBy{it.id}.sortedByDescending{it.createdAt?.seconds?:0}
     var tab by rememberSaveable(uid){mutableIntStateOf(0)}
@@ -111,14 +112,14 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
             try{context.startActivity(Intent(Intent.ACTION_VIEW,uri))}catch(_:Exception){vm.showToast("WhatsApp or browser unavailable.")}
         }
     }
+    androidx.compose.material3.pulltorefresh.PullToRefreshBox(isRefreshing=refreshing,onRefresh=vm::refreshDiscovery,modifier=Modifier.fillMaxSize()) {
     LazyVerticalGrid(columns=GridCells.Fixed(3),modifier=Modifier.fillMaxSize().background(ProfileBackground),contentPadding=PaddingValues(bottom=16.dp),horizontalArrangement=Arrangement.spacedBy(3.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
         item(span={GridItemSpan(3)}){
             Column(Modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Row(Modifier.fillMaxWidth().height(56.dp),verticalAlignment=Alignment.CenterVertically){
-                    IconButton(onClick=if(own)actions.onCreate else actions.onBack){Icon(if(own)Icons.Filled.AddCircleOutline else Icons.AutoMirrored.Filled.ArrowBack,if(own)"Create" else "Back",tint=ProfileInk)}
+                    if(!own)IconButton(onClick=actions.onBack){Icon(Icons.AutoMirrored.Filled.ArrowBack,"Back",tint=ProfileInk)}
                     Text("@"+entry.username,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold,color=ProfileInk,modifier=Modifier.weight(1f),maxLines=1)
-                    if(own){IconButton(onClick=::whatsapp,modifier=Modifier.testTag("profile_whatsapp")){Icon(Icons.Filled.Chat,"Open WhatsApp",tint=Color(0xFF16805C))}
-                        IconButton(onClick=actions.onSettings,modifier=Modifier.testTag("profile_settings_button")){Icon(Icons.Filled.Menu,"Settings and activity",tint=ProfileInk)}}
+                    if(own){IconButton(onClick=actions.onSettings,modifier=Modifier.testTag("profile_settings_button")){Icon(Icons.Filled.Menu,"Settings and activity",tint=ProfileInk)}}
                     else IconButton(onClick={actions.onShare(uid)}){Icon(Icons.Filled.Share,"Share profile",tint=ProfileInk)}
                 }
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
@@ -154,7 +155,6 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
                         OutlinedButton(onClick={actions.onShare(uid)},modifier=Modifier.weight(1f),shape=RoundedCornerShape(12.dp)){Text("Share profile")}
                     }
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        TextButton(onClick={actions.onConnections(uid,"followRequests")},modifier=Modifier.weight(1f)){Text("Follow requests (${requests?.size?:"—"})")}
                         if(pins.orEmpty().isNotEmpty())TextButton(onClick={clearPins=true}){Text("Clear pins (${pins.orEmpty().size})")}
                     }
                 }else otherActions()
@@ -176,6 +176,7 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
         }
         if(displayed.isEmpty())item(span={GridItemSpan(3)}){Column(Modifier.fillMaxWidth().padding(30.dp),horizontalAlignment=Alignment.CenterHorizontally){Text(listOf("No posts yet","No clips yet","No public reposts yet","No tagged posts yet")[tab],color=ProfileInk);if(own&&tab==0)TextButton(onClick=actions.onCreate){Text("Create a post")}}}
         else items(displayed,key={it.id}){post->ProfileMediaTile(post,pinned=tab==0&&post.id in pins.orEmpty()&&post.audience=="public"){actions.onPost(post.id)}}
+    }
     }
     if(clearPins)AlertDialog(onDismissRequest={clearPins=false},title={Text("Clear pinned posts?")},text={Text("Posts will remain on your profile. Only their pinned position will be removed.")},confirmButton={TextButton(onClick={clearPins=false;scope.launch{repo.clearPins(uid).onSuccess{vm.showToast("Pins cleared")}.onFailure{vm.showToast("Could not clear pins")}}}){Text("Clear pins")}},dismissButton={TextButton(onClick={clearPins=false}){Text("Cancel")}})
 }

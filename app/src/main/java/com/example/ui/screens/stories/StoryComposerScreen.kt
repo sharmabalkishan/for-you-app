@@ -44,6 +44,7 @@ import com.example.data.repository.StoryV2Repository
 import com.example.ui.MainViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.catch
 import java.io.File
 import java.util.UUID
 
@@ -102,8 +103,11 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
     var busy by remember { mutableStateOf(false) }; var stage by remember { mutableStateOf("") }; var progress by remember { mutableFloatStateOf(0f) }
     var error by remember { mutableStateOf("") }
     var picks by remember { mutableStateOf(false) }; var mentions by rememberSaveable { mutableStateOf(arrayListOf<String>()) }; var mentionDialog by remember { mutableStateOf(false) }
-    val closeFlow=remember(me.userId){ repo.closeFriends(me.userId) }
+    val refreshGeneration by viewModel.feedRefreshGeneration.collectAsStateWithLifecycle()
+    var closeSyncError by remember{mutableStateOf(false)}
+    val closeFlow=remember(me.userId,refreshGeneration){ repo.closeFriends(me.userId).catch{e->if(e is CancellationException)throw e;closeSyncError=true;emit(emptySet())} }
     val closeFriends by closeFlow.collectAsStateWithLifecycle(initialValue=emptySet())
+    LaunchedEffect(refreshGeneration){closeSyncError=false}
     val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
     val directory by viewModel.directoryState.collectAsStateWithLifecycle()
     val friends=viewModel.friendUidsFrom(friendships)
@@ -252,8 +256,8 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
         Row(verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text("Save private story archive");Text("Keep a private media copy for 30 days",style=MaterialTheme.typography.bodySmall)};Switch(archiveEnabled,{archiveEnabled=it;archivePrefs.edit().putBoolean(me.userId,it).apply()},enabled=!busy)}
         if(saved.isNotBlank())Text(saved,color=MaterialTheme.colorScheme.primary)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
-            Button(onClick={publish(audience)},enabled=!busy,modifier=Modifier.weight(1f)){Text("Your Story")}
-            FilledTonalButton(onClick={publish("close_friends")},enabled=!busy,modifier=Modifier.weight(1f)){Text("Close Friends")}
+            Button(onClick={publish(audience)},enabled=!busy&&(audience!="close_friends"||!closeSyncError),modifier=Modifier.weight(1f)){Text("Your Story")}
+            FilledTonalButton(onClick={publish("close_friends")},enabled=!busy&&!closeSyncError,modifier=Modifier.weight(1f)){Text("Close Friends")}
             OutlinedButton(onClick={sendConfirm=true},enabled=!busy&&share){Text("Send")}
         }
         if(busy){Text(stage);LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth())}

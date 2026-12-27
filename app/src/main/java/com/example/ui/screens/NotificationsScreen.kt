@@ -32,10 +32,12 @@ import com.example.ui.theme.*
 fun NotificationsScreen(
     viewModel: MainViewModel,
     onBack: () -> Unit,
+    onFollowRequests:()->Unit = {},
     onOpen: (AppNotification, ActivityPolicy.Destination) -> Unit
 ) {
     BackHandler { onBack() }
     val notifications by viewModel.notificationsState.collectAsStateWithLifecycle()
+    val followRequests by viewModel.followRequestIdsState.collectAsStateWithLifecycle()
     val error by viewModel.notificationError.collectAsStateWithLifecycle()
     val loading by viewModel.notificationLoading.collectAsStateWithLifecycle()
     val refreshing by viewModel.notificationRefreshing.collectAsStateWithLifecycle()
@@ -55,7 +57,7 @@ fun NotificationsScreen(
         Row(Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack,"Back") }
             Text("Activity", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-            IconButton(onClick = viewModel::refreshNotifications, enabled = !refreshing) {
+            IconButton(onClick = {viewModel.retrySocial();viewModel.refreshNotifications()}, enabled = !refreshing) {
                 Icon(Icons.Filled.Refresh,"Refresh activity")
             }
             IconButton(onClick = { viewModel.updateAllActivity(false) }, enabled = !bulkBusy && unread.isNotEmpty()) {
@@ -64,6 +66,10 @@ fun NotificationsScreen(
             IconButton(onClick = { confirming = true }, enabled = !bulkBusy && notifications.isNotEmpty()) {
                 Icon(Icons.Filled.DeleteSweep,"Clear activity")
             }
+        }
+        TextButton(onClick=onFollowRequests,modifier=Modifier.fillMaxWidth().padding(horizontal=12.dp)) {
+            Text("Follow requests" + (followRequests?.let{" (${it.size})"}?:""),modifier=Modifier.weight(1f))
+            Text("View")
         }
         Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = !unreadOnly && !newPostsOnly, onClick = { unreadOnly = false; newPostsOnly = false }, label = { Text("All") })

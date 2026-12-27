@@ -40,6 +40,7 @@ import com.example.ui.MainViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.catch
 import kotlin.math.abs
 
 private val CameraInk=Color(0xFF211B26)
@@ -61,13 +62,13 @@ internal fun StoryViewfinder(session:MediaCaptureService, permitted:Boolean, len
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun StoryCameraContainer(me:UserProfile,vm:MainViewModel,onClose:()->Unit,onStory:(StoryCameraResult)->Unit,onPost:(Uri,String)->Unit,onCarousel:(List<Uri>)->Unit){
+internal fun StoryCameraContainer(me:UserProfile,vm:MainViewModel,onClose:()->Unit,onStory:(StoryCameraResult)->Unit,onPost:(Uri,String)->Unit,onCarousel:(List<Uri>)->Unit,initialMode:StoryCaptureMode=StoryCaptureMode.STORY){
     val ctx=LocalContext.current;val scope=rememberCoroutineScope()
     val session=remember(ctx){MediaCaptureService(ctx)}
     val prefs=remember(me.userId){ctx.getSharedPreferences("story_camera_${me.userId}",0)}
     var allowed by remember{mutableStateOf(ContextCompat.checkSelfPermission(ctx,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)}
     var lens by rememberSaveable{mutableIntStateOf(CameraSelector.LENS_FACING_BACK)}
-    var mode by rememberSaveable{mutableStateOf(StoryCaptureMode.STORY)}
+    var mode by rememberSaveable{mutableStateOf(initialMode)}
     var tool by rememberSaveable{mutableStateOf(StoryCaptureTool.CAMERA)}
     var expanded by rememberSaveable{mutableStateOf(false)}
     var settings by remember{mutableStateOf(false)}
@@ -288,8 +289,9 @@ internal fun StoryCameraContainer(me:UserProfile,vm:MainViewModel,onClose:()->Un
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun CameraCloseFriendsSheet(me:UserProfile,vm:MainViewModel,onDismiss:()->Unit){
     val scope=rememberCoroutineScope();val friendships by vm.friendshipsState.collectAsStateWithLifecycle();val directory by vm.directoryState.collectAsStateWithLifecycle()
-    val friends=vm.friendUidsFrom(friendships);val flow=remember(me.userId){vm.storyV2Repo.closeFriends(me.userId)};val selected by flow.collectAsStateWithLifecycle(initialValue=emptySet())
-    var error by remember{mutableStateOf("")}
+    val friends=vm.friendUidsFrom(friendships);var error by remember{mutableStateOf("")}
+    var retry by remember{mutableIntStateOf(0)}
+    val flow=remember(me.userId,retry){vm.storyV2Repo.closeFriends(me.userId).catch{e->if(e is CancellationException)throw e;error="Could not load close friends.";emit(emptySet())}};val selected by flow.collectAsStateWithLifecycle(initialValue=emptySet())
     ModalBottomSheet(onDismissRequest=onDismiss){
         Column(Modifier.fillMaxWidth().heightIn(max=460.dp).verticalScroll(rememberScrollState()).padding(22.dp)){
             Text("Close Friends",style=MaterialTheme.typography.titleLarge)
@@ -297,7 +299,7 @@ internal fun StoryCameraContainer(me:UserProfile,vm:MainViewModel,onClose:()->Un
             directory.filter{it.userId in friends}.forEach{user->
                 Row(verticalAlignment=Alignment.CenterVertically){Checkbox(user.userId in selected,{value->scope.launch{try{vm.storyV2Repo.setCloseFriend(me.userId,user.userId,value)}catch(e:CancellationException){throw e}catch(_:Exception){error="Could not update close friends. Retry."}}});Text(user.fullName)}
             }
-            if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
+            if(error.isNotBlank()){Text(error,color=MaterialTheme.colorScheme.error);TextButton(onClick={error="";retry++}){Text("Reload")}}
             Button(onClick=onDismiss,modifier=Modifier.fillMaxWidth()){Text("Done")}
         }
     }

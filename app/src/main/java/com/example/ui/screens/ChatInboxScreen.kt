@@ -80,7 +80,8 @@ fun ChatInboxScreen(
     var query by rememberSaveable{mutableStateOf("")}
     var noteEdit by remember{mutableStateOf(false)}
     var replyNote by remember{mutableStateOf<InboxNote?>(null)}
-    var map by remember{mutableStateOf(false)}
+    var map by rememberSaveable{mutableStateOf(false)}
+    if(map){FriendsMapScreen(onBack={map=false});return}
     var compose by rememberSaveable{mutableStateOf(false)}
     var composeQuery by rememberSaveable{mutableStateOf("")}
     var message by remember{mutableStateOf("")}
@@ -241,7 +242,6 @@ fun ChatInboxScreen(
             dismissButton={TextButton(onClick={noteEdit=false},enabled=!noteBusy){Text("Cancel")}})
     }
     replyNote?.let{note->AlertDialog(onDismissRequest={if(!connecting)replyNote=null},title={Text("Reply to "+(peers[note.id]?.fullName?:"note"))},text={Column{Text(note.text);OutlinedTextField(message,{message=it.take(1000)},label={Text("Private reply")})}},confirmButton={TextButton(enabled=message.isNotBlank()&&!connecting&&note.active(clock),onClick={connect(note.id,"Reply to note: "+message)}){Text("Send")}},dismissButton={TextButton(enabled=!connecting,onClick={replyNote=null}){Text("Cancel")}})}
-    if(map)AlertDialog(onDismissRequest={map=false},title={Text("Friends map · Location off")},text={Text("For You does not collect or share your location in the inbox. Live friend locations are not enabled in this build.")},confirmButton={TextButton(onClick={map=false}){Text("Close")}})
     pendingRemove?.let{chat->
         val request=InboxPolicy.incoming(chat,me.userId)
         AlertDialog(onDismissRequest={pendingRemove=null},title={Text(if(request)"Decline message request?" else "Remove from your inbox?")},

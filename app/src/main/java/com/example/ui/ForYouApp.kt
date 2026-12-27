@@ -134,6 +134,7 @@ sealed interface AppOverlay {
     data class StoryViewer(val stories: List<Story>, val initialIndex: Int) : AppOverlay
     data class StoryViewerV2(val ids: List<String>, val initialIndex: Int, val authors: List<String> = emptyList(), val openShare:Boolean=false) : AppOverlay
     data object StoryCamera : AppOverlay
+    data object PostCamera : AppOverlay
     data class StoryComposerV2(val repostId: String = "", val initialUri:String="", val initialVideo:Boolean=false, val textMode:Boolean=false, val autoSave:Boolean=false, val tone:Int=0,val allowReplies:Boolean=true) : AppOverlay
     data object Search : AppOverlay
     data object EditProfile : AppOverlay
@@ -164,6 +165,7 @@ private val overlayStackSaver = listSaver<SnapshotStateList<AppOverlay>, String>
             is AppOverlay.StoryViewer -> null // legacy viewer contains large in-memory data-URI stories; don't serialize those.
             is AppOverlay.StoryViewerV2 -> j.put("kind","story").put("ids",JSONArray(route.ids)).put("index",route.initialIndex).put("authors",JSONArray(route.authors)).put("openShare",route.openShare)
             AppOverlay.StoryCamera -> j.put("kind","storyCamera")
+            AppOverlay.PostCamera -> j.put("kind","postCamera")
             is AppOverlay.StoryComposerV2 -> j.put("kind","composer").put("id",route.repostId).put("uri",route.initialUri).put("video",route.initialVideo).put("textMode",route.textMode).put("autoSave",route.autoSave).put("tone",route.tone).put("allowReplies",route.allowReplies)
             AppOverlay.Search -> j.put("kind","search")
             AppOverlay.EditProfile -> j.put("kind","edit")
@@ -193,6 +195,7 @@ private val overlayStackSaver = listSaver<SnapshotStateList<AppOverlay>, String>
                 "postMedia" -> AppOverlay.NewPostDetails(strings("uris").map(Uri::parse),j.optString("mediaType","photo"))
                 "story" -> AppOverlay.StoryViewerV2(strings("ids"),j.optInt("index"),strings("authors"),j.optBoolean("openShare"))
                 "storyCamera" -> AppOverlay.StoryCamera
+                "postCamera" -> AppOverlay.PostCamera
                 "composer" -> AppOverlay.StoryComposerV2(j.optString("id"),j.optString("uri"),j.optBoolean("video"),j.optBoolean("textMode"),j.optBoolean("autoSave"),j.optInt("tone"),j.optBoolean("allowReplies",true))
                 "search" -> AppOverlay.Search
                 "edit" -> AppOverlay.EditProfile
@@ -539,7 +542,7 @@ private fun ForYouMainShell(
 
     val openProfile:(String)->Unit={uid->if(uid==me.userId){backStack.clear();currentTab=MainTab.PROFILE}else push(AppOverlay.FriendProfile(uid))}
     val profileActions=ProfileActions(onBack=pop,onEdit={push(AppOverlay.EditProfile)},onSettings={push(AppOverlay.Settings)},onCreate={push(AppOverlay.StoryCamera)},onPost={push(AppOverlay.PostDetail(it))},onAvatar={push(AppOverlay.ProfileAvatar(it))},onConnections={uid,kind->push(AppOverlay.ProfileConnections(uid,kind))},onShare={push(AppOverlay.ProfileShare(it))},onDashboard={push(AppOverlay.ProfileDashboard)},onBanners={push(AppOverlay.ProfileBanners)},onProfile=openProfile,onStory={items->push(AppOverlay.StoryViewerV2(items.map{it.id},0,items.map{it.authorId}))},onLegacyStory={items->push(AppOverlay.StoryViewer(items,0))})
-    val selectMainTab:(MainTab)->Unit={tab->if(tab==MainTab.CREATE)push(AppOverlay.StoryCamera)else{currentTab=tab;if(tab==MainTab.HOME){viewModel.refreshHome();scope.launch{homeListState.scrollToItem(0)}}}}
+    val selectMainTab:(MainTab)->Unit={tab->if(tab==MainTab.CREATE)push(AppOverlay.PostCamera)else{currentTab=tab;if(tab==MainTab.HOME){viewModel.refreshHome();scope.launch{homeListState.scrollToItem(0)}}}}
     val openDirectChat: (String, String) -> Unit = { targetUid, _ ->
         val friendUids = viewModel.friendUidsFrom(friendships)
         scope.launch {
@@ -605,10 +608,11 @@ private fun ForYouMainShell(
                             else push(AppOverlay.FriendProfile(uid))
                         }
                     )
-                    AppOverlay.StoryCamera -> com.example.ui.screens.stories.StoryCameraContainer(me,viewModel,onClose=pop,
+                    AppOverlay.StoryCamera, AppOverlay.PostCamera -> com.example.ui.screens.stories.StoryCameraContainer(me,viewModel,onClose=pop,
                         onStory={r->push(AppOverlay.StoryComposerV2(initialUri=r.uri,initialVideo=r.video,textMode=r.textMode,autoSave=r.autoSave,tone=r.tone,allowReplies=r.allowReplies))},
-                        onPost={uri,type->pop();push(AppOverlay.NewPostDetails(listOf(uri),type))},
-                        onCarousel={uris->pop();push(AppOverlay.NewPostDetails(uris,"carousel"))})
+                        onPost={uri,type->push(AppOverlay.NewPostDetails(listOf(uri),type))},
+                        onCarousel={uris->push(AppOverlay.NewPostDetails(uris,"carousel"))},
+                        initialMode=if(overlay==AppOverlay.PostCamera)com.example.ui.screens.stories.StoryCaptureMode.POST else com.example.ui.screens.stories.StoryCaptureMode.STORY)
                     is AppOverlay.StoryComposerV2 -> com.example.ui.screens.stories.StoryComposerScreen(
                         me,viewModel,viewModel.storyV2Repo,overlay.repostId,onBack=pop,
                         onPublished={backStack.clear();currentTab=MainTab.HOME}, initialUri=overlay.initialUri, initialVideo=overlay.initialVideo, initialText=overlay.textMode, autoSave=overlay.autoSave, initialTone=overlay.tone, allowReplies=overlay.allowReplies,
@@ -660,6 +664,7 @@ private fun ForYouMainShell(
                     is AppOverlay.Notifications -> NotificationsScreen(
                         viewModel = viewModel,
                         onBack = pop,
+                        onFollowRequests={push(AppOverlay.ProfileConnections(me.userId,"followRequests"))},
                         onOpen = { item, destination ->
                             when (destination) {
                                 com.example.core.ActivityPolicy.Destination.POST -> push(AppOverlay.PostDetail(item.targetId))
@@ -799,12 +804,12 @@ private fun ForYouMainShell(
                         modifier = Modifier.weight(1f),
                         containerColor = Color(0xFFF4F1EA),
                         topBar = {
-                            MainHeader(
+                            if(currentTab!=MainTab.PROFILE)MainHeader(
                                 unreadMessages = unreadMessages,
                                 unreadNotifications = unreadNotifications,
                                 onChatClick = { push(AppOverlay.ChatInbox) },
                                 onNotificationsClick = { push(AppOverlay.Notifications) },
-                                onCreatePostClick = { showFeedCreatePicker = true }
+                                onCreatePostClick = { push(AppOverlay.PostCamera) }
                             )
                         },
                         bottomBar = {
@@ -849,7 +854,7 @@ private fun ForYouMainShell(
                                         MainTab.HOME, MainTab.CLIPS -> Box(Modifier.fillMaxSize().openStoryCameraGesture(tab==MainTab.HOME){push(AppOverlay.StoryCamera)}) { HomeScreen(
                                             viewModel = viewModel,
                                             me = me,
-                                            onCreatePost = { push(AppOverlay.CreatePost) },
+                                            onCreatePost = { push(AppOverlay.PostCamera) },
                                             onOpenStory = { stories, index ->
                                                 push(AppOverlay.StoryViewer(stories, index))
                                             },

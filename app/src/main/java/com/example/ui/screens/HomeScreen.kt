@@ -943,7 +943,7 @@ fun PostFeedCard(
                                 if (post.thumbnailUrl.isNotBlank()) MediaImage(mediaUrl = post.thumbnailUrl, contentDescription = "Video preview", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                                 Icon(Icons.Filled.PlayArrow, "Play clip", tint = Color.White, modifier = Modifier.size(44.dp))
                             }
-                        } else PostSlotImage(
+                        } else PostPinchZoom("${post.id}:$page",Modifier.fillMaxSize()) { PostSlotImage(
                             post = post,index=page,
                             description = "Post photo ${page + 1}",
                             modifier = Modifier.fillMaxSize(),
@@ -952,7 +952,7 @@ fun PostFeedCard(
                                 if (width > 0 && height > 0) aspectRatios[page] =
                                     (width.toFloat() / height.toFloat()).coerceIn(0.5f, 2.4f)
                             }
-                        )
+                        ) }
                     }
                     if (currentVideo && videoActive) {
                         Row(Modifier.align(Alignment.BottomEnd).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
