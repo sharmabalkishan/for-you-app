@@ -103,8 +103,21 @@ jobs:
           emulator_bin="$ANDROID_HOME/emulator/emulator"
           "$emulator_bin" -version
           "$emulator_bin" -accel-check
+          # Make avdmanager and emulator agree on a fresh, isolated AVD location.
+          export ANDROID_USER_HOME="$RUNNER_TEMP/qa-android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           adb start-server
-          echo no | avdmanager create avd --force -n foryou_qa -k 'system-images;android-35;google_apis;x86_64'
+          printf 'no\n' | avdmanager create avd --force -n foryou_qa -k 'system-images;android-35;google_apis;x86_64' -p "$ANDROID_AVD_HOME/foryou_qa.avd"
+          test -s "$ANDROID_AVD_HOME/foryou_qa.avd/config.ini"
+          # Older CLI tools may place their pointer outside ANDROID_AVD_HOME.
+          # The AVD configuration was created by avdmanager; use its actual absolute path.
+          if [ ! -s "$ANDROID_AVD_HOME/foryou_qa.ini" ]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$ANDROID_AVD_HOME/foryou_qa.avd" > "$ANDROID_AVD_HOME/foryou_qa.ini"
+          fi
+          "$emulator_bin" -list-avds | tee "$RUNNER_TEMP/qa-avds.txt"
+          grep -Fxq foryou_qa "$RUNNER_TEMP/qa-avds.txt"
           "$emulator_bin" -avd foryou_qa -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu software -feature -Vulkan -memory 2048 -cores 2 -camera-back none -camera-front none > "$RUNNER_TEMP/emulator.log" 2>&1 &
           emu_pid=$!
           cleanup() {
