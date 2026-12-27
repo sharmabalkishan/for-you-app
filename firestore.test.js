@@ -1949,3 +1949,23 @@ test("Note draft and expired content remain private; owner can recover or delete
   const absent=await assertSucceeds(peer.get());
   if(absent.exists)throw new Error("Deleted note unexpectedly exists");
 });
+
+test("Activity read and clear transactions are recipient-only and leave unrelated records untouched",async()=>{
+  const a=testEnv.authenticatedContext(ALICE).firestore(),b=testEnv.authenticatedContext(BOB).firestore();
+  const root="users/"+ALICE+"/notifications/";
+  const data={recipientId:ALICE,actorId:BOB,actorName:"Bob",type:"like",message:"Bob liked your post",targetId:"activity_actual",read:false,createdAt:pastTs()};
+  await testEnv.withSecurityRulesDisabled(async ctx=>{
+    const db=ctx.firestore();
+    await db.doc(root+"one").set(data);
+    await db.doc(root+"two").set(data);
+    await db.doc("posts/activity_actual").set({authorId:ALICE,audience:"public"});
+  });
+  await assertFails(b.runTransaction(async tx=>{const ref=b.doc(root+"one");await tx.get(ref);tx.update(ref,{read:true});}));
+  await assertSucceeds(a.runTransaction(async tx=>{const ref=a.doc(root+"one");const snap=await tx.get(ref);if(!snap.data().read)tx.update(ref,{read:true});}));
+  await assertSucceeds(a.runTransaction(async tx=>{const ref=a.doc(root+"one");const snap=await tx.get(ref);if(snap.exists)tx.delete(ref);}));
+  await assertFails(b.doc(root+"two").delete());
+  const other=await assertSucceeds(a.doc(root+"two").get());
+  if(!other.exists||other.data().read)throw new Error("Unrelated activity changed");
+  const post=await assertSucceeds(a.doc("posts/activity_actual").get());
+  if(!post.exists)throw new Error("Source post was deleted");
+});

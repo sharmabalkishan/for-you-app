@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 import com.example.core.OperationType
+import com.example.core.ActivitySyncPolicy
+import com.example.core.ActivityRead
 import com.example.core.handleFirestoreError
 import com.example.data.model.AiCompanions
 import com.example.data.model.AppNotification
@@ -1198,6 +1200,35 @@ class SocialRepository(
             .map { snap ->
                 snap.toObjects(AppNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             }
+
+    fun observeConfirmedActivity(userId:String,generation:Int):Flow<ActivityRead<List<AppNotification>>> =
+        db.collection("users").document(userId).collection("notifications")
+            .orderBy("createdAt",Query.Direction.DESCENDING).snapshots(MetadataChanges.INCLUDE).map{snap->
+                val confirmed=!snap.metadata.isFromCache&&!snap.metadata.hasPendingWrites()
+                ActivitySyncPolicy.snapshot(generation,confirmed,if(confirmed)snap.toObjects(AppNotification::class.java) else emptyList())
+            }
+
+    // User-initiated transactions affect only selected, confirmed event versions.
+    // Missing rows are reconciled; a newly recreated event at the same ID is not changed.
+    suspend fun updateConfirmedActivity(userId:String,items:List<AppNotification>,clear:Boolean){
+        require(requireUserId()==userId)
+        val collection=db.collection("users").document(userId).collection("notifications")
+        items.filter{it.recipientId==userId&&com.example.core.PostLinks.validId(it.id)}
+            .distinctBy{it.id}.chunked(100).forEach{chunk->
+                db.runTransaction{tx->
+                    val refs=chunk.map{collection.document(it.id)}
+                    val rows=refs.map{tx.get(it)}
+                    rows.forEachIndexed{index,row->
+                        if(row.exists()){
+                            val actual=row.toObject(AppNotification::class.java)?:error("Activity unavailable")
+                            check(ActivitySyncPolicy.sameEvent(chunk[index],actual)){"Activity changed. Refresh."}
+                            if(clear)tx.delete(refs[index]) else if(!actual.read)tx.update(refs[index],"read",true)
+                        }
+                    }
+                    Unit
+                }.await()
+            }
+    }
 
     suspend fun refreshNotifications(userId: String) {
         db.collection("users").document(userId).collection("notifications")

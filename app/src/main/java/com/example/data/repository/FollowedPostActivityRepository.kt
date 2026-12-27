@@ -1,6 +1,9 @@
 package com.example.data.repository
 
 import com.example.core.FollowedPostActivity
+import com.example.core.ActivityRead
+import com.example.core.ActivitySyncPolicy
+import com.google.firebase.firestore.MetadataChanges
 import com.example.data.model.AppNotification
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FieldValue
@@ -24,6 +27,14 @@ class FollowedPostActivityRepository(private val db: FirebaseFirestore) {
                 ?.let { doc.id to it }
         }.toMap()
     }
+    fun observeConfirmed(uid:String,generation:Int):Flow<ActivityRead<Map<String,String>>> =
+        recent(uid).snapshots(MetadataChanges.INCLUDE).map{snap->
+            val confirmed=!snap.metadata.isFromCache&&!snap.metadata.hasPendingWrites()
+            val values=if(confirmed)snap.documents.mapNotNull{doc->
+                doc.getString("state")?.takeIf{it in listOf(FollowedPostActivity.READ,FollowedPostActivity.DISMISSED)}?.let{doc.id to it}
+            }.toMap() else emptyMap()
+            ActivitySyncPolicy.snapshot(generation,confirmed,values)
+        }
     suspend fun refresh(uid: String) { recent(uid).get(Source.SERVER).await() }
     suspend fun mark(uid: String, items: List<AppNotification>, dismiss: Boolean) {
         val desired = if (dismiss) FollowedPostActivity.DISMISSED else FollowedPostActivity.READ
