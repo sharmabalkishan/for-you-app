@@ -1,0 +1,89 @@
+name: Build For You V28 owner-only test APK
+on:
+  push:
+    branches: [test/for-you-v28-private-signed]
+    paths:
+      - '.github/workflows/build-v28-private-test.yml'
+      - '.github/qa/v28-delivery-cert.pem'
+permissions:
+  contents: read
+concurrency:
+  group: signed-v28-owner-test
+  cancel-in-progress: true
+jobs:
+  signed-apk:
+    if: github.ref == 'refs/heads/test/for-you-v28-private-signed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      METERED_TURN_API_KEY: ${{ secrets.METERED_TURN_API_KEY }}
+      EXPECTED_CERT: 84c1f15953e00a3bb785bfdd0b9454664820f309ff4ef89024b83de16be66e84
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check validated app source unchanged
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --quiet HEAD^ HEAD -- app gradle '*.gradle.kts' gradle.properties firestore.rules
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+      - name: Verify permanent signing certificate (no new signing key)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for v in KEYSTORE_BASE64 STORE_PASSWORD KEY_PASSWORD METERED_TURN_API_KEY; do test -n "${!v}" || { echo "Missing existing configuration: $v"; exit 1; }; done
+          umask 077
+          key="$RUNNER_TEMP/foryou-existing.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$key"
+          keytool -exportcert -keystore "$key" -storepass "$STORE_PASSWORD" -alias upload -file "$RUNNER_TEMP/foryou-cert.der" >/dev/null
+          test "$(sha256sum "$RUNNER_TEMP/foryou-cert.der" | awk '{print $1}')" = "$EXPECTED_CERT"
+          echo "KEYSTORE_PATH=$key" >> "$GITHUB_ENV"
+          echo 'Permanent signing identity verified.'
+      - name: Build signed V28 APK without voice tests or production deployment
+        shell: bash
+        run: gradle --no-daemon --no-configuration-cache :app:assembleRelease
+      - name: Verify signed APK and encrypt for owner delivery
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          apk=app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/apk-cert.txt"
+          grep -iFxq "Signer #1 certificate SHA-256 digest: $EXPECTED_CERT" "$RUNNER_TEMP/apk-cert.txt"
+          test "$(grep -c 'certificate SHA-256 digest:' "$RUNNER_TEMP/apk-cert.txt")" -eq 1
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
+          grep -q "^package: name='com.aistudio.foryou.app' versionCode='28' versionName='1.4.8-test'" "$RUNNER_TEMP/apk-badging.txt"
+          echo 'APK package, version, and permanent signer verified.'
+          mkdir -p "$RUNNER_TEMP/private-v28" encrypted-v28
+          cp "$apk" "$RUNNER_TEMP/private-v28/ForYou-v28-test.apk"
+          (cd "$RUNNER_TEMP/private-v28" && sha256sum ForYou-v28-test.apk > manifest.sha256)
+          tar -cf "$RUNNER_TEMP/private-v28.tar" -C "$RUNNER_TEMP/private-v28" ForYou-v28-test.apk manifest.sha256
+          openssl cms -encrypt -binary -aes-256-gcm -in "$RUNNER_TEMP/private-v28.tar" -outform DER -out encrypted-v28/ForYou-v28-test.tar.cms .github/qa/v28-delivery-cert.pem
+          test -s encrypted-v28/ForYou-v28-test.tar.cms
+          echo 'Authenticated encrypted package ready. No plaintext APK uploaded.'
+      - name: Upload only encrypted QA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ForYou-v28-private-encrypted
+          path: encrypted-v28/ForYou-v28-test.tar.cms
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - name: Remove temporary signing and plaintext files
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/foryou-existing.jks" "$RUNNER_TEMP/foryou-cert.der" "$RUNNER_TEMP/apk-cert.txt" "$RUNNER_TEMP/apk-badging.txt" "$RUNNER_TEMP/private-v28" "$RUNNER_TEMP/private-v28.tar" app/build/outputs/apk/release/app-release.apk
