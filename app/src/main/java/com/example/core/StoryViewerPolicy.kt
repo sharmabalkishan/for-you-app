@@ -5,6 +5,23 @@ import kotlin.math.abs
 enum class StoryGesture { PREVIOUS, NEXT, PREVIOUS_AUTHOR, NEXT_AUTHOR, CLOSE, INSIGHTS, HOLD }
 
 object StoryViewerPolicy {
+    const val LOAD_TIMEOUT_MS = 18_000L
+
+    fun canAdvance(ready:Boolean,paused:Boolean,failed:Boolean):Boolean = ready && !paused && !failed
+
+    /** Advance only by elapsed foreground playback time, not by an assumed frame interval. */
+    fun photoProgress(previous:Float,elapsedMs:Long,durationSec:Int):Float {
+        val start=if(previous.isFinite())previous.coerceIn(0f,1f) else 0f
+        return (start + elapsedMs.coerceAtLeast(0L).toDouble() / (durationSec.coerceAtLeast(1)*1000.0)).toFloat().coerceIn(0f,1f)
+    }
+
+    fun videoProgress(positionMs:Long,durationMs:Long):Float =
+        if(durationMs<=0L)0f else (positionMs.toDouble()/durationMs).toFloat().coerceIn(0f,1f)
+
+    /** A pending auto-advance from the previous story cannot skip the newly selected one. */
+    fun isCurrent(renderedIndex:Int,selectedIndex:Int,leaving:Boolean):Boolean =
+        renderedIndex==selectedIndex && !leaving
+
     // All distances are density-independent; a long press never advances the story.
     fun gesture(dx:Float,dy:Float,xFraction:Float,durationMs:Long,peakTravel:Float):StoryGesture = when {
         abs(dx)>=64f && abs(dx)>abs(dy) -> if(dx<0)StoryGesture.NEXT_AUTHOR else StoryGesture.PREVIOUS_AUTHOR

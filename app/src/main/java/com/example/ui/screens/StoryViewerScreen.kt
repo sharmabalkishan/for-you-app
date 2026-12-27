@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -54,10 +55,13 @@ fun StoryViewerScreen(stories:List<Story>,initialIndex:Int,me:UserProfile,viewMo
     val reference=ordered[index.coerceIn(0,ordered.lastIndex)]
     var retry by remember(reference.id){mutableIntStateOf(0)}
     val liveFlow=remember(reference.id,retry){
-        viewModel.socialRepo.observeLegacyStory(reference.id).map<Story?,UiState<Story?>> { UiState.Success(it) }
+        viewModel.socialRepo.observeLegacyStory(reference.id,serverConfirmedOnly=true).map<Story?,UiState<Story?>> { UiState.Success(it) }
             .catch { e -> if(e is CancellationException)throw e;emit(UiState.Error("Could not load story")) }
     }
-    val liveState by liveFlow.collectAsStateWithLifecycle(initialValue=UiState.Loading)
+    val liveState=key(reference.id,retry){
+        val state by liveFlow.collectAsStateWithLifecycle(initialValue=UiState.Loading)
+        state
+    }
     val current=(liveState as? UiState.Success)?.data
     val story=current ?: reference
     val scope=rememberCoroutineScope()
@@ -80,6 +84,13 @@ fun StoryViewerScreen(stories:List<Story>,initialIndex:Int,me:UserProfile,viewMo
     }
     val friends by viewModel.feedFriendIdsState.collectAsStateWithLifecycle()
     val blocked by viewModel.blockedUsersState.collectAsStateWithLifecycle()
+    var metadataTimedOut by remember(reference.id,retry){mutableStateOf(false)}
+    LaunchedEffect(reference.id,retry,liveState is UiState.Loading,foreground){
+        if(liveState is UiState.Loading&&foreground){
+            delay(StoryViewerPolicy.LOAD_TIMEOUT_MS)
+            metadataTimedOut=true
+        }
+    }
     val active=current!=null && current.id==reference.id && current.authorId==reference.authorId &&
         story.expiresAtMillis>clock && story.authorId !in blocked.map{it.blockedUid} &&
         (story.authorId==me.userId||story.audience=="public"||(story.audience=="friends"&&story.authorId in friends))
@@ -88,13 +99,43 @@ fun StoryViewerScreen(stories:List<Story>,initialIndex:Int,me:UserProfile,viewMo
     var pendingReaction by remember(story.id){mutableStateOf<String?>(null)}
     val liked=(pendingReaction?:serverReaction)=="❤️"
     LaunchedEffect(serverReaction,sending){if(!sending&&serverReaction==pendingReaction)pendingReaction=null}
-    fun move(delta:Int){val next=index+delta;if(next<0)progress=0f else if(next>=ordered.size)onClose()else index=next}
-    fun moveAuthor(delta:Int){val next=StoryViewerPolicy.authorTarget(authors,ordered.size,index,delta);if(next!=null)index=next else if(delta>0)onClose()else progress=0f}
+    val renderedIndex=index
+    var leaving by remember(reference.id){mutableStateOf(false)}
+    var restart by remember(reference.id){mutableIntStateOf(0)}
+    fun move(delta:Int){
+        if(!StoryViewerPolicy.isCurrent(renderedIndex,index,leaving))return
+        val next=index+delta
+        if(next<0){progress=0f;restart++}else if(next>=ordered.size){leaving=true;onClose()}else index=next
+    }
+    fun moveAuthor(delta:Int){
+        if(!StoryViewerPolicy.isCurrent(renderedIndex,index,leaving))return
+        val next=StoryViewerPolicy.authorTarget(authors,ordered.size,index,delta)
+        if(next!=null)index=next else if(delta>0){leaving=true;onClose()}else {progress=0f;restart++}
+    }
     BackHandler{when{reactions->reactions=false;menu->menu=false;else->onClose()}}
     LaunchedEffect(Unit){while(true){delay(1000);clock=System.currentTimeMillis()}}
+    var mediaReady by remember(story.id,retry,story.mediaUrl){mutableStateOf(story.mediaUrl.isBlank())}
+    var mediaFailed by remember(story.id,retry,story.mediaUrl){mutableStateOf(false)}
+    LaunchedEffect(story.id,retry,story.mediaUrl,active,foreground,mediaReady){
+        if(active&&foreground&&!mediaReady){
+            delay(StoryViewerPolicy.LOAD_TIMEOUT_MS)
+            if(!mediaReady)mediaFailed=true
+        }
+    }
     val paused=held||focused||menu||reactions||deleteConfirm||sending||reply.isNotBlank()||!foreground||!active
-    LaunchedEffect(story.id,paused){
-        if(!paused){while(progress<1f){delay(50);progress=(progress+.01f).coerceAtMost(1f)};move(1)}
+    val pausedNow by rememberUpdatedState(paused)
+    LaunchedEffect(story.id,retry,paused,mediaReady,mediaFailed,restart){
+        if(StoryViewerPolicy.canAdvance(mediaReady,paused,mediaFailed)){
+            var last=SystemClock.elapsedRealtime()
+            while(progress<1f){
+                delay(50)
+                if(!StoryViewerPolicy.canAdvance(mediaReady,pausedNow||held||!foreground,mediaFailed))return@LaunchedEffect
+                val now=SystemClock.elapsedRealtime()
+                progress=StoryViewerPolicy.photoProgress(progress,now-last,5)
+                last=now
+            }
+            if(StoryViewerPolicy.canAdvance(mediaReady,pausedNow||held||!foreground,mediaFailed))move(1)
+        }
     }
     fun react(emoji:String){
         if(sending||!active||story.authorId==me.userId)return
@@ -116,9 +157,9 @@ fun StoryViewerScreen(stories:List<Story>,initialIndex:Int,me:UserProfile,viewMo
     }
     Box(Modifier.fillMaxSize().background(Color(0xFF131017))){
         if(!active)Column(Modifier.align(Alignment.Center).padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally){
-            if(liveState is UiState.Loading)CircularProgressIndicator(color=Color.White)
+            if(liveState is UiState.Loading&&!metadataTimedOut)CircularProgressIndicator(color=Color.White)
             else {
-                Text("Story expired or unavailable",color=Color.White)
+                Text(if(liveState is UiState.Loading)"Story is taking too long. Check your connection." else "Story expired or unavailable",color=Color.White)
                 TextButton(onClick={retry++}){Text("Retry")}
                 TextButton(onClick={scope.launch{notice=if(viewModel.socialRepo.submitReport("story",reference.id,"Could not load story").isSuccess)"Report submitted" else "Could not submit report"}}){Text("Report a problem")}
                 if(notice.isNotBlank())Text(notice,color=Color.White)
@@ -127,13 +168,22 @@ fun StoryViewerScreen(stories:List<Story>,initialIndex:Int,me:UserProfile,viewMo
             TextButton(onClick={move(1)}){Text("Next")};TextButton(onClick=onClose){Text("Close")}
         }else Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()){
             Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.Black)){
-                if(story.mediaUrl.isNotBlank())MediaImage(story.mediaUrl,story.caption,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                if(story.mediaUrl.isNotBlank())key(story.id,retry,story.mediaUrl){
+                    MediaImage(story.mediaUrl,story.caption,Modifier.fillMaxSize(),contentScale=ContentScale.Fit,
+                        onImageDimensions={_,_->if(!mediaFailed)mediaReady=true})
+                }
                 else Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF462638),Color(0xFFB33970)))))
                 StoryGestureLayer(story.id,Modifier.matchParentSize(),onHold={held=it},onGesture={gesture->
                     when(gesture){StoryGesture.PREVIOUS->move(-1);StoryGesture.NEXT->move(1);
                         StoryGesture.PREVIOUS_AUTHOR->moveAuthor(-1);StoryGesture.NEXT_AUTHOR->moveAuthor(1);
                         StoryGesture.CLOSE->onClose();else->Unit}
                 })
+                if(!mediaReady&&!mediaFailed)CircularProgressIndicator(Modifier.align(Alignment.Center),color=Color.White)
+                if(mediaFailed)Column(Modifier.align(Alignment.Center).background(Color.Black.copy(alpha=.8f),RoundedCornerShape(12.dp)).padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                    Text("Photo could not be loaded. Retry.",color=Color.White)
+                    TextButton(onClick={retry++}){Text("Retry")}
+                    TextButton(onClick={scope.launch{notice=if(viewModel.socialRepo.submitReport("story",story.id,"Could not load story media").isSuccess)"Report submitted" else "Could not submit report"}}){Text("Report a problem")}
+                }
                 if(story.caption.isNotBlank())Text(story.caption,color=Color.White,style=MaterialTheme.typography.titleLarge,
                     modifier=Modifier.align(if(story.mediaUrl.isBlank())Alignment.Center else Alignment.BottomCenter).padding(16.dp).background(Color.Black.copy(alpha=.36f),RoundedCornerShape(10.dp)).padding(12.dp))
                 Column(Modifier.align(Alignment.TopCenter).background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.7f),Color.Transparent))).padding(12.dp)){

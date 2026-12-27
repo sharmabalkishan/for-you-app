@@ -3,6 +3,7 @@ package com.example.ui.screens.stories
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.content.ContentValues
 import android.provider.MediaStore
 import androidx.annotation.OptIn
@@ -72,9 +73,12 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
     var index by rememberSaveable(ids,authors){mutableIntStateOf(order.indexOf(initialIndex.coerceIn(0,ids.lastIndex)).coerceAtLeast(0))}
     val id=orderedIds[index.coerceIn(0,orderedIds.lastIndex)]
     val context=LocalContext.current;val scope=rememberCoroutineScope();val clipboard=LocalClipboardManager.current
-    val flow=remember(id){repo.observeStory(id)}
-    var resolved by remember(id){mutableStateOf(false)};var current by remember(id){mutableStateOf<StoryV2?>(null)}
-    var url by remember(id){mutableStateOf("")};var error by remember(id){mutableStateOf("")};var retry by remember(id){mutableIntStateOf(0)}
+    var retry by remember(id){mutableIntStateOf(0)}
+    var resolved by remember(id,retry){mutableStateOf(false)}
+    var metadataTimedOut by remember(id,retry){mutableStateOf(false)}
+    var current by remember(id,retry){mutableStateOf<StoryV2?>(null)}
+    var url by remember(id,retry){mutableStateOf("")}
+    var error by remember(id,retry){mutableStateOf("")}
     var clock by remember{mutableLongStateOf(System.currentTimeMillis())};var progress by rememberSaveable(id){mutableFloatStateOf(0f)}
     var pressed by remember(id){mutableStateOf(false)};var muted by rememberSaveable{mutableStateOf(true)}
     var shareSheet by remember(id){mutableStateOf(initialShare && index==order.indexOf(initialIndex.coerceIn(0,ids.lastIndex)))}
@@ -91,33 +95,67 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
     var burst by remember(id){mutableStateOf("")}
     LaunchedEffect(burst){if(burst.isNotBlank()){delay(850);burst=""}}
     var reply by rememberSaveable(id){mutableStateOf("")};var notice by remember(id){mutableStateOf("")};var sending by remember(id){mutableStateOf(false)}
-    var playingReady by remember(id){mutableStateOf(false)}
+    var playingReady by remember(id,retry){mutableStateOf(false)}
+    var buffering by remember(id,retry){mutableStateOf(false)}
+    var viewAttempted by remember(id,retry){mutableStateOf(false)}
     val owner=LocalLifecycleOwner.current
     var foreground by remember(owner){mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
     DisposableEffect(owner){
         val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_PAUSE||event==Lifecycle.Event.ON_STOP)foreground=false else if(event==Lifecycle.Event.ON_RESUME)foreground=true}
         owner.lifecycle.addObserver(observer);onDispose{owner.lifecycle.removeObserver(observer)}
     }
-    fun move(delta:Int){val target=index+delta;if(target<0){progress=0f;restart++}else if(target>orderedIds.lastIndex)onClose() else index=target}
+    val renderedIndex=index
+    var leaving by remember(id){mutableStateOf(false)}
+    fun move(delta:Int){
+        if(!StoryViewerPolicy.isCurrent(renderedIndex,index,leaving))return
+        val target=index+delta
+        if(target<0){progress=0f;restart++}
+        else if(target>orderedIds.lastIndex){leaving=true;onClose()}else index=target
+    }
     fun moveUser(delta:Int){
+        if(!StoryViewerPolicy.isCurrent(renderedIndex,index,leaving))return
         val target=StoryViewerPolicy.authorTarget(orderedAuthors,orderedIds.size,index,delta)
-        if(target!=null)index=target else if(delta>0)onClose() else {progress=0f;restart++}
+        if(target!=null)index=target else if(delta>0){leaving=true;onClose()}else {progress=0f;restart++}
     }
     androidx.activity.compose.BackHandler{when{shareSheet->shareSheet=false;commentsSheet->commentsSheet=false;stickerSheet->stickerSheet=false;reactionsSheet->reactionsSheet=false;insights->insights=false;else->onClose()}}
-    LaunchedEffect(id,retry){resolved=false;current=repo.getStory(id);resolved=true
-        flow.collect{snapshot->current=snapshot}
+    LaunchedEffect(id,retry){
+        repo.observeViewerStory(id).collect{snapshot->current=snapshot;metadataTimedOut=false;resolved=true}
+    }
+    LaunchedEffect(id,retry,resolved,foreground){
+        if(!resolved&&foreground){
+            delay(StoryViewerPolicy.LOAD_TIMEOUT_MS)
+            if(!resolved){metadataTimedOut=true;resolved=true}
+        }
     }
     LaunchedEffect(Unit){while(true){delay(1000);clock=System.currentTimeMillis()}}
     val blocked by vm.blockedUsersState.collectAsStateWithLifecycle()
     val s=current?.takeIf{it.id==id&&it.isActive(clock)&&blocked.none{b->b.blockedUid==it.authorId}}
     LaunchedEffect(s?.id,retry){
-        url="";error="";playingReady=false
-        if(s!=null){try{url=StoryMediaClient.url(s.id)}catch(e:CancellationException){throw e}catch(e:Exception){error="Could not load media. Tap retry."}}
+        url="";error="";playingReady=false;buffering=false
+        if(s!=null){
+            try{
+                val loaded=StoryMediaClient.url(s.id)
+                if(error.isBlank()){
+                    if(loaded.isBlank())error="Media unavailable. Retry." else url=loaded
+                }
+            }catch(e:CancellationException){throw e}catch(e:Exception){if(error.isBlank())error="Could not load media. Tap retry."}
+        }
+    }
+    // Also covers the token/URL request and stuck video buffering; a late URL cannot
+    // resume a failed attempt. Retry creates fresh state and obtains a new URL.
+    val waitingForMedia=s!=null && (!playingReady||buffering) && foreground && error.isBlank()
+    LaunchedEffect(id,retry,waitingForMedia){
+        if(waitingForMedia){
+            delay(StoryViewerPolicy.LOAD_TIMEOUT_MS)
+            if((!playingReady||buffering)&&error.isBlank()){error="Media is taking too long. Retry.";playingReady=false}
+        }
     }
     val player=remember(id,url,s?.mediaType,retry) { if(s?.mediaType=="video"&&url.isNotBlank()) ExoPlayer.Builder(context).build().apply{setMediaItem(MediaItem.fromUri(url));prepare()}else null }
     DisposableEffect(player){
         val listener=object:Player.Listener{
-            override fun onPlayerError(failure:PlaybackException){error="Video could not be loaded. Retry.";playingReady=false}
+            override fun onPlayerError(failure:PlaybackException){error="Video could not be loaded. Retry.";playingReady=false;buffering=false}
+            override fun onRenderedFirstFrame(){if(error.isBlank())playingReady=true}
+            override fun onPlaybackStateChanged(state:Int){buffering=state==Player.STATE_BUFFERING}
         }
         player?.addListener(listener)
         onDispose{player?.removeListener(listener);player?.release()}
@@ -125,25 +163,42 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
     val paused=pressed||shareSheet||commentsSheet||stickerSheet||reactionsSheet||insights||highlightPicker||menu||confirmDelete||replyFocused||reply.isNotBlank()||!foreground||sending||error.isNotBlank()||s==null
     val pausedNow by rememberUpdatedState(paused)
     LaunchedEffect(player,paused,muted){player?.volume=if(muted)0f else 1f;player?.playWhenReady=!paused}
-    LaunchedEffect(player,restart){if(restart>0)player?.seekTo(0L)}
+    LaunchedEffect(restart){if(restart>0)player?.seekTo(0L)}
     LaunchedEffect(player){
         val resume=progress;var restored=false
-        if(player!=null)while(true){delay(70);if(player.playbackState==Player.STATE_READY){
-                if(!restored){restored=true;if(resume>0f&&player.duration>0)player.seekTo((player.duration*resume).toLong())}
-                playingReady=true
+        if(player!=null)while(true){
+            delay(70)
+            val state=player.playbackState
+            buffering=state==Player.STATE_BUFFERING
+            if(state==Player.STATE_READY&&!restored){
+                restored=true
+                if(resume>0f&&player.duration>0)player.seekTo((player.duration*resume.coerceIn(0f,.99f)).toLong())
             }
-            if(restored&&player.duration>0)progress=(player.currentPosition.toFloat()/player.duration).coerceIn(0f,1f)
-            if(player.playbackState==Player.STATE_ENDED && !pausedNow){move(1);break}
-            if(player.playerError!=null){error="Video playback failed. Retry.";break}
+            val advance=StoryViewerPolicy.canAdvance(playingReady,pausedNow||buffering||pressed||!foreground,error.isNotBlank())
+            if(restored&&advance)progress=StoryViewerPolicy.videoProgress(player.currentPosition,player.duration)
+            if(state==Player.STATE_ENDED&&advance){move(1);break}
+            if(player.playerError!=null){error="Video playback failed. Retry.";playingReady=false;break}
         }
     }
     LaunchedEffect(id,playingReady,s?.mediaType,paused,restart){
-        if(playingReady&&s!=null&&s.mediaType!="video"&&!paused){
-            while(progress<1f){delay(50);progress=(progress+.05f/s.durationSec.coerceAtLeast(1)).coerceAtMost(1f)}
-            move(1)
+        if(s!=null&&s.mediaType!="video"&&StoryViewerPolicy.canAdvance(playingReady,paused,error.isNotBlank())){
+            var last=SystemClock.elapsedRealtime()
+            while(progress<1f){
+                delay(50)
+                if(!StoryViewerPolicy.canAdvance(playingReady,pausedNow||pressed||!foreground,error.isNotBlank()))return@LaunchedEffect
+                val now=SystemClock.elapsedRealtime()
+                progress=StoryViewerPolicy.photoProgress(progress,now-last,s.durationSec)
+                last=now
+            }
+            if(StoryViewerPolicy.canAdvance(playingReady,pausedNow||pressed||!foreground,error.isNotBlank()))move(1)
         }
     }
-    LaunchedEffect(s?.id,playingReady){if(s!=null&&playingReady)try{repo.recordView(s,me)}catch(e:CancellationException){throw e}catch(_:Exception){notice="View will not be counted until connected."}}
+    LaunchedEffect(s?.id,playingReady,foreground,error){
+        if(s!=null&&playingReady&&foreground&&error.isBlank()&&!viewAttempted){
+            viewAttempted=true
+            try{repo.recordView(s,me)}catch(e:CancellationException){viewAttempted=false;throw e}catch(_:Exception){notice="View will not be counted until connected."}
+        }
+    }
     val friendIds by vm.feedFriendIdsState.collectAsStateWithLifecycle()
     val likedFlow=remember(id,me.userId,s?.authorId){if(s?.authorId==me.userId)flowOf<Boolean?>(false)else repo.observeLiked(id,me.userId)}
     val savedLike by likedFlow.collectAsStateWithLifecycle(initialValue=null)
@@ -183,7 +238,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
     Box(Modifier.fillMaxSize().background(Color(0xFF131017))){
         if(!resolved){CircularProgressIndicator(Modifier.align(Alignment.Center),color=Color.White)}
         else if(s==null){Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){
-            Text("Story expired or unavailable",color=Color.White)
+            Text(if(metadataTimedOut)"Story is taking too long. Check your connection." else "Story expired or unavailable",color=Color.White)
             Button(onClick={retry++}){Text("Retry")}
             orderedAuthors.getOrNull(index)?.takeIf{it.isNotBlank()}?.let{author->TextButton(onClick={onOpenProfile(author)}){Text("Open profile")}}
             TextButton(onClick={scope.launch{notice=if(vm.socialRepo.submitReport("story",id,"Could not load story").isSuccess)"Report submitted" else "Could not submit report"}}){Text("Report a problem")}
@@ -199,7 +254,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
                             resizeMode=if(s.fitMode=="cover")androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM else androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
                         }},update={it.player=player},modifier=Modifier.fillMaxSize())
                         else key(id,retry) { AsyncImage(model=ImageRequest.Builder(context).data(url).diskCachePolicy(CachePolicy.DISABLED).memoryCachePolicy(CachePolicy.DISABLED).build(),contentDescription="Story media",
-                            contentScale=if(s.fitMode=="cover")ContentScale.Crop else ContentScale.Fit,onSuccess={playingReady=true},onError={error="Photo could not be loaded"},modifier=Modifier.fillMaxSize()) }
+                            contentScale=if(s.fitMode=="cover")ContentScale.Crop else ContentScale.Fit,onSuccess={if(error.isBlank())playingReady=true},onError={error="Photo could not be loaded";playingReady=false},modifier=Modifier.fillMaxSize()) }
                     }
                     StoryGestureLayer(id,Modifier.matchParentSize(),onHold={pressed=it},onGesture={gesture->
                         when(gesture){
@@ -211,7 +266,7 @@ fun StoryViewerV2Screen(ids: List<String>, initialIndex:Int, me:UserProfile, vm:
                         }
                     })
                     if(burst.isNotBlank())Text(burst,color=Color(0xFFFF6AA2),style=MaterialTheme.typography.displayLarge,modifier=Modifier.align(Alignment.Center))
-                    if(!playingReady&&error.isBlank())CircularProgressIndicator(Modifier.align(Alignment.Center),color=Color.White)
+                    if((!playingReady||buffering)&&error.isBlank())CircularProgressIndicator(Modifier.align(Alignment.Center),color=Color.White)
                     if(error.isNotBlank())Column(Modifier.align(Alignment.Center).background(Color.Black.copy(alpha=.8f),RoundedCornerShape(12.dp)).padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally){
                         Text(error,color=Color.White);Button(onClick={retry++}){Text("Retry")}
                         TextButton(onClick={scope.launch{notice=if(vm.socialRepo.submitReport("story",id,"Could not load story media").isSuccess)"Report submitted" else "Could not submit report"}}){Text("Report a problem")}

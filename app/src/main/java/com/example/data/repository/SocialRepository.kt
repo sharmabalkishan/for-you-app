@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.tasks.await
@@ -1083,9 +1084,10 @@ class SocialRepository(
 
     // --- Stories (24h expiry) ---
 
-    fun observeLegacyStory(storyId: String): Flow<Story?> =
+    fun observeLegacyStory(storyId: String,serverConfirmedOnly:Boolean=false): Flow<Story?> =
         if (!com.example.core.PostLinks.validId(storyId)) flowOf(null)
-        else db.collection("stories").document(storyId).snapshots().map { doc ->
+        else db.collection("stories").document(storyId).snapshots(if(serverConfirmedOnly)MetadataChanges.INCLUDE else MetadataChanges.EXCLUDE)
+            .filter{!serverConfirmedOnly || (!it.metadata.isFromCache && !it.metadata.hasPendingWrites())}.map { doc ->
             try { doc.toObject(Story::class.java,DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
             catch (_: Exception) { null }
         }

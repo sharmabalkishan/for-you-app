@@ -4,6 +4,7 @@ import com.example.data.model.*
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.Source
@@ -69,6 +70,15 @@ class StoryV2Repository(private val db: FirebaseFirestore) {
     fun observeStory(id: String): Flow<StoryV2?> = if(!com.example.core.PostLinks.validId(id))flowOf(null) else stories.document(id).snapshots().map {
         if (it.exists()) it.toObject(StoryV2::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) else null
     }.catch { e -> if (e is CancellationException) throw e; emit(null) }
+
+    // Viewer metadata must be server-confirmed before requesting protected media.
+    // Metadata changes are included so identical cached/server documents still resolve loading.
+    fun observeViewerStory(id:String):Flow<StoryV2?> =
+        if(!com.example.core.PostLinks.validId(id))flowOf(null) else stories.document(id)
+            .snapshots(MetadataChanges.INCLUDE)
+            .filter{!it.metadata.isFromCache && !it.metadata.hasPendingWrites()}
+            .map{if(it.exists())it.toObject(StoryV2::class.java,DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)else null}
+            .catch{e->if(e is CancellationException)throw e;emit(null)}
     suspend fun getStory(id: String): StoryV2? = try {
         stories.document(id).get(Source.SERVER).await().toObject(StoryV2::class.java)?.takeIf { it.isActive() }
     } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
