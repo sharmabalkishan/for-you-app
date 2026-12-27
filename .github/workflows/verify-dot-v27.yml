@@ -63,11 +63,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gradle --no-daemon --no-configuration-cache :app:compileReleaseKotlin :app:testReleaseUnitTest \
+          gradle --no-daemon --no-configuration-cache :app:compileReleaseKotlin
+          gradle --no-daemon --no-configuration-cache :app:testDebugUnitTest \
             --tests 'com.example.core.ProfileEditPolicyTest' --tests 'com.example.core.PostPhotoEditPolicyTest' \
             --tests 'com.example.core.PostPhotoEditorTest' --tests 'com.example.core.FirestoreErrorPrivacyTest' \
             --tests 'com.example.core.ChatSyncPolicyTest' --tests 'com.example.core.LocationSharePolicyTest' \
-            --tests 'com.example.core.ViewedChatPolicyTest' --tests 'com.example.core.InboxNotePolicyTest' --tests 'com.example.core.InboxPolicyV20Test' \
+            --tests 'com.example.core.ViewedChatPolicyTest' --tests 'com.example.core.InboxNotePolicyTest' --tests 'com.example.data.model.InboxPolicyV20Test' \
             --tests 'com.example.core.CarouselMediaV24Test' --tests 'com.example.core.FeedAccessPolicyTest'
       - name: Assemble signed APK for local emulator only
         shell: bash
@@ -78,7 +79,8 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/foryou-apk-cert.txt"
           grep -iFxq "Signer #1 certificate SHA-256 digest: $EXPECTED_CERT" "$RUNNER_TEMP/foryou-apk-cert.txt"
           test "$(grep -c 'certificate SHA-256 digest:' "$RUNNER_TEMP/foryou-apk-cert.txt")" -eq 1
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | grep "^package: name='com.aistudio.foryou.app' versionCode='27' versionName='1.4.7-test'"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/foryou-badging.txt"
+          grep "^package: name='com.aistudio.foryou.app' versionCode='27' versionName='1.4.7-test'" "$RUNNER_TEMP/foryou-badging.txt"
       - name: Install and launch on an isolated Android emulator (offline, no real account, no voice call)
         shell: bash
         run: |
