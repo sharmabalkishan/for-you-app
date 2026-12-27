@@ -30,7 +30,7 @@ jobs:
       - run: npx firebase emulators:exec --only firestore --project demo-no-project 'node --test --test-concurrency=1 firestore.test.js firestore.compatibility.test.js'
   signed-emulator-smoke:
     if: github.ref == 'refs/heads/feat/for-you-v27-stability-and-editor'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -87,17 +87,41 @@ jobs:
           set -euo pipefail
           test -c /dev/kvm
           sudo chmod 666 /dev/kvm
+          # Release only generated CI intermediates; preserve the signed APK.
+          rm -rf app/build/intermediates app/build/tmp
+          df -h "$HOME" "$ANDROID_HOME"
+          emulator_bin="$ANDROID_HOME/emulator/emulator"
+          "$emulator_bin" -version
+          "$emulator_bin" -accel-check
+          adb start-server
           echo no | avdmanager create avd --force -n foryou_qa -k 'system-images;android-35;google_apis;x86_64'
-          "$ANDROID_HOME/emulator/emulator" -avd foryou_qa -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          "$emulator_bin" -avd foryou_qa -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu software -feature -Vulkan -memory 2048 -cores 2 -camera-back none -camera-front none > "$RUNNER_TEMP/emulator.log" 2>&1 &
           emu_pid=$!
-          trap 'kill "$emu_pid" 2>/dev/null || true' EXIT
-          timeout 240 adb wait-for-device
-          for i in $(seq 1 90); do
-            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+          cleanup() {
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "Emulator or APK smoke test failed (exit $rc)"
+              adb devices -l || true
+              tail -100 "$RUNNER_TEMP/emulator.log" || true
+            fi
+            kill "$emu_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          booted=0
+          for i in $(seq 1 120); do
+            if ! kill -0 "$emu_pid" 2>/dev/null; then echo 'Emulator process exited before boot'; exit 1; fi
+            if [ "$(timeout 5 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = 1 ]; then
+              booted=1; break
+            fi
             sleep 3
           done
-          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$booted" = 1
+          echo 'Android emulator booted successfully.'
+          export ANDROID_SERIAL=emulator-5554
           adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
           adb shell svc wifi disable
           adb shell svc data disable
           adb install -r app/build/outputs/apk/release/app-release.apk
@@ -105,14 +129,15 @@ jobs:
           adb shell pm grant com.aistudio.foryou.app android.permission.POST_NOTIFICATIONS
           adb logcat -c
           adb shell am start -W -n com.aistudio.foryou.app/com.example.MainActivity
-          for i in $(seq 1 8); do
+          for i in $(seq 1 15); do
             sleep 4
             if adb shell uiautomator dump /sdcard/foryou-ui.xml >/dev/null 2>&1 && adb shell cat /sdcard/foryou-ui.xml | grep -q 'Welcome Back'; then break; fi
           done
           test -n "$(adb shell pidof com.aistudio.foryou.app)"
           adb shell uiautomator dump /sdcard/foryou-ui.xml >/dev/null
           adb shell cat /sdcard/foryou-ui.xml | grep -q 'Welcome Back'
-          if adb logcat -d -s AndroidRuntime:E | grep -q 'Process: com.aistudio.foryou.app'; then echo 'For You launch crashed'; exit 1; fi
+          adb logcat -d -s AndroidRuntime:E > "$RUNNER_TEMP/foryou-runtime.txt"
+          if grep -q 'Process: com.aistudio.foryou.app' "$RUNNER_TEMP/foryou-runtime.txt"; then echo 'For You launch crashed'; exit 1; fi
           echo 'Permanent-signed APK installed; signed-out login UI visible offline; no voice test or production account data.'
           adb shell rm -f /sdcard/foryou-ui.xml
       - name: Remove signing materials and APK (no upload)
