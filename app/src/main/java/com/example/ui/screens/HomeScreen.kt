@@ -46,6 +46,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
@@ -175,7 +176,6 @@ fun HomeScreen(
     val followingIds by viewModel.followingIdsState.collectAsStateWithLifecycle()
     val stories by viewModel.storiesState.collectAsStateWithLifecycle()
     val storyError by viewModel.storyError.collectAsStateWithLifecycle()
-    val savedIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
     val hiddenIds by viewModel.hiddenPostIdsState.collectAsStateWithLifecycle()
     val friendships by viewModel.friendshipsState.collectAsStateWithLifecycle()
     val feedFriends by viewModel.feedFriendIdsState.collectAsStateWithLifecycle()
@@ -471,7 +471,6 @@ fun HomeScreen(
                             PostFeedCard(
                                 post = post,
                                 viewer = me,
-                                isSaved = post.id in savedIds,
                                 viewModel = viewModel,
                                 autoPlayVideo = !mediaObscured && lifecycleState == Lifecycle.State.RESUMED && primaryVideoId == post.id && (!clipsOnly||!listState.isScrollInProgress),
                                 cardModifier = if(clipsOnly) Modifier.fillParentMaxHeight() else Modifier,
@@ -654,7 +653,6 @@ private fun FeedCountAction(icon: ImageVector, label: String, count: Long, modif
 fun PostFeedCard(
     post: Post,
     viewer: UserProfile,
-    isSaved: Boolean,
     viewModel: MainViewModel,
     onPostTapped: () -> Unit,
     onOpenComments: () -> Unit,
@@ -738,22 +736,17 @@ fun PostFeedCard(
     var expandedCaption by rememberSaveable(post.id) { mutableStateOf(false) }
     LaunchedEffect(showHeart) { if (showHeart) { delay(650); showHeart = false } }
 
-    var optimisticSaved by remember(post.id) { mutableStateOf<Boolean?>(null) }
-    var saveInFlight by remember(post.id) { mutableStateOf(false) }
-    val displaySaved = optimisticSaved ?: isSaved
-    LaunchedEffect(isSaved, saveInFlight) { if (!saveInFlight && isSaved == optimisticSaved) optimisticSaved = null }
-    val performSave: () -> Unit = {
-        if (!saveInFlight) {
-            val target = !displaySaved
-            optimisticSaved = target
-            saveInFlight = true
-            scope.launch {
-                viewModel.socialRepo.toggleSavePost(post.id, !target)
-                    .onSuccess { viewModel.showToast(if (target) "Saved!" else "Removed from saved") }
-                    .onFailure { optimisticSaved = null; viewModel.showToast(it.localizedMessage ?: "Could not update saved post.") }
-                saveInFlight = false
-            }
-        }
+    val saveControl=savedPostControl(viewModel,viewer.userId,post.id)
+    val displaySaved=saveControl.saved
+    val performSave:()->Unit={
+        if(saveControl.retry)viewModel.retrySavedPosts()
+        else if(saveControl.enabled)viewModel.toggleSavedPost(post.id,viewer.userId)
+    }
+    val bookmarkLabel=when{
+        saveControl.retry->"Retry bookmark sync"
+        saveControl.busy->"Syncing bookmark…"
+        displaySaved->"Unsave Post"
+        else->"Save Post"
     }
 
     val performLike: () -> Unit = {
@@ -839,7 +832,8 @@ fun PostFeedCard(
                         containerColor = Color.White
                     ) {
                         DropdownMenuItem(
-                            text = { Text(if (displaySaved) "Unsave Post" else "Save Post") },
+                            text = { Text(bookmarkLabel) },
+                            enabled = saveControl.enabled,
                             onClick = {
                                 menuExpanded = false
                                 performSave()
@@ -1016,10 +1010,11 @@ fun PostFeedCard(
                     onClick = performRepost)
                 FeedCountAction(Icons.AutoMirrored.Filled.Send, "Send post", post.shareCount,
                     Modifier.weight(1f), enabled = post.audience != "private", onClick = onShare)
-                IconButton(onClick = performSave, enabled = !saveInFlight, modifier = Modifier.size(44.dp)) {
-                    Icon(if (displaySaved) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                        if (displaySaved) "Remove bookmark" else "Save post",
-                        tint = if (displaySaved) SoftLoveDeepPink else SoftLoveDarkText, modifier = Modifier.size(24.dp))
+                IconButton(onClick = performSave, enabled = saveControl.enabled, modifier = Modifier.size(44.dp)) {
+                    Icon(if(saveControl.retry) Icons.Filled.Refresh else if(displaySaved) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                        bookmarkLabel,
+                        tint = if(displaySaved) SoftLoveDeepPink else if(saveControl.busy) SoftLoveSecondaryText else SoftLoveDarkText,
+                        modifier = Modifier.size(24.dp))
                 }
             }
 

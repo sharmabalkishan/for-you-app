@@ -1733,3 +1733,37 @@ test("V25 successful atomic publish cannot be reset; only post deletion unlocks 
   await assertSucceeds(old.set({authorId:ALICE,state:"draft",createdAt:ts}));
   await assertSucceeds(old.delete());
 });
+
+
+test("Private bookmark absolute transitions are idempotent and never overwrite an existing marker", async () => {
+  const assert = require("node:assert/strict");
+  const owner = testEnv.authenticatedContext(BOB).firestore();
+  const other = testEnv.authenticatedContext(ALICE).firestore();
+  const postId = "bookmark_v28";
+  const path = "users/" + BOB + "/savedPosts/" + postId;
+  const marker = owner.doc(path);
+  const now = pastTs();
+  const setTarget = (desired) => owner.runTransaction(async tx => {
+    const prior = await tx.get(marker);
+    if (prior.exists === desired) return;
+    if (desired) tx.set(marker, {postId, createdAt: now});
+    else tx.delete(marker);
+  });
+
+  await assertSucceeds(setTarget(false));
+  await assertSucceeds(setTarget(true));
+  const first = await assertSucceeds(marker.get());
+  assert.equal(first.exists, true);
+  await assertSucceeds(setTarget(true));
+  const repeated = await assertSucceeds(marker.get());
+  assert.equal(repeated.data().createdAt.toMillis(), first.data().createdAt.toMillis());
+  // Existing rules deliberately disallow overwriting a bookmarked marker.
+  await assertFails(marker.set({postId, createdAt: new Date(now.getTime() + 1000)}));
+  await assertFails(other.doc(path).get());
+  await assertFails(other.collection("users/" + BOB + "/savedPosts").get());
+  await assertFails(other.doc(path).delete());
+  await assertSucceeds(setTarget(false));
+  await assertSucceeds(setTarget(false));
+  assert.equal((await assertSucceeds(marker.get())).exists, false);
+  await assertFails(other.doc(path).set({postId, createdAt: now}));
+});

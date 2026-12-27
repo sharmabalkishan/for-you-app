@@ -967,6 +967,12 @@ class SocialRepository(
             .snapshots()
             .map { snap -> snap.documents.map { it.id }.toSet() }
 
+    /** Only a server-confirmed snapshot may authorize a bookmark change. */
+    fun observeConfirmedSavedPostIds(userId:String):Flow<Set<String>?> =
+        db.collection("users").document(userId).collection("savedPosts").snapshots(MetadataChanges.INCLUDE)
+            .map { snap -> if(snap.metadata.isFromCache||snap.metadata.hasPendingWrites())null else snap.documents.map{it.id}.toSet() }
+            .catch { if(it is CancellationException)throw it;android.util.Log.w("SocialRepository","Could not sync saved posts",it);emit(null) }
+
     // Listen to the user's like document for each accessible post. This works with
     // legacy nested likes, without a collection-group index or new database schema.
     fun observeLikedPostIds(userId: String, postIds: Set<String>): Flow<Set<String>> {
@@ -1031,19 +1037,34 @@ class SocialRepository(
             .snapshots()
             .map { snap -> snap.documents.map { it.id }.toSet() }
 
-    suspend fun toggleSavePost(postId: String, currentlySaved: Boolean): Result<Unit> {
-        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+    /** Absolute, idempotent target; the existing rules allow create/delete, not overwrite. */
+    suspend fun setSavedPost(userId:String,postId:String,desired:Boolean):Result<Unit> {
+        val uid = try {
+            require(requireUserId()==userId){"Account changed. Sign in again."}
+            require(com.example.core.PostLinks.validId(postId)){"Invalid post."}
+            userId
+        } catch (e: Exception) { return Result.failure(e) }
         return try {
-            val ref = db.collection("users").document(uid).collection("savedPosts").document(postId)
-            if (currentlySaved) ref.delete().await()
-            else ref.set(mapOf("postId" to postId, "createdAt" to FieldValue.serverTimestamp())).await()
+            val ref=db.collection("users").document(uid).collection("savedPosts").document(postId)
+            db.runTransaction { tx ->
+                val exists=tx.get(ref).exists()
+                if(com.example.core.SavedPostPolicy.needsWrite(exists,desired)){
+                    if(desired)tx.set(ref,mapOf("postId" to postId,"createdAt" to FieldValue.serverTimestamp()))
+                    else tx.delete(ref)
+                }
+                Unit
+            }.await()
             Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, "users/$uid/savedPosts/$postId")
+        } catch(e:CancellationException){throw e}
+        catch(e:Exception){
+            handleFirestoreError(e,OperationType.WRITE,"users/$uid/savedPosts/$postId")
             Result.failure(e)
         }
+    }
+
+    suspend fun toggleSavePost(postId:String,currentlySaved:Boolean):Result<Unit> {
+        val uid=try{requireUserId()}catch(e:Exception){return Result.failure(e)}
+        return setSavedPost(uid,postId,!currentlySaved)
     }
 
     suspend fun hidePost(postId: String): Result<Unit> {

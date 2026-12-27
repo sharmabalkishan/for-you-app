@@ -45,7 +45,6 @@ fun PostDetailScreen(postId: String, me: UserProfile, viewModel: MainViewModel, 
     val state by source.collectAsStateWithLifecycle(initialValue = UiState.Loading)
     val feedFriends by viewModel.feedFriendIdsState.collectAsStateWithLifecycle()
     val blocked by viewModel.blockedUsersState.collectAsStateWithLifecycle()
-    val saved by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
     val directory by viewModel.directoryState.collectAsStateWithLifecycle()
     val following by viewModel.followingIdsState.collectAsStateWithLifecycle()
     val stories by viewModel.storiesState.collectAsStateWithLifecycle()
@@ -85,7 +84,7 @@ fun PostDetailScreen(postId: String, me: UserProfile, viewModel: MainViewModel, 
                 val activeLegacy = stories.filter { it.expiresAtMillis > System.currentTimeMillis() &&
                     it.authorId !in blocked.map { b -> b.blockedUid } &&
                     (it.authorId == me.userId || it.audience == "public" || (it.audience == "friends" && it.authorId in feedFriends)) }
-                PostFeedCard(post, me, post.id in saved, viewModel,
+                PostFeedCard(post, me, viewModel,
                     onPostTapped = {}, onOpenComments = { comments = true },
                     onOpenProfile = { onOpenProfile(post.authorId) },
                     onCopyLink = {

@@ -48,6 +48,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,6 +64,8 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.MediaUtils
+import com.example.core.SavedPostPolicy
+import com.example.core.SavedPostPhase
 import com.example.core.VoiceGreetingManager
 import com.example.data.model.Post
 import com.example.data.model.UiState
@@ -78,6 +81,7 @@ import com.example.ui.theme.SoftLoveDeepPink
 import com.example.ui.theme.SoftLoveLightPink
 import com.example.ui.theme.SoftLoveSecondaryText
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 
 @Composable
 fun EditProfileScreen(
@@ -226,13 +230,22 @@ fun SettingsScreen(
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val blockedUsers by viewModel.blockedUsersState.collectAsStateWithLifecycle()
     val feedState by viewModel.feedPostsState.collectAsStateWithLifecycle()
-    val savedPostIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
+    val savedRead by viewModel.savedPostReadState.collectAsStateWithLifecycle()
+    val savedActions by viewModel.savedPostActions.collectAsStateWithLifecycle()
+    val savedRetrying by viewModel.savedRetrying.collectAsStateWithLifecycle()
+    val savedPostIds=SavedPostPolicy.displayIds(savedRead,savedActions)
+    val savedNeedsRetry=savedActions.values.any{it.phase==SavedPostPhase.RETRY}
+    var savedTimedOut by remember(viewModel,me.userId,savedRead.generation){mutableStateOf(false)}
+    LaunchedEffect(savedRead.ids,savedRead.generation){
+        savedTimedOut=false
+        if(savedRead.ids==null){delay(SavedPostPolicy.READ_TIMEOUT_MS);savedTimedOut=true}
+    }
     val likedPostIds by viewModel.likedPostIdsState.collectAsStateWithLifecycle()
     val friendIds by viewModel.feedFriendIdsState.collectAsStateWithLifecycle()
     val availablePosts = (feedState as? UiState.Success)?.data.orEmpty().filter {
         com.example.core.PostAccessPolicy.accessible(it, me.userId, friendIds, blockedUsers.map { b -> b.blockedUid }.toSet())
     }
-    val savedPosts = availablePosts.filter { it.id in savedPostIds }
+    val savedPosts = availablePosts.filter { it.id in savedPostIds.orEmpty() }
     val likedPosts = availablePosts.filter { it.id in likedPostIds }
 
     var page by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf("")}
@@ -243,9 +256,29 @@ fun SettingsScreen(
             when(page){
                 "saved","liked"->{
                     val list=if(page=="saved")savedPosts else likedPosts
-                    if(list.isEmpty())Text("No posts yet",Modifier.padding(20.dp))
-                    androidx.compose.foundation.lazy.grid.LazyVerticalGrid(columns=androidx.compose.foundation.lazy.grid.GridCells.Fixed(3),contentPadding=androidx.compose.foundation.layout.PaddingValues(6.dp),horizontalArrangement=Arrangement.spacedBy(3.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
-                        items(list.size){i->ProfileMediaTile(list[i]){onOpenPost(list[i].id)}}
+                    if(page=="saved"){
+                        if(savedRetrying||savedPostIds==null){
+                            Text(if(!savedRetrying&&savedTimedOut)"Could not sync saved posts." else "Syncing saved posts…",Modifier.padding(20.dp))
+                            if(!savedRetrying&&savedTimedOut)TextButton(onClick=viewModel::retrySavedPosts){Text("Retry")}
+                        }else{
+                            if(savedNeedsRetry)TextButton(onClick=viewModel::retrySavedPosts){Text("Bookmark update unconfirmed · Retry sync")}
+                            when{
+                                savedPostIds.isEmpty()->Text("No saved posts yet",Modifier.padding(20.dp))
+                                feedState is UiState.Loading->Text("Loading saved media…",Modifier.padding(20.dp))
+                                feedState is UiState.Error->{
+                                    Text("Could not load saved media.",Modifier.padding(20.dp))
+                                    TextButton(onClick=viewModel::retrySocial){Text("Retry")}
+                                }
+                                list.isEmpty()->Text("Saved posts are deleted or no longer accessible.",Modifier.padding(20.dp))
+                                list.size<savedPostIds.size->Text("Some saved posts are unavailable.",Modifier.padding(12.dp))
+                                else->Unit
+                            }
+                        }
+                    }else if(list.isEmpty())Text("No posts yet",Modifier.padding(20.dp))
+                    if(list.isNotEmpty()&&(page!="saved"||(!savedRetrying&&savedPostIds!=null))){
+                        androidx.compose.foundation.lazy.grid.LazyVerticalGrid(columns=androidx.compose.foundation.lazy.grid.GridCells.Fixed(3),contentPadding=androidx.compose.foundation.layout.PaddingValues(6.dp),horizontalArrangement=Arrangement.spacedBy(3.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                            items(list.size){i->ProfileMediaTile(list[i]){onOpenPost(list[i].id)}}
+                        }
                     }
                 }
                 "archive"->StoryArchiveContent(viewModel.storyV2Repo,me.userId)
@@ -309,7 +342,7 @@ fun SettingsScreen(
                         Text("Saved Posts", color = SoftLoveDarkText, fontWeight = FontWeight.Medium)
                         Text("Posts and Shayari you bookmarked", color = SoftLoveSecondaryText, style = MaterialTheme.typography.bodySmall)
                     }
-                    Text(savedPostIds.size.toString(), color = SoftLoveDeepPink, fontWeight = FontWeight.SemiBold)
+                    Text(if(savedRetrying)"—" else savedPostIds?.size?.toString()?:"—", color = SoftLoveDeepPink, fontWeight = FontWeight.SemiBold)
                 }
                 HorizontalDivider(color = SoftLoveBorder)
                 Row(

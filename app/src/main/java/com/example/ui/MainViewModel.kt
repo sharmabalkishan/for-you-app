@@ -12,6 +12,10 @@ import com.example.core.PostLikeRead
 import com.example.core.PostLikeAction
 import com.example.core.PostLikePhase
 import com.example.core.PostLikePolicy
+import com.example.core.SavedPostRead
+import com.example.core.SavedPostAction
+import com.example.core.SavedPostPhase
+import com.example.core.SavedPostPolicy
 import com.example.data.model.AppNotification
 import com.example.data.model.BlockedUser
 import com.example.data.model.ChatThread
@@ -45,6 +49,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.stateIn
@@ -188,8 +193,84 @@ class MainViewModel(
                 }
         }.toSafeStateFlow("Stories", emptyList())
 
-    val savedPostIdsState: StateFlow<Set<String>> =
-        refreshGeneration.flatMapLatest { socialRepo.observeSavedPostIds(currentUserId) }.toSafeStateFlow("SavedPosts", emptySet())
+    // One private bookmark listener for Feed, Clips, post detail, Shayari and Settings.
+    private val savedRetryGeneration=MutableStateFlow(0)
+    private fun savedGeneration():Long=refreshGeneration.value.toLong()+savedRetryGeneration.value.toLong()
+    private val _savedPostActions=MutableStateFlow<Map<String,SavedPostAction>>(emptyMap())
+    val savedPostActions=_savedPostActions.asStateFlow()
+    private val _savedRetrying=MutableStateFlow(false)
+    val savedRetrying=_savedRetrying.asStateFlow()
+    private fun setSavedAction(id:String,action:SavedPostAction?){
+        _savedPostActions.value=if(action==null)_savedPostActions.value-id else _savedPostActions.value+(id to action)
+    }
+    val savedPostReadState:StateFlow<SavedPostRead> =
+        combine(refreshGeneration,savedRetryGeneration){home,retry->home.toLong()+retry.toLong()}
+            .distinctUntilChanged().flatMapLatest{generation->
+                socialRepo.observeConfirmedSavedPostIds(currentUserId).map{SavedPostRead(it,generation)}
+                    .onStart{emit(SavedPostRead(null,generation))}
+            }.onEach{read->
+                if(read.ids!=null&&read.generation==savedGeneration()){
+                    _savedPostActions.value=_savedPostActions.value.filterNot{(id,action)->
+                        action.phase==SavedPostPhase.RETRY&&SavedPostPolicy.acknowledged(read,id,action)
+                    }
+                }
+            }.stateIn(viewModelScope,SharingStarted.WhileSubscribed(5_000L,replayExpirationMillis=0L),SavedPostRead(null,0L))
+    // Compatibility projection; actual controls must use the nullable confirmed read.
+    val savedPostIdsState:StateFlow<Set<String>> =
+        combine(savedPostReadState,savedPostActions){read,actions->SavedPostPolicy.displayIds(read,actions).orEmpty()}
+            .stateIn(viewModelScope,SharingStarted.WhileSubscribed(5_000L,replayExpirationMillis=0L),emptySet())
+
+    fun retrySavedPosts(){
+        if(_savedRetrying.value)return
+        _savedRetrying.value=true
+        val generation=savedGeneration()+1L
+        // Retry reads only. Never repeat a write with an unknown outcome.
+        _savedPostActions.value=_savedPostActions.value.mapValues{(_,action)->
+            if(action.phase==SavedPostPhase.RETRY)SavedPostAction(null,generation,SavedPostPhase.RETRY)else action
+        }
+        savedRetryGeneration.value+=1
+        viewModelScope.launch{
+            try{
+                val confirmed=withTimeoutOrNull(SavedPostPolicy.READ_TIMEOUT_MS){
+                    savedPostReadState.filter{it.ids!=null&&it.generation>=generation}.first()
+                }
+                if(confirmed==null)showToast("Could not sync saved posts. Retry when connected.")
+            }finally{_savedRetrying.value=false}
+        }
+    }
+
+    fun toggleSavedPost(postId:String,viewerId:String){
+        if(viewerId!=currentUserId||_savedRetrying.value)return
+        val action=_savedPostActions.value[postId]
+        if(action!=null){if(action.phase==SavedPostPhase.RETRY)retrySavedPosts();return}
+        val read=savedPostReadState.value
+        if(read.generation!=savedGeneration()||read.ids==null){retrySavedPosts();return}
+        val desired=SavedPostPolicy.desired(read,postId)?:return
+        val writing=SavedPostAction(desired,read.generation,SavedPostPhase.WRITING)
+        setSavedAction(postId,writing)
+        viewModelScope.launch{
+            val result=withTimeoutOrNull(SavedPostPolicy.WRITE_TIMEOUT_MS){
+                socialRepo.setSavedPost(currentUserId,postId,desired)
+            }
+            if(result?.isSuccess!=true){
+                setSavedAction(postId,SavedPostAction(null,savedGeneration()+1L,SavedPostPhase.RETRY))
+                showToast("Could not confirm bookmark. Tap Retry to sync.")
+                return@launch
+            }
+            val confirming=writing.copy(phase=SavedPostPhase.CONFIRMING)
+            setSavedAction(postId,confirming)
+            val acknowledged=withTimeoutOrNull(SavedPostPolicy.READ_TIMEOUT_MS){
+                savedPostReadState.filter{SavedPostPolicy.acknowledged(it,postId,confirming)}.first()
+            }
+            if(acknowledged!=null){
+                setSavedAction(postId,null)
+                showToast(if(desired)"Saved!" else "Removed from saved")
+            }else{
+                setSavedAction(postId,confirming.copy(phase=SavedPostPhase.RETRY))
+                showToast("Bookmark update sent. Tap Retry to sync.")
+            }
+        }
+    }
 
     val profileRepo = com.example.data.repository.ProfileRepository(socialRepo.firestoreDb)
     val followRepo = com.example.data.repository.FollowRepository(socialRepo.firestoreDb)

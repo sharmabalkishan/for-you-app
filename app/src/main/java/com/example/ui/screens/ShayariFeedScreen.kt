@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
@@ -109,7 +110,6 @@ fun ShayariFeedScreen(
     val scope = rememberCoroutineScope()
 
     val postsState by viewModel.feedPostsState.collectAsStateWithLifecycle()
-    val savedIds by viewModel.savedPostIdsState.collectAsStateWithLifecycle()
     val hiddenIds by viewModel.hiddenPostIdsState.collectAsStateWithLifecycle()
     val blockedUsers by viewModel.blockedUsersState.collectAsStateWithLifecycle()
     val blockedUids = remember(blockedUsers) { blockedUsers.map { it.blockedUid }.toSet() }
@@ -302,7 +302,6 @@ fun ShayariFeedScreen(
                                 ShayariCard(
                                     post = post,
                                     viewer = me,
-                                    isSaved = post.id in savedIds,
                                     viewModel = viewModel,
                                     onOpenComments = { commentTargetPost = post },
                                     onOpenProfile = {
@@ -400,7 +399,6 @@ fun ShayariFeedScreen(
 private fun ShayariCard(
     post: Post,
     viewer: UserProfile,
-    isSaved: Boolean,
     viewModel: MainViewModel,
     onOpenComments: () -> Unit,
     onOpenProfile: () -> Unit,
@@ -411,6 +409,17 @@ private fun ShayariCard(
     onOpenMedia:()->Unit
 ) {
     val scope = rememberCoroutineScope()
+    val saveControl=savedPostControl(viewModel,viewer.userId,post.id)
+    val performSave:()->Unit={
+        if(saveControl.retry)viewModel.retrySavedPosts()
+        else if(saveControl.enabled)viewModel.toggleSavedPost(post.id,viewer.userId)
+    }
+    val bookmarkLabel=when{
+        saveControl.retry->"Retry bookmark sync"
+        saveControl.busy->"Syncing bookmark…"
+        saveControl.saved->"Unsave Shayari"
+        else->"Save Shayari"
+    }
     val likesFlow = remember(post.id) { viewModel.socialRepo.observePostLikes(post.id) }
     val likedBy by likesFlow.collectAsStateWithLifecycle(initialValue = emptySet())
     val serverLiked = viewer.userId in likedBy
@@ -515,14 +524,9 @@ private fun ShayariCard(
                         containerColor = Color.White
                     ) {
                         DropdownMenuItem(
-                            text = { Text(if (isSaved) "Unsave Shayari" else "Save Shayari") },
-                            onClick = {
-                                menuExpanded = false
-                                scope.launch {
-                                    viewModel.socialRepo.toggleSavePost(post.id, isSaved)
-                                    viewModel.showToast(if (isSaved) "Removed from saved" else "Shayari saved!")
-                                }
-                            }
+                            text = { Text(bookmarkLabel) },
+                            enabled=saveControl.enabled,
+                            onClick = {menuExpanded=false;performSave()}
                         )
                         DropdownMenuItem(
                             text = { Text("Copy Shayari") },
@@ -650,17 +654,12 @@ private fun ShayariCard(
                     )
                 }
                 Spacer(modifier = Modifier.weight(1f))
-                IconButton(onClick = {
-                    scope.launch {
-                        viewModel.socialRepo.toggleSavePost(post.id, isSaved)
-                        viewModel.showToast(if (isSaved) "Removed from saved" else "Shayari saved!")
-                    }
-                }) {
+                IconButton(onClick=performSave,enabled=saveControl.enabled) {
                     Icon(
-                        imageVector = if (isSaved) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                        contentDescription = "Save Shayari",
-                        tint = if (isSaved) SoftLoveDeepPink else SoftLoveDarkText,
-                        modifier = Modifier.size(23.dp)
+                        imageVector=if(saveControl.retry)Icons.Filled.Refresh else if(saveControl.saved)Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                        contentDescription=bookmarkLabel,
+                        tint=if(saveControl.saved)SoftLoveDeepPink else if(saveControl.busy)SoftLoveSecondaryText else SoftLoveDarkText,
+                        modifier=Modifier.size(23.dp)
                     )
                 }
             }
