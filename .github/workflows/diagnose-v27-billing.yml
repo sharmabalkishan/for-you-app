@@ -1,0 +1,45 @@
+name: V27 read-only billing access diagnostic
+on:
+  push:
+    branches: [ops/for-you-v27-backend]
+    paths: ['.github/workflows/diagnose-v27-billing.yml']
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Read billing access diagnostic only
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ACCESS_TOKEN="$(gcloud auth print-access-token)"
+          echo "::add-mask::$ACCESS_TOKEN"
+          node --input-type=module <<'JS'
+          const root="https://cloudbilling.googleapis.com/v1/projects/for-you-f6027/billingInfo";
+          const headers={Authorization:"Bearer "+process.env.ACCESS_TOKEN};
+          const r=await fetch(root,{headers});
+          const d=await r.json();
+          console.log("Billing HTTP:",r.status);
+          if(r.ok){console.log("Billing enabled:",d.billingEnabled===true?"true":d.billingEnabled===false?"false":"unknown");}
+          else{
+            console.log("API status:",String(d.error?.status??"unknown").replace(/[^A-Z_]/g,""));
+            for(const detail of d.error?.details??[]){
+              if(detail.reason)console.log("Error reason:",String(detail.reason).replace(/[^A-Z0-9_]/g,""));
+              if(detail.metadata?.service)console.log("Service:",String(detail.metadata.service).replace(/[^a-z0-9.]/g,""));
+              if(detail.metadata?.permission)console.log("Permission:",String(detail.metadata.permission).replace(/[^a-zA-Z0-9.]/g,""));
+            }
+          }
+          const p=await fetch("https://cloudresourcemanager.googleapis.com/v1/projects/for-you-f6027:testIamPermissions",{method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({permissions:["resourcemanager.projects.get"]})});
+          const data=await p.json();
+          console.log("Project get permission check HTTP:",p.status);
+          if(p.ok)console.log("Project get granted:",(data.permissions??[]).includes("resourcemanager.projects.get"));
+          else for(const detail of data.error?.details??[]) if(detail.reason)console.log("Permission check reason:",String(detail.reason).replace(/[^A-Z0-9_]/g,""));
+          JS
+          unset ACCESS_TOKEN
