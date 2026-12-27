@@ -1,0 +1,30 @@
+name: V27 live relay authentication smoke
+on:
+  push:
+    branches: [ops/for-you-v27-backend]
+    paths: ['.github/workflows/verify-v27-live-relay.yml']
+permissions:
+  contents: read
+jobs:
+  negative-auth:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check public endpoint refuses unauthenticated and invalid requests
+        shell: bash
+        run: |
+          set -euo pipefail
+          url='https://jazewxhaendzxqqnnxyb.supabase.co/functions/v1/story-media-v2'
+          probe() {
+            local expected="$1" label="$2"
+            shift 2
+            local result
+            result="$(curl -sS --max-time 25 --retry 2 --retry-delay 1 -o /tmp/response.json -w '%{http_code}' "$@")"
+            echo "$label: HTTP $result (expected $expected)"
+            test "$result" = "$expected"
+            python3 -c 'import json; x=json.load(open("/tmp/response.json")); assert x["error"] in ("authentication","method")'
+          }
+          probe 405 wrong-method "$url"
+          probe 401 missing-token -X POST "$url?action=read&id=smoke-test"
+          probe 401 invalid-token -X POST -H 'Authorization: Bearer invalid-test-token' "$url?action=read&id=smoke-test"
+          probe 401 cleanup-without-auth -X POST "$url?action=cleanup"
