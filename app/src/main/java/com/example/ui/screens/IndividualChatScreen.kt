@@ -170,6 +170,7 @@ fun IndividualChatScreen(
     }
     val chatState by chatFlow.collectAsStateWithLifecycle(initialValue = UiState.Loading)
     val chat = (chatState as? UiState.Success)?.data
+    val inboxView by viewModel.inboxViewState.collectAsStateWithLifecycle()
     val incomingCallRoute = acceptCallId.isNotBlank() || viewModel.incomingCallsState.value.any {
         it.chatId==chatId && it.receiverId==me.userId && it.status=="ringing"
     }
@@ -189,20 +190,23 @@ fun IndividualChatScreen(
     // A dedicated incoming-call route is deliberately left unchanged.
     if(incomingRequest!=null&&acceptCallId.isBlank()){
         val entries by viewModel.directoryState.collectAsStateWithLifecycle()
-        val preferences by viewModel.inboxPreferencesState.collectAsStateWithLifecycle()
         val pending by viewModel.inboxPendingState.collectAsStateWithLifecycle()
-        val pref=preferences[chatId]?:com.example.data.model.InboxPreference(id=chatId)
+        val pref=inboxView.preferences?.get(chatId)?:com.example.data.model.InboxPreference(id=chatId)
         var working by remember(chatId){mutableStateOf(false)}
         var confirmDecline by remember(chatId){mutableStateOf(false)}
         com.example.ui.screens.inbox.InboxRequestPreview(incomingRequest,entries.firstOrNull{it.userId==otherUid},me.userId,viewModel.chatRepo,
-            pref.declinedRequest,working||chatId in pending,onBack=onBack,onAccept={
-                if(!working){working=true;scope.launch{try{viewModel.chatRepo.acceptMessageRequest(chatId).onFailure{viewModel.showToast("Could not accept request. Retry.")}}finally{working=false}}}
+            pref.declinedRequest,working||chatId in pending||!inboxView.fresh,onBack=onBack,onAccept={
+                if(!working&&inboxView.fresh){working=true;scope.launch{try{
+                    val result=kotlinx.coroutines.withTimeoutOrNull(com.example.data.model.InboxSyncPolicy.WRITE_TIMEOUT_MS){viewModel.chatRepo.acceptMessageRequest(chatId)}
+                    if(result?.isSuccess!=true){viewModel.showToast("Request acceptance not confirmed. Sync inbox.");viewModel.refreshInbox()}
+                }finally{working=false}}}
             },onDecline={confirmDecline=true},onRestore={viewModel.changeInboxPreference(chatId,pref.copy(declinedRequest=false),mapOf("declinedRequest" to false))},
-            onBlock={if(!working){working=true;scope.launch{try{viewModel.socialRepo.blockUser(otherUid,entries.firstOrNull{it.userId==otherUid}?.fullName.orEmpty())
-                .onSuccess{onBack()}.onFailure{viewModel.showToast("Block failed")}}finally{working=false}}}})
+            onBlock={if(!working&&inboxView.fresh){working=true;scope.launch{try{viewModel.socialRepo.blockUser(otherUid,entries.firstOrNull{it.userId==otherUid}?.fullName.orEmpty())
+                .onSuccess{onBack()}.onFailure{viewModel.showToast("Block failed")}}finally{working=false}}}},
+            syncReady=inboxView.fresh,onSyncRetry=viewModel::refreshInbox)
         if(confirmDecline)AlertDialog(onDismissRequest={confirmDecline=false},title={Text("Decline message request?")},
             text={Text("Existing messages are kept. New pending messages will be stopped until you restore or accept.")},
-            confirmButton={TextButton(onClick={confirmDecline=false;viewModel.changeInboxPreference(chatId,pref.copy(declinedRequest=true,markedUnread=false),mapOf("declinedRequest" to true,"markedUnread" to false))}){Text("Decline")}},
+            confirmButton={TextButton(enabled=inboxView.fresh&&chatId !in pending,onClick={confirmDecline=false;viewModel.changeInboxPreference(chatId,pref.copy(declinedRequest=true,markedUnread=false),mapOf("declinedRequest" to true,"markedUnread" to false))}){Text("Decline")}},
             dismissButton={TextButton(onClick={confirmDecline=false}){Text("Cancel")}})
         return
     }
@@ -532,8 +536,10 @@ fun IndividualChatScreen(
     val newestMessageAt=messages.lastOrNull()?.createdAt
     val hasCurrentPreview=latestTypedAt==null||(newestMessageAt!=null&&newestMessageAt>=latestTypedAt)
     val canMarkRead=chat!=null&&incomingRequest==null&&!isOtherBlocked&&inboxLifecycleState==androidx.lifecycle.Lifecycle.State.RESUMED&&hasCurrentPreview
+    LaunchedEffect(chatId,canMarkRead,inboxView.fresh){
+        if(canMarkRead&&inboxView.fresh)viewModel.clearManualUnread(chatId)
+    }
     LaunchedEffect(chat?.id,chat?.updatedAt,chat?.unreadBy,chat?.unreadCounts,messages.lastOrNull()?.id,canMarkRead) {
-        if(canMarkRead)viewModel.clearManualUnread(chatId)
         if(canMarkRead&&messages.isNotEmpty()){
             chat?.let { viewModel.chatRepo.markChatRead(it, shareReadReceipt = me.showReadReceipts) }
         }

@@ -1893,3 +1893,33 @@ test("Repost absolute transactions preserve paired counters, legacy markers and 
   await assertSucceeds(bob.collection("users/"+BOB+"/reposts").get());
   assert.equal(await count(),2);
 });
+
+test("Inbox preference merge transaction preserves private fields and request unread count",async()=>{
+  const assert=require("node:assert/strict");
+  const a=testEnv.authenticatedContext(ALICE).firestore(),b=testEnv.authenticatedContext(BOB).firestore();
+  const id=[ALICE,BOB].sort().join("_");
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const ts=(firebase.default||firebase).firestore.FieldValue.serverTimestamp();
+  const chat=a.doc("chats/"+id),recipientChat=b.doc("chats/"+id),pref=b.doc("users/"+BOB+"/inboxPreferences/"+id);
+  await assertSucceeds(chat.set({participantUids:[ALICE,BOB],theme:"Soft Love",status:"request",requestedBy:ALICE,
+    lastMessage:"",lastSenderId:"",createdAt:ts,updatedAt:ts}));
+  const send=a.batch();
+  send.set(chat.collection("messages").doc("inbox_merge"),{senderId:ALICE,receiverId:BOB,participantUids:[ALICE,BOB],type:"text",text:"Hi",createdAt:ts});
+  send.update(chat,{lastMessage:"Hi",lastMessageType:"text",lastMessageTypeAt:ts,lastSenderId:ALICE,unreadBy:[BOB],unreadCounts:{[BOB]:1},updatedAt:ts});
+  await assertSucceeds(send.commit());
+  await assertSucceeds(pref.set({pinned:true,general:true,markedUnread:true}));
+  const merge=fields=>b.runTransaction(async tx=>{
+    const doc=await tx.get(recipientChat);
+    assert.equal(doc.data().status,"request");
+    tx.set(pref,fields,{merge:true});
+  });
+  await assertSucceeds(merge({declinedRequest:true,markedUnread:false}));
+  let data=(await pref.get()).data();
+  assert.equal(data.pinned,true);assert.equal(data.general,true);assert.equal(data.markedUnread,false);assert.equal(data.declinedRequest,true);
+  await assertFails(a.doc(pref.path).get());
+  await assertSucceeds(merge({declinedRequest:false}));
+  await assertSucceeds(merge({hiddenAt:ts}));
+  data=(await pref.get()).data();
+  assert.equal(data.declinedRequest,false);assert.equal(data.pinned,true);assert.equal(data.general,true);assert.ok(data.hiddenAt);
+  assert.equal((await recipientChat.get()).data().unreadCounts[BOB],1);
+});

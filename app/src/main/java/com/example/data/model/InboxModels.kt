@@ -82,3 +82,51 @@ object InboxPolicy {
         return Counts(primary,general,requests,requestUnread)
     }
 }
+
+/** A cache or local pending write is useful for compatibility, not an authoritative inbox read. */
+data class InboxSourceSnapshot<T>(val value:T,val confirmed:Boolean)
+data class InboxSourceEvent<T>(val generation:Int,val snapshot:InboxSourceSnapshot<T>?=null,val failed:Boolean=false)
+data class InboxSourceRead<T>(val latest:T?=null,val verified:T?=null,val generation:Int=0,val fresh:Boolean=false,val failed:Boolean=false){
+    fun reduce(event:InboxSourceEvent<T>):InboxSourceRead<T>{
+        if(event.generation<generation)return this
+        val snap=event.snapshot
+        return InboxSourceRead(snap?.value?:latest,if(snap!=null&&snap.confirmed)snap.value else verified,
+            event.generation,snap?.confirmed==true,event.failed)
+    }
+}
+data class InboxPreferenceAction(val desired:InboxPreference,val fields:Set<String>,val previousHiddenAt:Timestamp?,val generation:Int){
+    fun project(base:InboxPreference):InboxPreference=base.copy(
+        pinned=if("pinned" in fields)desired.pinned else base.pinned,
+        general=if("general" in fields)desired.general else base.general,
+        markedUnread=if("markedUnread" in fields)desired.markedUnread else base.markedUnread,
+        hiddenAt=if("hiddenAt" in fields)desired.hiddenAt else base.hiddenAt,
+        declinedRequest=if("declinedRequest" in fields)desired.declinedRequest else base.declinedRequest)
+    fun acknowledged(actual:InboxPreference):Boolean=fields.all{field->when(field){
+        "pinned"->actual.pinned==desired.pinned
+        "general"->actual.general==desired.general
+        "markedUnread"->actual.markedUnread==desired.markedUnread
+        "declinedRequest"->actual.declinedRequest==desired.declinedRequest
+        "hiddenAt"->actual.hiddenAt!=null&&actual.hiddenAt!=previousHiddenAt
+        else->false
+    }}
+}
+data class InboxViewState(val chats:List<ChatThread>?=null,val preferences:Map<String,InboxPreference>?=null,
+    val fresh:Boolean=false,val issue:String?=null){
+    val ready:Boolean get()=chats!=null&&preferences!=null
+    fun counts(uid:String,blocked:Set<String>):InboxPolicy.Counts =
+        if(!ready)InboxPolicy.Counts() else InboxPolicy.counts(chats.orEmpty(),uid,preferences.orEmpty(),blocked)
+}
+object InboxSyncPolicy {
+    const val READ_TIMEOUT_MS=6_000L
+    const val WRITE_TIMEOUT_MS=18_000L
+    val preferenceFields=setOf("pinned","general","markedUnread","hiddenAt","declinedRequest")
+    fun view(chats:InboxSourceRead<List<ChatThread>>,prefs:InboxSourceRead<Map<String,InboxPreference>>,
+        pending:Map<String,InboxPreferenceAction>,generation:Int,issue:String?):InboxViewState{
+        val fresh=chats.fresh&&prefs.fresh&&chats.generation==generation&&prefs.generation==generation
+        val data=prefs.verified?.let{confirmed->
+            confirmed+pending.mapValues{(id,action)->action.project(confirmed[id]?:InboxPreference(id=id))}
+        }
+        val problem=if(fresh)null else if(chats.failed||prefs.failed)"Could not sync inbox. Retry." else issue
+        return InboxViewState(chats.verified,data,fresh,problem)
+    }
+}

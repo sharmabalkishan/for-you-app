@@ -4,6 +4,8 @@ import com.example.core.OperationType
 import com.example.core.handleFirestoreError
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatThread
+import com.example.data.model.InboxSourceSnapshot
+import com.google.firebase.firestore.MetadataChanges
 import com.example.data.model.Post
 import com.example.data.model.StoryV2
 import com.example.data.model.pairDocId
@@ -45,6 +47,12 @@ class ChatRepository(
                 snap.toObjects(ChatThread::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     .sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
             }
+
+    fun observeInboxChats(userId:String):Flow<InboxSourceSnapshot<List<ChatThread>>> =
+        db.collection("chats").whereArrayContains("participantUids",userId).snapshots(MetadataChanges.INCLUDE).map{snap->
+            InboxSourceSnapshot(snap.toObjects(ChatThread::class.java,DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending{it.updatedAt?.toDate()?.time?:0L},!snap.metadata.isFromCache&&!snap.metadata.hasPendingWrites())
+        }
 
     suspend fun refreshInbox(uid:String){
         require(requireUserId()==uid)

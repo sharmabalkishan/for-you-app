@@ -2,6 +2,9 @@ package com.example.data.repository
 
 import com.example.data.model.InboxNote
 import com.example.data.model.InboxPreference
+import com.example.data.model.InboxSourceSnapshot
+import com.example.data.model.InboxSyncPolicy
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -19,13 +22,31 @@ class InboxRepository(private val db: FirebaseFirestore) {
         db.collection("users").document(uid).collection("inboxPreferences").snapshots()
             .map { it.toObjects(InboxPreference::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE).associateBy { p -> p.id } }
 
+    fun observeInboxPreferences(uid:String):Flow<InboxSourceSnapshot<Map<String,InboxPreference>>> =
+        db.collection("users").document(uid).collection("inboxPreferences").snapshots(MetadataChanges.INCLUDE).map{snap->
+            InboxSourceSnapshot(snap.toObjects(InboxPreference::class.java,DocumentSnapshot.ServerTimestampBehavior.ESTIMATE).associateBy{it.id},
+                !snap.metadata.isFromCache&&!snap.metadata.hasPendingWrites())
+        }
+
     suspend fun refresh(uid:String){
         db.collection("users").document(uid).collection("inboxPreferences").get(Source.SERVER).await()
     }
 
     suspend fun preference(uid: String, chatId: String, fields: Map<String, Any>) {
-        db.collection("users").document(uid).collection("inboxPreferences").document(chatId)
-            .set(fields, SetOptions.merge()).await()
+        require(fields.isNotEmpty()&&fields.keys.all{it in InboxSyncPolicy.preferenceFields})
+        val chat=db.collection("chats").document(chatId)
+        val pref=db.collection("users").document(uid).collection("inboxPreferences").document(chatId)
+        // Server transaction, not an offline queued write. Only the changed preference fields merge.
+        db.runTransaction{tx->
+            val thread=tx.get(chat)
+            val members=thread.get("participantUids") as? List<*>
+            check(members!=null&&members.size==2&&uid in members){"Chat unavailable"}
+            if("declinedRequest" in fields){
+                check(thread.getString("status")=="request"&&thread.getString("requestedBy")!=uid){"Request no longer pending"}
+            }
+            tx.set(pref,fields,SetOptions.merge())
+            Unit
+        }.await()
     }
 
     private fun note(uid: String): Flow<InboxNote?> =

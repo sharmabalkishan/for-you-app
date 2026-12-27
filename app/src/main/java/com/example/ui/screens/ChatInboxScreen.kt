@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -41,7 +42,8 @@ fun ChatInboxScreen(
     BackHandler{onBack()}
     val scope=rememberCoroutineScope()
     val repo=viewModel.inboxRepo
-    val chats by viewModel.chatsState.collectAsStateWithLifecycle()
+    val inboxView by viewModel.inboxViewState.collectAsStateWithLifecycle()
+    val chats=inboxView.chats.orEmpty()
     val directory by viewModel.directoryState.collectAsStateWithLifecycle()
     val blocked by viewModel.blockedUsersState.collectAsStateWithLifecycle()
     val friends by viewModel.feedFriendIdsState.collectAsStateWithLifecycle()
@@ -51,9 +53,8 @@ fun ChatInboxScreen(
     val mutual=following.orEmpty().intersect(followers.orEmpty())
     val blockedIds=remember(blocked){blocked.map{it.blockedUid}.toSet()}
     val peers=remember(directory){directory.associateBy{it.userId}}
-    val preferences by viewModel.inboxPreferencesState.collectAsStateWithLifecycle()
+    val preferences=inboxView.preferences.orEmpty()
     val pendingPrefs by viewModel.inboxPendingState.collectAsStateWithLifecycle()
-    val inboxError by viewModel.inboxError.collectAsStateWithLifecycle()
     val refreshing by viewModel.inboxRefreshing.collectAsStateWithLifecycle()
     val generation by viewModel.inboxRefreshGeneration.collectAsStateWithLifecycle()
     val eligibleNotePeers=(friends+mutual)-blockedIds
@@ -93,7 +94,7 @@ fun ChatInboxScreen(
     var noteBusy by remember{mutableStateOf(false)}
     var connecting by remember{mutableStateOf(false)}
     fun pref(chat:ChatThread)=preferences[chat.id]?:InboxPreference(id=chat.id)
-    fun isBusy(chat:ChatThread)=busy[chat.id]==true||chat.id in pendingPrefs
+    fun isBusy(chat:ChatThread)=!inboxView.fresh||busy[chat.id]==true||chat.id in pendingPrefs
     fun update(chat:ChatThread,next:InboxPreference,field:Map<String,Any>){
         if(isBusy(chat))return
         viewModel.changeInboxPreference(chat.id,next,field)
@@ -108,10 +109,11 @@ fun ChatInboxScreen(
         if(isBusy(chat))return
         busy[chat.id]=true
         scope.launch{try{
-            viewModel.chatRepo.acceptMessageRequest(chat.id).onSuccess{
+            val accepted=withTimeoutOrNull(InboxSyncPolicy.WRITE_TIMEOUT_MS){viewModel.chatRepo.acceptMessageRequest(chat.id)}
+            if(accepted?.isSuccess==true){
                 requestPreviewId=null;folder="Primary";showDeclined=false;filter="All";viewModel.showToast("Request accepted")
                 onOpenDirectChat(chat.id,other(chat))
-            }.onFailure{viewModel.showToast("Could not accept request. Retry.")}
+            }else{viewModel.showToast("Request acceptance not confirmed. Sync inbox.");viewModel.refreshInbox()}
         }finally{busy.remove(chat.id)}}
     }
     fun block(chat:ChatThread){
@@ -153,12 +155,12 @@ fun ChatInboxScreen(
             }.onFailure{viewModel.showToast(it.message?:"Could not open chat")}}finally{connecting=false}
         }
     }
-    val allowed=chats.filter{InboxPolicy.allowed(it,me.userId,pref(it),blockedIds)}
+    val allowed=if(inboxView.ready)chats.filter{InboxPolicy.allowed(it,me.userId,pref(it),blockedIds)}else emptyList()
     val declined=allowed.filter{InboxPolicy.declined(it,me.userId,pref(it))}
     val requests=allowed.filter{InboxPolicy.incoming(it,me.userId)&&!InboxPolicy.declined(it,me.userId,pref(it))}
     val active=allowed.filter{InboxPolicy.active(it,me.userId)}
     val primary=active.filter{!pref(it).general}
-    val counts=InboxPolicy.counts(chats,me.userId,preferences,blockedIds)
+    val counts=inboxView.counts(me.userId,blockedIds)
     val selected=(when(folder){"Requests"->if(showDeclined)declined else requests;"General"->active.filter{pref(it).general};else->primary}).filter{chat->
         val user=peers[other(chat)]
         InboxPolicy.matches(chat,user,query)&&
@@ -168,7 +170,7 @@ fun ChatInboxScreen(
     if(preview!=null){
         InboxRequestPreview(preview,peers[other(preview)],me.userId,viewModel.chatRepo,pref(preview).declinedRequest,isBusy(preview),
             onBack={requestPreviewId=null},onAccept={accept(preview)},onDecline={pendingRemove=preview},onRestore={update(preview,pref(preview).copy(declinedRequest=false),mapOf("declinedRequest" to false));requestPreviewId=null;showDeclined=false},
-            onBlock={block(preview)})
+            onBlock={block(preview)},syncReady=inboxView.fresh,onSyncRetry=viewModel::refreshInbox)
     }else if(compose){
         InboxComposeScreen(directory.filter{it.userId!=me.userId&&it.userId !in blockedIds},composeQuery,{composeQuery=it},connecting,{compose=false},{connect(it)})
     }else Column(Modifier.fillMaxSize().background(T.Background).windowInsetsPadding(WindowInsets.safeDrawing)){
@@ -176,8 +178,9 @@ fun ChatInboxScreen(
         InboxSearchBar(query){query=it}
         NotesAndMapTray(me,notes.filter{it.active(clock)&&it.id !in blockedIds&&(it.id==me.userId||(it.audience=="friends"&&it.id in friends)||(it.audience=="mutual_followers"&&it.id in mutual))},peers,activeAuthors,seenAuthors,{noteEdit=true},{replyNote=it;message="";replyClientId="note_"+java.util.UUID.randomUUID().toString()},{uid->avatar(uid){if(uid==me.userId)onOpenProfile(uid) else connect(uid)}},{map=true})
         InboxFilterChips(folder,filter,counts.primary,counts.requests,{folder=it;filter="All";showDeclined=false},{filter=it})
-        if(inboxError!=null)Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
-            Text(inboxError.orEmpty(),Modifier.weight(1f),color=T.Secondary);TextButton(onClick=viewModel::refreshInbox,enabled=!refreshing){Text("Retry")}
+        if(!inboxView.fresh)Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
+            Text(inboxView.issue?:if(inboxView.ready)"Showing last synced inbox" else "Syncing messages and private settings…",Modifier.weight(1f),color=T.Secondary)
+            TextButton(onClick=viewModel::refreshInbox,enabled=!refreshing){Text(if(refreshing)"Syncing…" else "Retry")}
         }
         if(folder=="Requests")Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
             FilterChip(selected=!showDeclined,onClick={showDeclined=false},label={Text("Pending (${requests.size})")})
@@ -193,7 +196,7 @@ fun ChatInboxScreen(
                     }
                 }
             }
-            if(selected.isEmpty())item{Text(if(folder=="Requests")if(showDeclined)"No declined requests" else "No pending requests" else "No matching conversations",Modifier.padding(24.dp),color=T.Secondary)}
+            if(selected.isEmpty())item{Text(if(!inboxView.ready)"Inbox is not synced yet." else if(folder=="Requests")if(showDeclined)"No declined requests" else "No pending requests" else "No matching conversations",Modifier.padding(24.dp),color=T.Secondary)}
             items(selected,key={it.id}){chat->
                 val uid=other(chat);val user=peers[uid]
                 if(folder=="Requests"){
@@ -212,10 +215,10 @@ fun ChatInboxScreen(
                     }
                 }else ConversationRow(chat,user,me.userId,pref(chat),uid in activeAuthors,uid in seenAuthors,{open(chat)},{avatar(uid){open(chat)}}){action->
                     val p=pref(chat)
-                    when(action){
+                    if(!isBusy(chat))when(action){
                         "Pin","Unpin"->update(chat,p.copy(pinned=!p.pinned),mapOf("pinned" to !p.pinned))
                         "Mark unread"->update(chat,p.copy(markedUnread=true),mapOf("markedUnread" to true))
-                        "Mark read"->{viewModel.clearManualUnread(chat.id);scope.launch{viewModel.chatRepo.markChatRead(chat,false).onFailure{viewModel.showToast("Could not mark read")}}}
+                        "Mark read"->{viewModel.clearManualUnread(chat.id);busy[chat.id]=true;scope.launch{try{val result=withTimeoutOrNull(18_000L){viewModel.chatRepo.markChatRead(chat,false)};if(result==null||result.isFailure){viewModel.showToast("Could not confirm read state");viewModel.refreshInbox()}}finally{busy.remove(chat.id)}}}
                         "Move to Primary","Move to General"->update(chat,p.copy(general=!p.general),mapOf("general" to !p.general))
                         "Mute","Unmute"->if(!isBusy(chat)){busy[chat.id]=true;scope.launch{try{viewModel.chatRepo.toggleMuteChat(chat).onFailure{viewModel.showToast("Mute update failed")}}finally{busy.remove(chat.id)}}}
                         "Remove from inbox"->pendingRemove=chat

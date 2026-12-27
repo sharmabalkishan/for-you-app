@@ -29,7 +29,8 @@ import kotlinx.coroutines.flow.map
 
 /** Read-only until the recipient accepts. No read receipts or remote media fetching on this page. */
 @Composable internal fun InboxRequestPreview(chat:ChatThread,peer:DirectoryEntry?,viewer:String,repo:ChatRepository,declined:Boolean,busy:Boolean,
-    onBack:()->Unit,onAccept:()->Unit,onDecline:()->Unit,onRestore:()->Unit,onBlock:()->Unit){
+    onBack:()->Unit,onAccept:()->Unit,onDecline:()->Unit,onRestore:()->Unit,onBlock:()->Unit,
+    syncReady:Boolean=true,onSyncRetry:()->Unit={}){
     BackHandler(onBack=onBack)
     var retry by remember(chat.id){mutableIntStateOf(0)}
     val source=remember(chat.id,retry,viewer){
@@ -47,7 +48,11 @@ import kotlinx.coroutines.flow.map
             }
         }
         HorizontalDivider(color=T.Hairline)
-        Text(if(declined)"No new pending messages are allowed until you restore or accept." else "Read this request privately. The sender won't receive a seen receipt before you accept.",
+        if(!syncReady)Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
+            Text("Request settings need sync before changing this request.",Modifier.weight(1f),color=T.Secondary)
+            TextButton(onClick=onSyncRetry){Text("Retry")}
+        }
+        Text(if(!syncReady)"Read-only until current settings are confirmed." else if(declined)"No new pending messages are allowed until you restore or accept." else "Read this request privately. The sender won't receive a seen receipt before you accept.",
             color=T.Secondary,modifier=Modifier.padding(16.dp),style=MaterialTheme.typography.bodySmall)
         when(val current=state){
             is UiState.Loading->Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){CircularProgressIndicator(color=T.Accent)}
@@ -74,9 +79,9 @@ import kotlinx.coroutines.flow.map
         }
         HorizontalDivider(color=T.Hairline)
         Row(Modifier.fillMaxWidth().padding(12.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){
-            Button(onClick=onAccept,enabled=!busy,modifier=Modifier.weight(1f)){Text("Accept")}
-            OutlinedButton(onClick=if(declined)onRestore else onDecline,enabled=!busy,modifier=Modifier.weight(1f)){Text(if(declined)"Restore" else "Decline")}
-            TextButton(onClick=onBlock,enabled=!busy){Text("Block",color=T.Alert)}
+            Button(onClick=onAccept,enabled=!busy&&syncReady,modifier=Modifier.weight(1f)){Text("Accept")}
+            OutlinedButton(onClick=if(declined)onRestore else onDecline,enabled=!busy&&syncReady,modifier=Modifier.weight(1f)){Text(if(declined)"Restore" else "Decline")}
+            TextButton(onClick=onBlock,enabled=!busy&&syncReady){Text("Block",color=T.Alert)}
         }
     }
 }

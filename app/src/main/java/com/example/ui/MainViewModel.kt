@@ -741,55 +741,18 @@ class MainViewModel(
     }
 
     val inboxRepo=com.example.data.repository.InboxRepository(socialRepo.firestoreDb)
-    private val inboxGeneration=MutableStateFlow(0)
-    val inboxRefreshGeneration=inboxGeneration.asStateFlow()
-    private val _inboxRefreshing=MutableStateFlow(false)
-    val inboxRefreshing=_inboxRefreshing.asStateFlow()
-    private val _inboxChatError=MutableStateFlow<String?>(null)
-    private val _inboxPrefError=MutableStateFlow<String?>(null)
-    val inboxError:StateFlow<String?> = combine(_inboxChatError,_inboxPrefError){chat,pref->chat?:pref}
-        .stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000L),null)
-    val chatsState: StateFlow<List<ChatThread>> =
-        inboxGeneration.flatMapLatest{
-            chatRepo.observeChats(currentUserId).map{_inboxChatError.value=null;it}
-                .catch{e->if(e is CancellationException)throw e;Log.w("MainVM","Inbox listener",e);_inboxChatError.value="Could not sync messages. Retry."}
-        }.toSafeStateFlow("Chats",emptyList())
-    private val inboxConfirmed=inboxGeneration.flatMapLatest{
-        inboxRepo.preferences(currentUserId).map{_inboxPrefError.value=null;it}
-            .catch{e->if(e is CancellationException)throw e;Log.w("MainVM","Inbox preference listener",e);_inboxPrefError.value="Could not sync inbox settings. Retry."}
-    }.toSafeStateFlow("Inbox preferences",emptyMap())
-    private val inboxPending=MutableStateFlow<Map<String,com.example.data.model.InboxPreference>>(emptyMap())
-    val inboxPendingState=inboxPending.asStateFlow()
-    val inboxPreferencesState=combine(inboxConfirmed,inboxPending){confirmed,pending->confirmed+pending}
-        .stateIn(viewModelScope,SharingStarted.WhileSubscribed(5000L),emptyMap())
-
-    /** UI and home badge consume the same optimistic state; the write survives screen navigation. */
-    fun changeInboxPreference(chatId:String,next:com.example.data.model.InboxPreference,fields:Map<String,Any>,onFailure:(()->Unit)?=null){
-        if(chatId in inboxPending.value)return
-        inboxPending.value=inboxPending.value+(chatId to next)
-        viewModelScope.launch{
-            try{inboxRepo.preference(currentUserId,chatId,fields)}
-            catch(e:CancellationException){throw e}
-            catch(e:Exception){Log.w("MainVM","Inbox preference update",e);showToast("Inbox change failed. Retry.");onFailure?.invoke()}
-            finally{inboxPending.value=inboxPending.value-chatId}
-        }
-    }
-    fun clearManualUnread(chatId:String){
-        val pref=inboxPreferencesState.value[chatId]?:return
-        if(pref.markedUnread)changeInboxPreference(chatId,pref.copy(markedUnread=false),mapOf("markedUnread" to false))
-    }
-    fun refreshInbox(){
-        if(_inboxRefreshing.value)return
-        _inboxRefreshing.value=true
-        viewModelScope.launch{
-            try{chatRepo.refreshInbox(currentUserId)
-                try{inboxRepo.refresh(currentUserId)}catch(e:CancellationException){throw e}catch(e:Exception){Log.w("MainVM","Inbox preferences refresh unavailable",e)}
-            }
-            catch(e:CancellationException){throw e}
-            catch(e:Exception){showToast("Could not refresh inbox. Check your connection.")}
-            finally{inboxGeneration.value+=1;storyTrayGeneration.value+=1;_inboxRefreshing.value=false}
-        }
-    }
+    private val inboxSync=InboxSyncController(currentUserId,chatRepo,inboxRepo,viewModelScope,::showToast){storyTrayGeneration.value+=1}
+    val inboxRefreshGeneration=inboxSync.refreshGeneration
+    val inboxRefreshing=inboxSync.refreshing
+    val inboxError=inboxSync.errors
+    val inboxViewState=inboxSync.view
+    val chatsState=inboxSync.chats
+    val inboxPendingState=inboxSync.pendingState
+    val inboxPreferencesState=inboxSync.preferences
+    fun changeInboxPreference(chatId:String,next:com.example.data.model.InboxPreference,fields:Map<String,Any>,onFailure:(()->Unit)?=null)=
+        inboxSync.change(chatId,next,fields,onFailure)
+    fun clearManualUnread(chatId:String)=inboxSync.clearManualUnread(chatId)
+    fun refreshInbox()=inboxSync.refresh()
 
     val incomingCallsState: StateFlow<List<CallSession>> =
         callRepo.observeIncomingCalls(currentUserId).toSafeStateFlow("IncomingCalls", emptyList())
