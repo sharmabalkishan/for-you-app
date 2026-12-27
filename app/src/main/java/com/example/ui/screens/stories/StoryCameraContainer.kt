@@ -12,6 +12,9 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -22,6 +25,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -49,10 +56,10 @@ private val CameraGlass=Color(0xB3211B26)
 internal data class StoryCameraResult(val uri:String="",val video:Boolean=false,val textMode:Boolean=false,val autoSave:Boolean=false,val tone:Int=0,val allowReplies:Boolean=true)
 
 @Composable
-internal fun StoryViewfinder(session:MediaCaptureService, permitted:Boolean, lens:Int, modifier:Modifier=Modifier) {
+internal fun StoryViewfinder(session:MediaCaptureService, permitted:Boolean, lens:Int, modifier:Modifier=Modifier, retry:Int=0) {
     val ctx=LocalContext.current; val owner=LocalLifecycleOwner.current
     val view=remember(ctx){PreviewView(ctx).apply{scaleType=PreviewView.ScaleType.FILL_CENTER;implementationMode=PreviewView.ImplementationMode.COMPATIBLE}}
-    DisposableEffect(permitted,lens,owner){
+    DisposableEffect(permitted,lens,owner,retry){
         if(permitted)session.bind(owner,view,lens)
         onDispose{session.release()}
     }
@@ -68,6 +75,10 @@ internal fun StoryCameraContainer(me:UserProfile,vm:MainViewModel,onClose:()->Un
     val prefs=remember(me.userId){ctx.getSharedPreferences("story_camera_${me.userId}",0)}
     var allowed by remember{mutableStateOf(ContextCompat.checkSelfPermission(ctx,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)}
     var lens by rememberSaveable{mutableIntStateOf(CameraSelector.LENS_FACING_BACK)}
+    var cameraRetry by remember{mutableIntStateOf(0)}
+    var focusSpot by remember{mutableStateOf<Offset?>(null)}
+    var focusEpoch by remember{mutableIntStateOf(0)}
+    LaunchedEffect(focusEpoch){if(focusEpoch>0){delay(800);focusSpot=null}}
     var mode by rememberSaveable{mutableStateOf(initialMode)}
     var tool by rememberSaveable{mutableStateOf(StoryCaptureTool.CAMERA)}
     var expanded by rememberSaveable{mutableStateOf(false)}
@@ -166,25 +177,55 @@ internal fun StoryCameraContainer(me:UserProfile,vm:MainViewModel,onClose:()->Un
         if(session.recordingActive){delay(if(tool==StoryCaptureTool.LOOP)1200L else 15_000L);session.stopVideo()}
     }
     Box(Modifier.fillMaxSize().background(CameraInk)){
-        StoryViewfinder(session,allowed,lens,Modifier.fillMaxSize())
+        StoryViewfinder(session,allowed,lens,Modifier.fillMaxSize(),retry=cameraRetry)
         if(tone==1)Box(Modifier.fillMaxSize().background(Color(0x18FFB26E)))
         if(tone==2)Box(Modifier.fillMaxSize().background(Color(0x184A8DE0)))
         // Exclusive gesture surface is behind controls, so taps on tools never trigger navigation.
-        Box(Modifier.matchParentSize().pointerInput(Unit){
-            var dx=0f;var dy=0f
-            detectDragGestures(onDragStart={dx=0f;dy=0f},onDragEnd={
-                when(StoryCameraPolicy.cameraSwipe(dx,dy,82.dp.toPx())){
-                    StoryCameraGesture.OPEN_GALLERY->galleryAction.value()
-                    StoryCameraGesture.CLOSE_CAMERA->closeAction.value()
-                    else->Unit
+        Box(Modifier.matchParentSize().pointerInput(session){
+            awaitEachGesture {
+                val down=awaitFirstDown(requireUnconsumed=false)
+                var delta=Offset.Zero
+                var multi=false
+                var elapsed=0L
+                do{
+                    val event=awaitPointerEvent()
+                    if(event.changes.count{it.pressed}>1)multi=true
+                    if(multi){
+                        val factor=event.calculateZoom()
+                        if(factor!=1f)session.zoomBy(factor)
+                    }else{
+                        event.changes.firstOrNull{it.id==down.id}?.let{change->
+                            delta+=change.positionChange();elapsed=change.uptimeMillis-down.uptimeMillis
+                        }
+                    }
+                    event.changes.forEach{if(it.positionChange()!=Offset.Zero)it.consume()}
+                }while(event.changes.any{it.pressed})
+                if(!multi){
+                    when(StoryCameraPolicy.cameraSwipe(delta.x,delta.y,82.dp.toPx())){
+                        StoryCameraGesture.OPEN_GALLERY->galleryAction.value()
+                        StoryCameraGesture.CLOSE_CAMERA->closeAction.value()
+                        else->if(StoryCameraPolicy.isFocusTap(delta.x,delta.y,elapsed,viewConfiguration.touchSlop)&&session.focusAt(down.position.x,down.position.y)){
+                            focusSpot=down.position;focusEpoch++
+                        }
+                    }
                 }
-            }){change,delta->change.consume();dx+=delta.x;dy+=delta.y}
+            }
         })
+        focusSpot?.let{point->
+            Box(Modifier.offset{IntOffset((point.x-24.dp.toPx()).roundToInt(),(point.y-24.dp.toPx()).roundToInt())}
+                .size(48.dp).border(1.5.dp,CameraAccent,RoundedCornerShape(8.dp)))
+        }
+        if(session.ready&&kotlin.math.abs(session.zoomRatio-1f)>.005f){
+            TextButton(onClick={session.resetZoom()},modifier=Modifier.align(Alignment.TopCenter).padding(top=66.dp).background(CameraGlass,RoundedCornerShape(20.dp)).testTag("story_camera_zoom_reset")){
+                Text(String.format(java.util.Locale.US,"%.1f×",session.zoomRatio),color=Color.White)
+            }
+        }
         if(!allowed||!session.ready){
             Column(Modifier.align(Alignment.Center).padding(24.dp).clip(RoundedCornerShape(22.dp)).background(CameraGlass).padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                Text(if(!allowed)"Camera access is off" else "Preparing your camera",color=Color.White,fontWeight=FontWeight.SemiBold)
+                Text(if(!allowed)"Camera access is off" else if(session.error.isNotBlank())"Camera unavailable" else "Preparing your camera",color=Color.White,fontWeight=FontWeight.SemiBold)
                 Text("Gallery and text stories are still available.",color=Color.White.copy(alpha=.72f),modifier=Modifier.padding(vertical=8.dp))
                 if(!allowed)TextButton(onClick={permission.launch(Manifest.permission.CAMERA)}){Text("Allow camera",color=CameraAccent)}
+                else if(session.error.isNotBlank())TextButton(onClick={cameraRetry++},modifier=Modifier.testTag("story_camera_retry")){Text("Retry camera",color=CameraAccent)}
                 TextButton(onClick={openGallery()}){Text("Open Gallery",color=CameraAccent)}
             }
         }

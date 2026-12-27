@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
+import java.util.concurrent.TimeUnit
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
@@ -32,6 +34,8 @@ internal class MediaCaptureService(private val context:Context) {
     private var image:ImageCapture?=null
     private var video:VideoCapture<Recorder>?=null
     private var camera:Camera?=null
+    private var viewfinder:PreviewView?=null
+    var zoomRatio by mutableFloatStateOf(1f); private set
     private var recording:Recording?=null
     private var generation=0
     private var stopRequested=false
@@ -47,6 +51,7 @@ internal class MediaCaptureService(private val context:Context) {
     fun bind(owner:LifecycleOwner,view:PreviewView,lens:Int) {
         release()
         val ticket=++generation
+        viewfinder=view
         error=""; ready=false
         val future=ProcessCameraProvider.getInstance(context)
         future.addListener({
@@ -67,6 +72,7 @@ internal class MediaCaptureService(private val context:Context) {
                     p.bindToLifecycle(owner,selector,pr,photo)
                 }
                 ready=true;flashAvailable=camera?.cameraInfo?.hasFlashUnit()==true
+                zoomRatio=camera?.cameraInfo?.zoomState?.value?.zoomRatio?:1f
                 applyFlash(if(flashAvailable)flash else StoryFlash.OFF)
             } catch(_:Exception){
                 ready=false;videoReady=false;error="Camera unavailable. Choose media from Gallery."
@@ -77,6 +83,31 @@ internal class MediaCaptureService(private val context:Context) {
         flash=mode
         image?.flashMode=when(mode){StoryFlash.AUTO->ImageCapture.FLASH_MODE_AUTO;StoryFlash.ON->ImageCapture.FLASH_MODE_ON;else->ImageCapture.FLASH_MODE_OFF}
         camera?.cameraControl?.enableTorch(mode==StoryFlash.TORCH)
+    }
+    fun zoomBy(factor:Float){
+        val active=camera?:return
+        if(!ready||(!recordingActive&&busy))return
+        val state=active.cameraInfo.zoomState.value?:return
+        val next=StoryCameraPolicy.zoomRatio(zoomRatio,factor,state.minZoomRatio,state.maxZoomRatio)
+        if(kotlin.math.abs(next-zoomRatio)<.005f)return
+        try{
+            val future=active.cameraControl.setZoomRatio(next);zoomRatio=next
+            future.addListener({
+                if(camera===active&&zoomRatio==next){
+                    try{future.get()}catch(_:Exception){zoomRatio=active.cameraInfo.zoomState.value?.zoomRatio?:state.zoomRatio}
+                }
+            },ContextCompat.getMainExecutor(context))
+        }catch(_:RuntimeException){zoomRatio=state.zoomRatio}
+    }
+    fun resetZoom(){if(zoomRatio>0f)zoomBy(1f/zoomRatio)}
+    fun focusAt(x:Float,y:Float):Boolean{
+        val active=camera?:return false;val view=viewfinder?:return false
+        if(!ready||(!recordingActive&&busy)||view.width<=0||view.height<=0)return false
+        return try{
+            val point=view.meteringPointFactory.createPoint(x.coerceIn(0f,view.width.toFloat()),y.coerceIn(0f,view.height.toFloat()))
+            val action=FocusMeteringAction.Builder(point).setAutoCancelDuration(3,TimeUnit.SECONDS).build()
+            if(!active.cameraInfo.isFocusMeteringSupported(action))false else {active.cameraControl.startFocusAndMetering(action);true}
+        }catch(_:RuntimeException){false}
     }
     fun cycleFlash(){if(ready&&!busy&&flashAvailable)applyFlash(StoryFlash.entries[(flash.ordinal+1)%StoryFlash.entries.size])}
     private fun cache(suffix:String)=File.createTempFile("story_capture_",suffix,File(context.cacheDir,"camera").apply{mkdirs()})
@@ -126,6 +157,6 @@ internal class MediaCaptureService(private val context:Context) {
         ++generation;try{recording?.stop()}catch(_:Exception){};recording=null
         try{camera?.cameraControl?.enableTorch(false)}catch(_:Exception){}
         try{val all=listOfNotNull(preview,image,video);if(all.isNotEmpty())provider?.unbind(*all.toTypedArray())}catch(_:Exception){}
-        camera=null;image=null;video=null;preview=null;provider=null;ready=false;videoReady=false;flashAvailable=false;busy=false;recordingActive=false;stopRequested=false
+        camera=null;viewfinder=null;zoomRatio=1f;image=null;video=null;preview=null;provider=null;ready=false;videoReady=false;flashAvailable=false;busy=false;recordingActive=false;stopRequested=false
     }
 }

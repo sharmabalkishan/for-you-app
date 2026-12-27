@@ -19,5 +19,12 @@ internal object StoryCameraPolicy {
     }
     fun nextMode(mode: StoryCaptureMode, dx: Float): StoryCaptureMode =
         StoryCaptureMode.entries[(mode.ordinal + if(dx < 0) 1 else -1).coerceIn(0, StoryCaptureMode.entries.lastIndex)]
+    /** Use the bound lens' actual limits rather than pretending every device has the same zoom. */
+    fun zoomRatio(current:Float,factor:Float,min:Float,max:Float):Float {
+        if(!current.isFinite()||!factor.isFinite()||factor<=0f||!min.isFinite()||!max.isFinite()||min<=0f||max<min)return current
+        return (current*factor).coerceIn(min,max)
+    }
+    fun isFocusTap(dx:Float,dy:Float,elapsedMs:Long,slop:Float):Boolean =
+        elapsedMs in 0L..350L && abs(dx)<=slop && abs(dy)<=slop
     fun gridCells(columns: Int, rows: Int): Int = columns*rows
 }
