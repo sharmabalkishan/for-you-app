@@ -1,0 +1,59 @@
+name: V27 live rules and indexes read-only verification
+on:
+  push:
+    branches: [ops/for-you-v27-backend]
+    paths: ['.github/workflows/verify-v27-live-rules-indexes.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Read index states and live rules fingerprint only
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ACCESS_TOKEN="$(gcloud auth print-access-token)"
+          echo "::add-mask::$ACCESS_TOKEN"
+          node --input-type=module <<'JS'
+          import fs from "node:fs";
+          import crypto from "node:crypto";
+          const project="for-you-f6027";
+          const headers={Authorization:"Bearer "+process.env.ACCESS_TOKEN};
+          const get=async u=>{const r=await fetch(u,{headers});if(!r.ok)throw Error("read-only request HTTP "+r.status);return r.json()};
+          const spec=JSON.parse(fs.readFileSync("firestore.indexes.json","utf8")).indexes;
+          const shape=x=>JSON.stringify({queryScope:x.queryScope,fields:x.fields.filter(f=>f.fieldPath!=="__name__").map(f=>({fieldPath:f.fieldPath,...(f.order?{order:f.order}:{arrayConfig:f.arrayConfig})}))});
+          const all=new Map();
+          for(const group of new Set(spec.map(x=>x.collectionGroup))){
+            let rows=[],page="";
+            do{
+              const j=await get("https://firestore.googleapis.com/v1/projects/"+project+"/databases/(default)/collectionGroups/"+group+"/indexes"+(page?"?pageToken="+encodeURIComponent(page):""));
+              rows.push(...(j.indexes??[]));page=j.nextPageToken??"";
+            }while(page);
+            all.set(group,rows);
+          }
+          let ready=0;
+          for(const i of spec){
+            const item=all.get(i.collectionGroup).find(x=>shape(x)===shape(i));
+            if(item?.state==="READY")ready++;
+            console.log("Index",i.collectionGroup,i.fields.map(f=>f.fieldPath).join(","),item?.state??"MISSING");
+          }
+          console.log("Reviewed indexes ready:",ready,"/",spec.length);
+          const root="https://firebaserules.googleapis.com/v1/";
+          const release=await get(root+"projects/"+project+"/releases/cloud.firestore");
+          const actual=await get(root+release.rulesetName);
+          const hash=crypto.createHash("sha256").update(actual.source.files.map(x=>x.content).join("\n").trim()).digest("hex");
+          console.log("Live rules SHA256:",hash);
+          console.log("Matches reviewed rules:",hash==="bec14adefdc25e2c59ee0169e5dc0b70331808f79c646c6109dd878a062014ec");
+          console.log("Read-only check: no document reads/writes or config changes");
+          JS
+          unset ACCESS_TOKEN
