@@ -3,6 +3,7 @@ package com.example.ui
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.ChatSyncPolicy
 import com.example.core.VoiceGreetingManager
 import com.example.data.model.AppNotification
 import com.example.data.model.BlockedUser
@@ -424,11 +425,18 @@ class MainViewModel(
     val chatsState: StateFlow<List<ChatThread>> =
         inboxGeneration.flatMapLatest{
             chatRepo.observeChats(currentUserId).map{_inboxChatError.value=null;it}
-                .catch{e->if(e is CancellationException)throw e;Log.w("MainVM","Inbox listener",e);_inboxChatError.value="Could not sync messages. Retry."}
+                .catch { e ->
+                    if (e is CancellationException) throw e
+                    _inboxChatError.value = ChatSyncPolicy.failure(e, "Messages")
+                    if (ChatSyncPolicy.accessDenied(e)) emit(emptyList())
+                }
         }.toSafeStateFlow("Chats",emptyList())
     private val inboxConfirmed=inboxGeneration.flatMapLatest{
         inboxRepo.preferences(currentUserId).map{_inboxPrefError.value=null;it}
-            .catch{e->if(e is CancellationException)throw e;Log.w("MainVM","Inbox preference listener",e);_inboxPrefError.value="Could not sync inbox settings. Retry."}
+            .catch { e ->
+                if (e is CancellationException) throw e
+                _inboxPrefError.value = ChatSyncPolicy.preferenceFailure(e)
+            }
     }.toSafeStateFlow("Inbox preferences",emptyMap())
     private val inboxPending=MutableStateFlow<Map<String,com.example.data.model.InboxPreference>>(emptyMap())
     val inboxPendingState=inboxPending.asStateFlow()
@@ -450,14 +458,41 @@ class MainViewModel(
         val pref=inboxPreferencesState.value[chatId]?:return
         if(pref.markedUnread)changeInboxPreference(chatId,pref.copy(markedUnread=false),mapOf("markedUnread" to false))
     }
+    /** Once the visible chat has actually loaded, finish the read write even if the user navigates back. */
+    fun markViewedChat(chat: ChatThread, messages: List<com.example.data.model.ChatMessage>, shareReadReceipt: Boolean) {
+        viewModelScope.launch {
+            clearManualUnread(chat.id)
+            chatRepo.markChatRead(chat, shareReadReceipt, messages.lastOrNull()?.id)
+                .onFailure { showToast(ChatSyncPolicy.failure(it, "Read status")) }
+            chatRepo.markMessagesDeliveredAndRead(chat.id, currentUserId, messages, shareReadReceipt)
+        }
+    }
     fun refreshInbox(){
         if(_inboxRefreshing.value)return
         _inboxRefreshing.value=true
         viewModelScope.launch{
-            try{chatRepo.refreshInbox(currentUserId);inboxRepo.refresh(currentUserId)}
-            catch(e:CancellationException){throw e}
-            catch(e:Exception){showToast("Could not refresh inbox. Check your connection.")}
-            finally{inboxGeneration.value+=1;storyTrayGeneration.value+=1;_inboxRefreshing.value=false}
+            try {
+                // Settings are optional and must not invalidate an authorized messages refresh.
+                try {
+                    chatRepo.refreshInbox(currentUserId)
+                    _inboxChatError.value = null
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    _inboxChatError.value = ChatSyncPolicy.failure(e, "Messages")
+                }
+                try {
+                    inboxRepo.refresh(currentUserId)
+                    _inboxPrefError.value = null
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    _inboxPrefError.value = ChatSyncPolicy.preferenceFailure(e)
+                }
+                _inboxChatError.value?.let(::showToast)
+            } finally {
+                inboxGeneration.value += 1
+                storyTrayGeneration.value += 1
+                _inboxRefreshing.value = false
+            }
         }
     }
 

@@ -10,41 +10,40 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.tasks.await
 
-data class ProfileEdit(val name:String,val handle:String,val gender:String,val bio:String,val marital:String,val location:String,val dob:String,val photo:String,val links:List<String>,val whatsapp:String,val category:String)
-
 class ProfileRepository(private val db:FirebaseFirestore){
     private fun user(uid:String)=db.collection("users").document(uid)
     private fun directory(uid:String)=db.collection("directory").document(uid)
     private fun claim(handle:String)=db.collection("profileHandles").document(handle)
     private suspend fun safe(action:suspend ()->Unit):Result<Unit> = try{action();Result.success(Unit)}catch(e:CancellationException){throw e}catch(e:Exception){Result.failure(e)}
-    suspend fun edit(uid:String,edit:ProfileEdit):Result<Unit> = safe {
-        val handle=ProfileLinks.handle(edit.handle)
-        require(ProfileLinks.validHandle(handle)){"Username: 2–40 letters, numbers, dots or underscores."}
-        val name=edit.name.trim();require(name.length in 1..80){"Enter a name, max 80 characters."}
-        val links=edit.links.map{ProfileLinks.safeLink(it)?:error("Use valid https:// links.")}
-        require(links.size<=3)
-        val phone=ProfileLinks.phone(edit.whatsapp)?:error("Enter WhatsApp number with country code, or https://wa.me/ link.")
-        val current=user(uid).get(Source.SERVER).await();check(current.exists()){"Profile unavailable. Retry."}
-        val old=current.getString("username").orEmpty()
-        // Check legacy directory records as well as atomic claims. Unchanged names remain editable.
-        if(handle!=old){
+    suspend fun edit(uid:String,original:ProfileEdit,edit:ProfileEdit):Result<Unit> = safe {
+        val patch=ProfileEditPolicy.patch(original,edit)
+        if(patch.isEmpty)return@safe
+        val handle=patch.requestedHandle
+        // Check legacy directory records only for a real rename. The old deployed schema may
+        // not have profileHandles yet; ordinary photo/bio saves must not touch that collection.
+        if(handle!=null){
             for(field in listOf("usernameLower","username")){
                 val matches=db.collection("directory").whereEqualTo(field,handle).get(Source.SERVER).await()
                 check(matches.documents.none{it.id!=uid}){"This username is already taken."}
             }
         }
-        val common=mapOf<String,Any>("fullName" to name,"username" to handle,"gender" to edit.gender,"bio" to edit.bio.trim().take(300),
-            "maritalStatus" to edit.marital.take(40).ifBlank{"Single"},"location" to edit.location.trim().take(100),"photoUrl" to edit.photo.take(350000),
-            "links" to links,"category" to edit.category.trim().take(60),"updatedAt" to FieldValue.serverTimestamp())
         db.runTransaction{tx->
-            val snap=tx.get(user(uid));check(snap.getString("username")==old){"Profile changed. Reopen Edit profile."}
-            val next=tx.get(claim(handle));val prior=if(old!=handle&&ProfileLinks.validHandle(old))tx.get(claim(old))else null
-            if(old!=handle){check(!next.exists()||next.getString("ownerId")==uid){"This username is already taken."}
+            val snap=tx.get(user(uid))
+            check(snap.exists()){"Profile unavailable. Retry."}
+            val old=snap.getString("username").orEmpty()
+            if(handle!=null){
+                check(old==original.handle){"Username changed. Reopen Edit profile."}
+                val next=tx.get(claim(handle))
+                val prior=if(ProfileLinks.validHandle(old))tx.get(claim(old))else null
+                check(!next.exists()||next.getString("ownerId")==uid){"This username is already taken."}
                 if(!next.exists())tx.set(claim(handle),mapOf("ownerId" to uid,"createdAt" to FieldValue.serverTimestamp()))
                 if(prior?.getString("ownerId")==uid)tx.delete(claim(old))
             }
-            tx.update(user(uid),common+mapOf("dateOfBirth" to edit.dob.take(30),"whatsappPhone" to phone))
-            tx.update(directory(uid),common+mapOf("usernameLower" to handle,"fullNameLower" to name.lowercase()))
+            val privateChanges=patch.common+patch.userOnly
+            val publicChanges=patch.common+patch.directoryOnly
+            val timestamp=mapOf("updatedAt" to FieldValue.serverTimestamp())
+            if(privateChanges.isNotEmpty())tx.update(user(uid),privateChanges+timestamp)
+            if(publicChanges.isNotEmpty())tx.update(directory(uid),publicChanges+timestamp)
             Unit
         }.await()
     }

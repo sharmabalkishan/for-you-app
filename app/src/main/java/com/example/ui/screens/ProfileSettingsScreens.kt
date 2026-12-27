@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -62,7 +63,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.core.MediaUtils
+import com.example.core.ProfilePhotoPreparer
+import com.example.data.repository.ProfileEdit
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
 import com.example.core.VoiceGreetingManager
 import com.example.data.model.Post
 import com.example.data.model.UiState
@@ -85,34 +89,67 @@ fun EditProfileScreen(
     me: UserProfile,
     onBack: () -> Unit
 ) {
-    BackHandler { onBack() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var fullName by remember { mutableStateOf(me.fullName) }
-    var username by remember { mutableStateOf(me.username) }
-    var gender by remember { mutableStateOf(me.gender) }
-    var bio by remember { mutableStateOf(me.bio) }
-    var maritalStatus by remember { mutableStateOf(me.maritalStatus) }
-    var location by remember { mutableStateOf(me.location) }
-    var dob by remember { mutableStateOf(me.dateOfBirth) }
-    var photoUrl by remember { mutableStateOf(me.photoUrl) }
+    val initial = remember(me.userId) {
+        ProfileEdit(me.fullName, me.username, me.gender, me.bio, me.maritalStatus,
+            me.location, me.dateOfBirth, me.photoUrl, me.links, me.whatsappPhone, me.category)
+    }
+    var fullName by remember(me.userId) { mutableStateOf(initial.name) }
+    var username by remember(me.userId) { mutableStateOf(initial.handle) }
+    var gender by remember(me.userId) { mutableStateOf(initial.gender) }
+    var bio by remember(me.userId) { mutableStateOf(initial.bio) }
+    var maritalStatus by remember(me.userId) { mutableStateOf(initial.marital) }
+    var location by remember(me.userId) { mutableStateOf(initial.location) }
+    var dob by remember(me.userId) { mutableStateOf(initial.dob) }
+    var photoUrl by remember(me.userId) { mutableStateOf(initial.photo) }
+    var links by remember(me.userId) { mutableStateOf(initial.links.joinToString("\n")) }
+    var whatsapp by remember(me.userId) { mutableStateOf(initial.whatsapp) }
+    var category by remember(me.userId) { mutableStateOf(initial.category) }
     var saving by remember { mutableStateOf(false) }
-    var links by remember { mutableStateOf(me.links.joinToString("\n")) }
-    var whatsapp by remember { mutableStateOf(me.whatsappPhone) }
-    var category by remember { mutableStateOf(me.category) }
-    val profileRepo=remember(viewModel){com.example.data.repository.ProfileRepository(viewModel.socialRepo.firestoreDb)}
+    var preparingPhoto by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+    val edited = ProfileEdit(fullName,username,gender,bio,maritalStatus,location,dob,photoUrl,
+        if (links == initial.links.joinToString("\n")) initial.links else links.lines().map { it.trim() }.filter { it.isNotBlank() },
+        whatsapp,category)
+    val busy = saving || preparingPhoto
+    val leave: () -> Unit = { if (!busy) { if (edited != initial) confirmDiscard = true else onBack() } }
+    BackHandler { leave() }
+    val profileRepo = remember(viewModel) { com.example.data.repository.ProfileRepository(viewModel.socialRepo.firestoreDb) }
 
-    val avatarPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
+            preparingPhoto = true
+            error = null
             scope.launch {
-                MediaUtils.compressUriToDataUri(context, uri, maxDimension = 320, quality = 70)
-                    .onSuccess { photoUrl = it }
-                    .onFailure { viewModel.showToast("Could not load photo.") }
+                try {
+                    photoUrl = ProfilePhotoPreparer.prepare(context, uri)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: SecurityException) {
+                    error = "This photo is no longer accessible. Choose it again from your gallery."
+                } catch (e: Exception) {
+                    error = "Could not prepare this image. Choose another JPG or PNG."
+                } finally {
+                    preparingPhoto = false
+                }
             }
         }
+    }
+    val choosePhoto: () -> Unit = {
+        if (!busy) {
+            error = null
+            runCatching { avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                .onFailure { error = "Your device could not open the photo picker. Try again." }
+        }
+    }
+    if (confirmDiscard) {
+        AlertDialog(onDismissRequest = { confirmDiscard = false }, title = { Text("Discard changes?") },
+            text = { Text("Your saved profile will stay unchanged.") },
+            confirmButton = { TextButton(onClick = onBack) { Text("Discard") } },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") } })
     }
 
     Column(
@@ -129,7 +166,7 @@ fun EditProfileScreen(
                     .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = leave, enabled = !busy) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = SoftLoveDarkText)
                 }
                 Text("Edit Profile", style = MaterialTheme.typography.headlineMedium, color = SoftLoveDarkText)
@@ -139,26 +176,35 @@ fun EditProfileScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            UserAvatar(
-                name = fullName,
-                photoUrl = photoUrl,
-                size = 96.dp,
-                modifier = Modifier.clickable {
-                    avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            Surface(color = Color.White, shape = RoundedCornerShape(22.dp),
+                border = BorderStroke(1.dp, SoftLoveBorder), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    UserAvatar(name = fullName, photoUrl = photoUrl, size = 92.dp,
+                        modifier = Modifier.testTag("profile_photo_picker").clickable(enabled = !busy, onClick = choosePhoto))
+                    Text(fullName.ifBlank { "Your profile" }, fontWeight = FontWeight.Bold, color = SoftLoveDarkText)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = choosePhoto, enabled = !busy) {
+                            Text(if (preparingPhoto) "Preparing photo..." else "Choose photo")
+                        }
+                        if (photoUrl.isNotBlank()) TextButton(onClick = { photoUrl = "" }, enabled = !busy) { Text("Remove") }
+                        if (photoUrl != initial.photo) TextButton(onClick = { photoUrl = initial.photo }, enabled = !busy) { Text("Undo") }
+                    }
+                    Text("Your photo is only saved when you tap Save Changes.", color = SoftLoveSecondaryText,
+                        style = MaterialTheme.typography.bodySmall)
                 }
-            )
-            TextButton(
-                onClick = {
-                    avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }
-            ) {
-                Text("Change Profile Photo", color = SoftLoveDeepPink, fontWeight = FontWeight.SemiBold)
             }
+            error?.let { msg ->
+                Surface(color = Color(0xFFFFE9E8), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().testTag("profile_edit_error")) {
+                    Text(msg, Modifier.padding(12.dp), color = Color(0xFF8B293B))
+                }
+            }
+            Text("PUBLIC PROFILE", Modifier.fillMaxWidth(), color = SoftLoveDeepPink, fontWeight = FontWeight.Bold)
 
             val colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = Color.White,
@@ -167,12 +213,13 @@ fun EditProfileScreen(
                 unfocusedBorderColor = SoftLoveBorder
             )
 
-            OutlinedTextField(value = fullName, onValueChange = { fullName = it }, label = { Text("Full Name") }, singleLine = true, colors = colors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = username, onValueChange = { username = it.lowercase().replace(" ", "") }, label = { Text("Username") }, singleLine = true, colors = colors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(enabled = !busy, value = fullName, onValueChange = { fullName = it }, label = { Text("Full Name") }, singleLine = true, colors = colors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(enabled = !busy, value = username, onValueChange = { username = it.lowercase().replace(" ", "") }, label = { Text("Username") }, singleLine = true, colors = colors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("Boy", "Girl").forEach { option ->
                     FilterChip(
+                        enabled = !busy,
                         selected = gender == option,
                         onClick = { gender = option },
                         label = { Text(option) },
@@ -181,30 +228,44 @@ fun EditProfileScreen(
                 }
             }
 
-            OutlinedTextField(value = bio, onValueChange = { bio = it }, label = { Text("Bio") }, maxLines = 3, colors = colors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = maritalStatus, onValueChange = { maritalStatus = it }, label = { Text("Marital Status") }, singleLine = true, colors = colors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = location, onValueChange = { location = it }, label = { Text("Location (optional)") }, singleLine = true, colors = colors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = dob, onValueChange = { dob = it }, label = { Text("Date of Birth (optional)") }, singleLine = true, colors = colors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(enabled = !busy, value = bio, onValueChange = { bio = it }, label = { Text("Bio") }, maxLines = 3, colors = colors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(enabled = !busy, value = maritalStatus, onValueChange = { maritalStatus = it }, label = { Text("Marital Status") }, singleLine = true, colors = colors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(enabled = !busy, value = location, onValueChange = { location = it }, label = { Text("Location (optional)") }, singleLine = true, colors = colors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+            Text("PRIVATE ACCOUNT DETAILS", Modifier.fillMaxWidth(), color = SoftLoveDeepPink, fontWeight = FontWeight.Bold)
+            OutlinedTextField(enabled = !busy, value = dob, onValueChange = { dob = it }, label = { Text("Date of Birth (optional)") }, singleLine = true, colors = colors, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
 
-            OutlinedTextField(value=links,onValueChange={links=it},label={Text("Website links (one per line, max 3)")},modifier=Modifier.fillMaxWidth(),maxLines=3,colors=colors)
-            OutlinedTextField(value=whatsapp,onValueChange={whatsapp=it.take(80)},label={Text("WhatsApp number or wa.me link")},modifier=Modifier.fillMaxWidth(),singleLine=true,colors=colors)
+            OutlinedTextField(enabled = !busy, value=whatsapp,onValueChange={whatsapp=it.take(80)},label={Text("WhatsApp number or wa.me link")},modifier=Modifier.fillMaxWidth(),singleLine=true,colors=colors)
             Text("Include country code. This number stays private to your account.",style=MaterialTheme.typography.bodySmall,color=SoftLoveSecondaryText)
-            OutlinedTextField(value=category,onValueChange={category=it.take(60)},label={Text("Category / account info")},modifier=Modifier.fillMaxWidth(),singleLine=true,colors=colors)
+            Text("PUBLIC LINKS & CATEGORY", Modifier.fillMaxWidth(), color = SoftLoveDeepPink, fontWeight = FontWeight.Bold)
+            OutlinedTextField(enabled = !busy, value=links,onValueChange={links=it},label={Text("Website links (one per line, max 3)")},modifier=Modifier.fillMaxWidth(),maxLines=3,colors=colors)
+            OutlinedTextField(enabled = !busy, value=category,onValueChange={category=it.take(60)},label={Text("Category / account info")},modifier=Modifier.fillMaxWidth(),singleLine=true,colors=colors)
+            error?.let { Text(it, color = Color(0xFF8B293B), style = MaterialTheme.typography.bodySmall) }
             Spacer(modifier = Modifier.height(6.dp))
             PrimaryGradientButton(
                 text = if (saving) "Saving..." else "Save Changes",
-                enabled = !saving,
-                modifier = Modifier.fillMaxWidth(),
+                enabled = !busy && edited != initial,
+                modifier = Modifier.fillMaxWidth().testTag("profile_save_changes"),
                 onClick = {
                     saving = true
+                    error = null
                     scope.launch {
-                        val res=profileRepo.edit(me.userId,com.example.data.repository.ProfileEdit(fullName,username,gender,bio,maritalStatus,location,dob,photoUrl,links.lines().map{it.trim()}.filter{it.isNotBlank()},whatsapp,category))
-                        saving = false
-                        res.onSuccess {
+                        try {
+                            profileRepo.edit(me.userId, initial, edited).getOrThrow()
                             viewModel.showToast("Profile updated!")
                             onBack()
-                        }.onFailure {
-                            viewModel.showToast(it.localizedMessage ?: "Failed to update profile.")
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            val firestore = e as? FirebaseFirestoreException
+                            error = when (firestore?.code) {
+                                FirebaseFirestoreException.Code.PERMISSION_DENIED -> "The server denied this profile change. Your previous profile is still saved. Try again or contact support."
+                                FirebaseFirestoreException.Code.UNAUTHENTICATED -> "Please sign in again before saving."
+                                FirebaseFirestoreException.Code.UNAVAILABLE, FirebaseFirestoreException.Code.DEADLINE_EXCEEDED -> "Could not connect. Your changes are still here; retry when online."
+                                else -> if (firestore == null) e.message ?: "Could not save your profile." else "Could not save your profile. Retry."
+                            }
+                            viewModel.showToast(error ?: "Could not save profile.")
+                        } finally {
+                            saving = false
                         }
                     }
                 }
@@ -236,9 +297,24 @@ fun SettingsScreen(
     val likedPosts = availablePosts.filter { it.id in likedPostIds }
 
     var page by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf("")}
+    var query by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf("")}
+    val pages = listOf(
+        Triple("privacy", "Account privacy", "Visibility, online status, read receipts"),
+        Triple("notifications", "Notifications", "Push messages and device permissions"),
+        Triple("blocked", "Blocked accounts", "Manage and unblock people"),
+        Triple("archive", "Story archive", "View your archived stories"),
+        Triple("close_friends", "Close friends", "Manage your story audience"),
+        Triple("muted_stories", "Muted stories", "Unmute story accounts"),
+        Triple("saved", "Saved posts", "Bookmarks"),
+        Triple("liked", "Liked posts", "Your activity and likes"),
+        Triple("clip_storage", "Video upload storage", "Manage media"),
+        Triple("help", "Help and support", "Report problems"),
+        Triple("about", "About For You", "Version and app information"),
+        Triple("logout", "Log out", "Sign out")
+    )
     BackHandler{if(page.isNotBlank())page="" else onBack()}
     if(page.isNotBlank()){
-        val title=when(page){"saved"->"Saved posts";"liked"->"Liked posts";"archive"->"Story archive";"close_friends"->"Close friends";"muted_stories"->"Muted stories";"clip_storage"->"Video upload storage";"privacy"->"Privacy";"notifications"->"Notifications";"help"->"Help and support";"about"->"About For You";else->"Log out"}
+        val title=when(page){"blocked"->"Blocked accounts";"saved"->"Saved posts";"liked"->"Liked posts";"archive"->"Story archive";"close_friends"->"Close friends";"muted_stories"->"Muted stories";"clip_storage"->"Video upload storage";"privacy"->"Privacy";"notifications"->"Notifications";"help"->"Help and support";"about"->"About For You";else->"Log out"}
         ProfilePage(title,{page=""}){
             when(page){
                 "saved","liked"->{
@@ -250,6 +326,33 @@ fun SettingsScreen(
                 }
                 "archive"->StoryArchiveContent(viewModel.storyV2Repo,me.userId)
                 "close_friends","muted_stories"->StoryAudienceSettingsContent(viewModel,me.userId,page=="muted_stories")
+                "blocked" -> {
+                    var unblocking by remember { mutableStateOf<String?>(null) }
+                    var status by remember { mutableStateOf<String?>(null) }
+                    LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item { Text("People you block cannot interact with you.", color = SoftLoveSecondaryText) }
+                        status?.let { item { Text(it, color = SoftLoveDeepPink) } }
+                        if (blockedUsers.isEmpty()) item { Text("You have no blocked accounts.") }
+                        items(blockedUsers, key = { it.blockedUid }) { b ->
+                            Surface(shape = RoundedCornerShape(16.dp), color = Color.White, modifier = Modifier.fillMaxWidth()) {
+                                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(b.blockedName.ifBlank { "Blocked account" }, Modifier.weight(1f), color = SoftLoveDarkText)
+                                    TextButton(enabled = unblocking == null, onClick = {
+                                        unblocking = b.blockedUid
+                                        scope.launch {
+                                            try {
+                                                viewModel.socialRepo.unblockUser(b.blockedUid).getOrThrow()
+                                                status = "Account unblocked."
+                                            } catch (e: CancellationException) { throw e }
+                                            catch (e: Exception) { status = "Could not unblock. Please retry." }
+                                            finally { unblocking = null }
+                                        }
+                                    }) { Text(if (unblocking == b.blockedUid) "Unblocking..." else "Unblock") }
+                                }
+                            }
+                        }
+                    }
+                }
                 "clip_storage"->ManagedVideoStorageContent(viewModel,me.userId)
                 "privacy","notifications"->PrivacyNotificationContent(viewModel,me,page=="notifications")
                 "help"->Text("Use Report in a post or chat to flag an issue. Voice greeting playback needs English (India) speech data installed in Android settings.",Modifier.padding(20.dp))
@@ -288,6 +391,25 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Search settings") },
+                placeholder = { Text("Privacy, notifications, saved posts…") }, singleLine = true,
+                shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().testTag("settings_search"))
+            if (query.isNotBlank()) {
+                val matches = pages.filter { (_, title, detail) -> "$title $detail".contains(query.trim(), ignoreCase = true) }
+                SettingsCard("Search results") {
+                    if (matches.isEmpty()) Text("No matching settings.", color = SoftLoveSecondaryText)
+                    matches.forEach { (id, title, detail) ->
+                        Row(Modifier.fillMaxWidth().clickable { page = id }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(title, fontWeight = FontWeight.Medium, color = SoftLoveDarkText)
+                                Text(detail, style = MaterialTheme.typography.bodySmall, color = SoftLoveSecondaryText)
+                            }
+                            Text("›", color = SoftLoveDeepPink)
+                        }
+                    }
+                }
+            } else {
             SettingsCard("App Updates") { AppUpdatePanel() }
 
             SettingsCard("Your Stories") {
@@ -401,19 +523,10 @@ fun SettingsScreen(
                 TextButton(onClick = { page = "notifications" }, modifier = Modifier.fillMaxWidth()) { Text("Notifications & device permissions") }
             }
 
-            if (blockedUsers.isNotEmpty()) {
-                SettingsCard("Blocked Users (${blockedUsers.size})") {
-                    blockedUsers.forEach { b ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(b.blockedName.ifBlank { b.blockedUid }, modifier = Modifier.weight(1f), color = SoftLoveDarkText)
-                            TextButton(onClick = { scope.launch { viewModel.socialRepo.unblockUser(b.blockedUid) } }) {
-                                Text("Unblock", color = SoftLoveDeepPink)
-                            }
-                        }
-                    }
+            SettingsCard("Blocked accounts") {
+                Row(Modifier.fillMaxWidth().clickable { page = "blocked" }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Manage blocked accounts", Modifier.weight(1f), color = SoftLoveDarkText)
+                    Text("${blockedUsers.size}  ›", color = SoftLoveDeepPink)
                 }
             }
 
@@ -444,6 +557,7 @@ fun SettingsScreen(
                     .testTag("logout_button")
             ) {
                 Text("Logout", color = SoftLoveDeepPink, fontWeight = FontWeight.Bold)
+            }
             }
         }
     }

@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.media.AudioManager
@@ -116,6 +117,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.FirebaseWebRtcCallSession
 import com.example.core.WebRtcCallClient
 import com.example.core.MediaUtils
+import com.example.core.ChatSyncPolicy
+import com.example.core.LocationSharePolicy
 import com.example.data.model.ChatMessage
 import com.example.data.repository.CallSession
 import com.example.data.model.ChatThemeOption
@@ -132,6 +135,10 @@ import com.example.ui.theme.SoftLoveLightPink
 import com.example.ui.theme.SoftLovePrimaryPink
 import com.example.ui.theme.SoftLoveSecondaryText
 import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.CurrentLocationRequest
+import com.google.android.gms.location.Priority
+import com.google.android.gms.tasks.CancellationTokenSource
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
@@ -166,7 +173,7 @@ fun IndividualChatScreen(
     val chatFlow = remember(chatId, me.userId, otherUid, chatRetry) {
         if (!validKeys) flowOf<UiState<ChatThread?>>(UiState.Error("Chat unavailable"))
         else viewModel.chatRepo.observeChat(chatId).map<ChatThread?,UiState<ChatThread?>> { UiState.Success(it) }
-            .catch { e -> if(e is CancellationException)throw e;emit(UiState.Error("Could not load chat")) }
+            .catch { e -> if(e is CancellationException)throw e;emit(UiState.Error(ChatSyncPolicy.failure(e, "Chat"))) }
     }
     val chatState by chatFlow.collectAsStateWithLifecycle(initialValue = UiState.Loading)
     val chat = (chatState as? UiState.Success)?.data
@@ -178,7 +185,7 @@ fun IndividualChatScreen(
         ProfilePage("Chat",onBack) {
             if (chatState is UiState.Loading) CircularProgressIndicator(Modifier.padding(20.dp))
             else {
-                Text("Chat unavailable or restricted.",Modifier.padding(16.dp))
+                Text((chatState as? UiState.Error)?.message ?: "Chat unavailable or restricted.",Modifier.padding(16.dp))
                 if (validKeys) TextButton(onClick={chatRetry++}) { Text("Retry") }
             }
         }
@@ -207,11 +214,12 @@ fun IndividualChatScreen(
         return
     }
     var historyRetry by remember(chatId) { mutableIntStateOf(0) }
-    var historyError by remember(chatId,historyRetry) { mutableStateOf(false) }
+    var historyError by remember(chatId,historyRetry) { mutableStateOf<String?>(null) }
     val historyFlow=remember(chatId, historyRetry){
-        viewModel.chatRepo.observeMessageHistory(chatId).map { historyError=false; it }.catch { e ->
+        viewModel.chatRepo.observeMessageHistory(chatId).map { historyError=null; it }.catch { e ->
             if (e is CancellationException) throw e
-            historyError=true;emit(emptyList())
+            historyError=ChatSyncPolicy.failure(e, "Messages")
+            if (ChatSyncPolicy.accessDenied(e)) emit(emptyList())
         }
     }
     val history by historyFlow.collectAsStateWithLifecycle(initialValue=emptyList())
@@ -261,13 +269,18 @@ fun IndividualChatScreen(
     var menuExpanded by remember { mutableStateOf(false) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
+    var themeSaving by remember(chatId) { mutableStateOf(false) }
+    var confirmHideChat by remember(chatId) { mutableStateOf(false) }
     var showEmojiBar by remember { mutableStateOf(false) }
     var showSearchBar by remember { mutableStateOf(false) }
     var searchInChat by remember { mutableStateOf("") }
     var showMemesSheet by remember { mutableStateOf(false) }
     var showGifDialog by remember { mutableStateOf(false) }
     var gifUrlInput by remember { mutableStateOf("") }
-    var confirmLocation by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var confirmLocation by remember(chatId) { mutableStateOf<Pair<Double, Double>?>(null) }
+    var locationLoading by remember(chatId) { mutableStateOf(false) }
+    var locationSending by remember(chatId) { mutableStateOf(false) }
+    var locationMessageId by remember(chatId) { mutableStateOf("") }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var mediaUploadProgress by remember { mutableStateOf<Float?>(null) }
     var replyingTo by remember { mutableStateOf<ChatMessage?>(null) }
@@ -528,23 +541,13 @@ fun IndividualChatScreen(
     // A background or unaccepted request must not be marked seen.
     val inboxLifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val inboxLifecycleState by inboxLifecycle.currentStateFlow.collectAsStateWithLifecycle()
-    val latestTypedAt=chat?.lastMessageTypeAt?.takeIf{it==chat?.updatedAt}
-    val newestMessageAt=messages.lastOrNull()?.createdAt
-    val hasCurrentPreview=latestTypedAt==null||(newestMessageAt!=null&&newestMessageAt>=latestTypedAt)
-    val canMarkRead=chat!=null&&incomingRequest==null&&!isOtherBlocked&&inboxLifecycleState==androidx.lifecycle.Lifecycle.State.RESUMED&&hasCurrentPreview
-    LaunchedEffect(chat?.id,chat?.updatedAt,chat?.unreadBy,chat?.unreadCounts,messages.lastOrNull()?.id,canMarkRead) {
-        if(canMarkRead)viewModel.clearManualUnread(chatId)
-        if(canMarkRead&&messages.isNotEmpty()){
-            chat?.let { viewModel.chatRepo.markChatRead(it, shareReadReceipt = me.showReadReceipts) }
-        }
+    val hasCurrentPreview = chat?.let { com.example.data.model.InboxPolicy.hasViewedLatest(it, messages.lastOrNull()) } == true
+    val canMarkRead = chat != null && incomingRequest == null && !isOtherBlocked &&
+        inboxLifecycleState == androidx.lifecycle.Lifecycle.State.RESUMED && historyError == null && hasCurrentPreview
+    LaunchedEffect(chat?.id, chat?.updatedAt, chat?.unreadBy, chat?.unreadCounts, messages.lastOrNull()?.id, canMarkRead, me.showReadReceipts) {
+        if (canMarkRead) chat?.let { viewModel.markViewedChat(it, messages, me.showReadReceipts) }
     }
-    LaunchedEffect(messages, me.userId, me.showReadReceipts,canMarkRead) {
-        if(canMarkRead)viewModel.chatRepo.markMessagesDeliveredAndRead(
-            chatId = chatId,
-            myUid = me.userId,
-            messages = messages,
-            sendReadReceipts = me.showReadReceipts
-        )
+    LaunchedEffect(messages, me.userId) {
         // Reconcile optimistic messages confirmed by Firestore listener
         val confirmedIds = messages.mapNotNull { it.clientMessageId.ifBlank { null } }.toSet()
         pendingMessages.removeAll { it.clientMessageId in confirmedIds }
@@ -672,22 +675,34 @@ fun IndividualChatScreen(
         } else viewModel.showToast("Camera permission required.")
     }
 
-    // Location sharing
+    // One-time foreground-only approximate location, never background tracking.
     fun fetchCurrentLocation() {
-        val fused = LocationServices.getFusedLocationProviderClient(context)
-        fused.lastLocation
-            .addOnSuccessListener { loc ->
-                if (loc != null) confirmLocation = loc.latitude to loc.longitude
-                else viewModel.showToast("Could not get current location. Try again outdoors.")
-            }
-            .addOnFailureListener {
-                viewModel.showToast("Location unavailable.")
-            }
+        if (locationLoading || locationSending) return
+        locationLoading = true
+        scope.launch {
+            val cancellation = CancellationTokenSource()
+            try {
+                val request = CurrentLocationRequest.Builder()
+                    .setPriority(Priority.PRIORITY_BALANCED_POWER_ACCURACY)
+                    .setMaxUpdateAgeMillis(LocationSharePolicy.MAX_FIX_AGE_MS)
+                    .setDurationMillis(15_000L)
+                    .build()
+                val loc = LocationServices.getFusedLocationProviderClient(context)
+                    .getCurrentLocation(request, cancellation.token).await()
+                val approximate = loc?.let { LocationSharePolicy.approximate(it.latitude, it.longitude) }
+                if (approximate != null) {
+                    confirmLocation = approximate
+                    locationMessageId = UUID.randomUUID().toString()
+                } else viewModel.showToast("No recent location available. Enable location and try again.")
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { viewModel.showToast("Location unavailable. Check permission and location settings.") }
+            finally { cancellation.cancel(); locationLoading = false }
+        }
     }
 
     val locationPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) fetchCurrentLocation()
-        else viewModel.showToast("Location permission denied.")
+        else viewModel.showToast("Location permission denied. No location was shared.")
     }
 
     val displayedMessages = remember(messages, searchInChat) {
@@ -786,6 +801,7 @@ fun IndividualChatScreen(
                             DropdownMenuItem(text = { Text("View Profile") }, onClick = { menuExpanded = false; onOpenProfile(otherUid) })
                             DropdownMenuItem(text = { Text("Play Games") }, onClick = { menuExpanded = false; onOpenGamesPicker(chatId, otherUid, other?.fullName ?: "Friend") })
                             DropdownMenuItem(text = { Text("Chat Theme") }, onClick = { menuExpanded = false; showThemeDialog = true })
+                            DropdownMenuItem(text = { Text("Refresh messages") }, onClick = { menuExpanded = false; historyRetry++ })
                             DropdownMenuItem(text = { Text("Search in Conversation") }, onClick = { menuExpanded = false; showSearchBar = !showSearchBar })
                             DropdownMenuItem(
                                 text = { Text(if (isMuted) "Unmute Notifications" else "Mute Notifications") },
@@ -816,14 +832,8 @@ fun IndividualChatScreen(
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("Clear Chat for Me") },
-                                onClick = {
-                                    menuExpanded = false
-                                    scope.launch {
-                                        viewModel.chatRepo.deleteChat(chatId)
-                                        onBack()
-                                    }
-                                }
+                                text = { Text("Hide from my inbox") },
+                                onClick = { menuExpanded = false; confirmHideChat = true }
                             )
                         }
                     }
@@ -860,8 +870,8 @@ fun IndividualChatScreen(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (historyError) item(key="message_load_error") {
-                TextButton(onClick={historyRetry++},modifier=Modifier.fillMaxWidth()) { Text("Messages unavailable · Retry") }
+            if (historyError != null) item(key="message_load_error") {
+                TextButton(onClick={historyRetry++},modifier=Modifier.fillMaxWidth()) { Text("${historyError} · Retry") }
             }
             if (totalMessageCount > messages.size && searchInChat.isBlank()) {
                 item(key = "load_older") {
@@ -948,7 +958,8 @@ fun IndividualChatScreen(
                     },
                     onOpenLocation = { lat, lng ->
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lng?q=$lat,$lng"))
-                        context.startActivity(intent)
+                        try { context.startActivity(intent) }
+                        catch (_: ActivityNotFoundException) { viewModel.showToast("No maps app installed.") }
                     }
                 )
             }
@@ -1156,9 +1167,10 @@ fun IndividualChatScreen(
                 }
                 AttachOptionRow(Icons.Filled.LocationOn, "Location", "Share current location once") {
                     showAttachSheet = false
-                    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
                     if (granted) fetchCurrentLocation()
-                    else locationPermLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                    else locationPermLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
                 }
             }
         }
@@ -1213,11 +1225,14 @@ fun IndividualChatScreen(
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    showThemeDialog = false
+                                .clickable(enabled = !themeSaving) {
+                                    themeSaving = true
                                     scope.launch {
-                                        viewModel.chatRepo.updateChatTheme(chatId, option.label)
-                                        viewModel.showToast("Theme changed to ${option.label}")
+                                        try {
+                                            viewModel.chatRepo.updateChatTheme(chatId, option.label)
+                                                .onSuccess { showThemeDialog = false; viewModel.showToast("Theme changed to ${option.label}") }
+                                                .onFailure { viewModel.showToast(ChatSyncPolicy.failure(it, "Chat theme")) }
+                                        } finally { themeSaving = false }
                                     }
                                 },
                             shape = RoundedCornerShape(14.dp),
@@ -1230,7 +1245,7 @@ fun IndividualChatScreen(
                             ) {
                                 Box(modifier = Modifier.size(22.dp).clip(CircleShape).background(option.outgoingColor))
                                 Spacer(modifier = Modifier.width(10.dp))
-                                Text(option.label, color = if (option == ChatThemeOption.DARK) Color.White else SoftLoveDarkText, fontWeight = FontWeight.SemiBold)
+                                Text(option.label, color = option.incomingTextColor, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -1240,32 +1255,53 @@ fun IndividualChatScreen(
         )
     }
 
+    if (confirmHideChat) {
+        AlertDialog(onDismissRequest = { confirmHideChat = false }, title = { Text("Hide this chat?") },
+            text = { Text("This only hides it from your inbox until a new message. No chat or messages are deleted.") },
+            confirmButton = { TextButton(onClick = {
+                confirmHideChat = false
+                scope.launch {
+                    try {
+                        viewModel.inboxRepo.preference(me.userId, chatId, mapOf(
+                            "hiddenAt" to com.google.firebase.firestore.FieldValue.serverTimestamp(), "markedUnread" to false))
+                        onBack()
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { viewModel.showToast(ChatSyncPolicy.preferenceFailure(e)) }
+                }
+            }) { Text("Hide") } }, dismissButton = { TextButton(onClick = { confirmHideChat = false }) { Text("Cancel") } })
+    }
+
+    if (locationLoading) {
+        AlertDialog(onDismissRequest = {}, title = { Text("Finding approximate location…") },
+            text = { Text("No location is sent until you confirm.") }, confirmButton = {})
+    }
+
     // Confirm location share
     confirmLocation?.let { (lat, lng) ->
         AlertDialog(
-            onDismissRequest = { confirmLocation = null },
+            onDismissRequest = { if (!locationSending) confirmLocation = null },
             containerColor = Color.White,
             title = { Text("Share Current Location?") },
-            text = { Text("Your approximate coordinates (%.4f, %.4f) will be sent once. No continuous tracking.".format(lat, lng)) },
+            text = { Text("Send approximate coordinates (${LocationSharePolicy.label(lat, lng)}) to this chat once? The recipient may retain the message. No continuous tracking.") },
             confirmButton = {
                 TextButton(
+                    enabled = !locationSending,
                     onClick = {
-                        confirmLocation = null
+                        locationSending = true
                         scope.launch {
-                            viewModel.chatRepo.sendMessage(
-                                chatId = chatId,
-                                otherUid = otherUid,
-                                type = "location",
-                                text = "Current Location",
-                                lat = lat,
-                                lng = lng,
-                                locationLabel = "%.4f, %.4f".format(lat, lng)
-                            )
+                            try {
+                                viewModel.chatRepo.sendMessage(
+                                    chatId = chatId, otherUid = otherUid, type = "location",
+                                    text = "Approximate location", clientMessageId = locationMessageId,
+                                    lat = lat, lng = lng, locationLabel = LocationSharePolicy.label(lat, lng)
+                                ).onSuccess { confirmLocation = null }
+                                    .onFailure { viewModel.showToast(ChatSyncPolicy.failure(it, "Location message")) }
+                            } finally { locationSending = false }
                         }
                     }
-                ) { Text("Send Once", color = SoftLoveDeepPink) }
+                ) { Text(if (locationSending) "Sending…" else "Send Once", color = SoftLoveDeepPink) }
             },
-            dismissButton = { TextButton(onClick = { confirmLocation = null }) { Text("Cancel") } }
+            dismissButton = { TextButton(enabled = !locationSending, onClick = { confirmLocation = null }) { Text("Cancel") } }
         )
     }
 

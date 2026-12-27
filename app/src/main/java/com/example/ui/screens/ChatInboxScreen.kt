@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.*
+import com.example.core.ChatSyncPolicy
 import com.example.data.repository.InboxRepository
 import com.example.ui.MainViewModel
 import com.example.ui.components.UserAvatar
@@ -62,7 +63,12 @@ fun ChatInboxScreen(
         (recent+eligibleNotePeers.sorted()).distinct().take(24).toSet()
     }
     val noteFlow=remember(repo,me.userId,notePeers,generation){repo.notes(me.userId,notePeers)}
-    val notes by noteFlow.collectAsStateWithLifecycle(initialValue=emptyList())
+    val peerNotes by noteFlow.collectAsStateWithLifecycle(initialValue=emptyList())
+    var noteRetry by remember(me.userId) { mutableIntStateOf(0) }
+    val ownNoteFlow = remember(repo, me.userId, generation, noteRetry) { repo.ownNote(me.userId) }
+    val ownNoteState by ownNoteFlow.collectAsStateWithLifecycle(initialValue = UiState.Loading)
+    val ownNote = (ownNoteState as? UiState.Success)?.data
+    val notes = listOfNotNull(ownNote) + peerNotes
     val stories by viewModel.storyTrayV2State.collectAsStateWithLifecycle()
     val closeFlow=remember(viewModel,me.userId){viewModel.storyV2Repo.closeFriends(me.userId).catch{e->if(e is CancellationException)throw e;emit(emptySet())}}
     val closeFriends by closeFlow.collectAsStateWithLifecycle(initialValue=emptySet())
@@ -100,7 +106,6 @@ fun ChatInboxScreen(
     fun other(chat:ChatThread)=InboxPolicy.other(chat,me.userId).orEmpty()
     fun open(chat:ChatThread){
         if(InboxPolicy.incoming(chat,me.userId)){requestPreviewId=chat.id;return}
-        viewModel.clearManualUnread(chat.id)
         onOpenDirectChat(chat.id,other(chat))
     }
     fun accept(chat:ChatThread){
@@ -225,20 +230,66 @@ fun ChatInboxScreen(
         }
         InboxBottomNav(counts.total.toLong(),me,onNavigate)
     }
-    if(noteEdit){
-        val existing=notes.firstOrNull{it.id==me.userId&&it.active(clock)}
-        var text by remember{mutableStateOf(existing?.text.orEmpty())};var track by remember{mutableStateOf(existing?.track.orEmpty())};var artist by remember{mutableStateOf(existing?.artist.orEmpty())};var audience by remember{mutableStateOf(existing?.audience?:"friends")}
-        AlertDialog(onDismissRequest={if(!noteBusy)noteEdit=false},title={Text("Your 24-hour note")},
-            text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-                OutlinedTextField(text,{text=it.take(60)},label={Text("Note · 60 characters")})
-                OutlinedTextField(track,{track=it.take(100)},label={Text("Track title (optional)")})
-                OutlinedTextField(artist,{artist=it.take(100)},label={Text("Artist (optional)")})
-                Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){listOf("friends" to "Friends","mutual_followers" to "Mutual follows").forEach{(key,label)->FilterChip(selected=audience==key,onClick={audience=key},label={Text(label)},enabled=!noteBusy)}}
-                Text("Visible to the selected audience for 24 hours. Music is a text tag; no audio is uploaded.",color=T.Secondary)
-                if(existing!=null)TextButton(enabled=!noteBusy,onClick={noteBusy=true;scope.launch{try{repo.removeNote(me.userId);noteEdit=false}catch(e:CancellationException){throw e}catch(_:Exception){viewModel.showToast("Could not remove note")}finally{noteBusy=false}}}){Text("Remove note")}
-            }},
-            confirmButton={TextButton(enabled=!noteBusy&&(text.isNotBlank()||track.isNotBlank()),onClick={noteBusy=true;scope.launch{try{repo.publish(me.userId,text,track,artist,audience);noteEdit=false}catch(e:CancellationException){throw e}catch(_:Exception){viewModel.showToast("Note could not be posted. Retry.")}finally{noteBusy=false}}}){Text(if(noteBusy)"Posting…" else "Post note")}},
-            dismissButton={TextButton(onClick={noteEdit=false},enabled=!noteBusy){Text("Cancel")}})
+    if (noteEdit) {
+        when (val state = ownNoteState) {
+            UiState.Loading -> AlertDialog(onDismissRequest = { noteEdit = false },
+                title = { Text("Your note") },
+                text = { Text("Checking your existing note…") },
+                confirmButton = { TextButton(onClick = { noteRetry++ }) { Text("Retry") } },
+                dismissButton = { TextButton(onClick = { noteEdit = false }) { Text("Close") } })
+            is UiState.Error -> AlertDialog(onDismissRequest = { noteEdit = false },
+                title = { Text("Your note is unavailable") },
+                text = { Text(state.message + " Your existing note has not been changed.") },
+                confirmButton = { TextButton(onClick = { noteRetry++ }) { Text("Retry") } },
+                dismissButton = { TextButton(onClick = { noteEdit = false }) { Text("Close") } })
+            is UiState.Success -> {
+                val existing = state.data?.takeIf { it.active(clock) || it.state == "draft" }
+                var text by remember { mutableStateOf(existing?.text.orEmpty()) }
+                var track by remember { mutableStateOf(existing?.track.orEmpty()) }
+                var artist by remember { mutableStateOf(existing?.artist.orEmpty()) }
+                var audience by remember { mutableStateOf(existing?.audience ?: "friends") }
+                var noteError by remember { mutableStateOf<String?>(null) }
+                AlertDialog(onDismissRequest = { if (!noteBusy) noteEdit = false },
+                    title = { Text(if (existing?.active(clock) == true) "Edit your note" else "Leave a note") },
+                    text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        UserAvatar(name = me.fullName, photoUrl = me.photoUrl, size = 64.dp)
+                        OutlinedTextField(text, { text = it.take(60) }, label = { Text("What's on your mind?") },
+                            enabled = !noteBusy, supportingText = { Text("${text.length}/60") }, modifier = Modifier.fillMaxWidth().testTag("note_text"))
+                        OutlinedTextField(track, { track = it.take(100) }, label = { Text("Track title (text tag only)") }, enabled = !noteBusy)
+                        OutlinedTextField(artist, { artist = it.take(100) }, label = { Text("Artist (optional)") }, enabled = !noteBusy)
+                        Text("Share with", color = T.Primary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("friends" to "Friends", "mutual_followers" to "Mutual follows").forEach { (key, label) ->
+                                FilterChip(selected = audience == key, onClick = { audience = key }, label = { Text(label) }, enabled = !noteBusy)
+                            }
+                        }
+                        Text("Disappears after 24 hours. Only your selected audience can see it; replies are private. Music tags do not play audio.", color = T.Secondary)
+                        if (existing?.state == "draft") Text("A previous post was interrupted. You can finish it or remove the draft.", color = T.Secondary)
+                        noteError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        if (existing != null) TextButton(enabled = !noteBusy, onClick = {
+                            noteBusy = true; noteError = null
+                            scope.launch {
+                                try { repo.removeNote(me.userId); noteEdit = false }
+                                catch (e: CancellationException) { throw e }
+                                catch (e: Exception) { noteError = ChatSyncPolicy.failure(e, "Note removal") }
+                                finally { noteBusy = false }
+                            }
+                        }) { Text("Delete note") }
+                    } },
+                    confirmButton = { TextButton(enabled = !noteBusy && (text.isNotBlank() || track.isNotBlank()), onClick = {
+                        noteBusy = true; noteError = null
+                        scope.launch {
+                            try { repo.publish(me.userId, text, track, artist, audience); noteEdit = false }
+                            catch (e: CancellationException) { throw e }
+                            catch (e: Exception) { noteError = ChatSyncPolicy.failure(e, "Note publishing") }
+                            finally { noteBusy = false }
+                        }
+                    }, modifier = Modifier.testTag("note_share")) {
+                        Text(if (noteBusy) "Sharing…" else if (existing?.active(clock) == true) "Share updated note" else "Share")
+                    } },
+                    dismissButton = { TextButton(onClick = { noteEdit = false }, enabled = !noteBusy) { Text("Cancel") } })
+            }
+        }
     }
     replyNote?.let{note->AlertDialog(onDismissRequest={if(!connecting)replyNote=null},title={Text("Reply to "+(peers[note.id]?.fullName?:"note"))},text={Column{Text(note.text);OutlinedTextField(message,{message=it.take(1000)},label={Text("Private reply")})}},confirmButton={TextButton(enabled=message.isNotBlank()&&!connecting&&note.active(clock),onClick={connect(note.id,"Reply to note: "+message)}){Text("Send")}},dismissButton={TextButton(enabled=!connecting,onClick={replyNote=null}){Text("Cancel")}})}
     if(map)AlertDialog(onDismissRequest={map=false},title={Text("Friends map · Location off")},text={Text("For You does not collect or share your location in the inbox. Live friend locations are not enabled in this build.")},confirmButton={TextButton(onClick={map=false}){Text("Close")}})

@@ -74,7 +74,7 @@ internal fun NotesAndMapTray(me:UserProfile,notes:List<InboxNote>,directory:Map<
     onEdit:()->Unit,onReply:(InboxNote)->Unit,onAvatar:(String)->Unit,onMap:()->Unit){
     val own=notes.firstOrNull{it.id==me.userId}
     LazyRow(contentPadding=PaddingValues(horizontal=T.Gutter,vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)){
-        item(key="own_note"){NoteTile(me.fullName,me.photoUrl,"Your note",own,me.userId in active,me.userId in seen,true,onEdit,{onAvatar(me.userId)})}
+        item(key="own_note"){NoteTile(me.fullName,me.photoUrl,"Your note",own,me.userId in active,me.userId in seen,true,onEdit,onEdit)}
         items(notes.filter{it.id!=me.userId && directory.containsKey(it.id)},key={it.id}){note->
             val user=directory.getValue(note.id)
             NoteTile(user.fullName,user.photoUrl,user.username.ifBlank{user.fullName},note,note.id in active,note.id in seen,false,{onReply(note)},{onAvatar(note.id)})
@@ -104,8 +104,8 @@ private fun NoteTile(name:String,photo:String,label:String,note:InboxNote?,activ
                 }
             }
         }
-        Text(label,color=T.Primary,fontWeight=FontWeight.Medium,style=MaterialTheme.typography.labelMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
-        if(own)Text("Location off",color=T.Secondary,style=MaterialTheme.typography.labelSmall)
+        Text(label,modifier=if(own) Modifier.clickable(onClick=onBubble).testTag("your_note") else Modifier,color=T.Primary,fontWeight=FontWeight.Medium,style=MaterialTheme.typography.labelMedium,maxLines=1,overflow=TextOverflow.Ellipsis)
+        if(own)Text(if(note==null)"Tap to share" else "Tap to edit",modifier=Modifier.clickable(onClick=onBubble),color=T.Secondary,style=MaterialTheme.typography.labelSmall)
     }
 }
 

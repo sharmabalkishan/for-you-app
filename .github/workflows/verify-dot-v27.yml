@@ -1,0 +1,119 @@
+name: For You V27 app-only validation (no release or deployment)
+on:
+  push:
+    branches: [feat/for-you-v27-stability-and-editor]
+    paths:
+      - 'app/**'
+      - 'firestore.compatibility.test.js'
+      - 'firestore.test.js'
+      - 'firestore.rules'
+      - 'docs/production-v6-reference.rules'
+      - '.github/workflows/verify-dot-v27.yml'
+permissions:
+  contents: read
+concurrency:
+  group: native-v27-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  firestore-compatibility:
+    if: github.ref == 'refs/heads/feat/for-you-v27-stability-and-editor'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '25'}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: npm install --no-save firebase-tools@16.0.1 @firebase/rules-unit-testing firebase
+      - run: npx firebase emulators:exec --only firestore --project demo-no-project 'node --test --test-concurrency=1 firestore.test.js firestore.compatibility.test.js'
+  signed-emulator-smoke:
+    if: github.ref == 'refs/heads/feat/for-you-v27-stability-and-editor'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      METERED_TURN_API_KEY: ${{ secrets.METERED_TURN_API_KEY }}
+      EXPECTED_CERT: 84c1f15953e00a3bb785bfdd0b9454664820f309ff4ef89024b83de16be66e84
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '21'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '9.3.1'}
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 emulator system-images;android-35;google_apis;x86_64'
+      - name: Verify existing permanent signer without generating any key
+        shell: bash
+        run: |
+          set -euo pipefail
+          for v in KEYSTORE_BASE64 STORE_PASSWORD KEY_PASSWORD METERED_TURN_API_KEY; do test -n "${!v}" || { echo "Missing existing required configuration: $v"; exit 1; }; done
+          umask 077
+          key="$RUNNER_TEMP/foryou-existing.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$key"
+          keytool -exportcert -keystore "$key" -storepass "$STORE_PASSWORD" -alias upload -file "$RUNNER_TEMP/foryou-cert.der" >/dev/null
+          test "$(sha256sum "$RUNNER_TEMP/foryou-cert.der" | awk '{print $1}')" = "$EXPECTED_CERT"
+          echo "KEYSTORE_PATH=$key" >> "$GITHUB_ENV"
+      - name: Compile and run app-only unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --no-configuration-cache :app:compileReleaseKotlin :app:testReleaseUnitTest \
+            --tests 'com.example.core.ProfileEditPolicyTest' --tests 'com.example.core.PostPhotoEditPolicyTest' \
+            --tests 'com.example.core.PostPhotoEditorTest' --tests 'com.example.core.FirestoreErrorPrivacyTest' \
+            --tests 'com.example.core.ChatSyncPolicyTest' --tests 'com.example.core.LocationSharePolicyTest' \
+            --tests 'com.example.core.ViewedChatPolicyTest' --tests 'com.example.core.InboxNotePolicyTest' --tests 'com.example.core.InboxPolicyV20Test' \
+            --tests 'com.example.core.CarouselMediaV24Test' --tests 'com.example.core.FeedAccessPolicyTest'
+      - name: Assemble signed APK for local emulator only
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --no-configuration-cache :app:assembleRelease
+          apk=app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/foryou-apk-cert.txt"
+          grep -iFxq "Signer #1 certificate SHA-256 digest: $EXPECTED_CERT" "$RUNNER_TEMP/foryou-apk-cert.txt"
+          test "$(grep -c 'certificate SHA-256 digest:' "$RUNNER_TEMP/foryou-apk-cert.txt")" -eq 1
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" | grep "^package: name='com.aistudio.foryou.app' versionCode='27' versionName='1.4.7-test'"
+      - name: Install and launch on an isolated Android emulator (offline, no real account, no voice call)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+          echo no | avdmanager create avd --force -n foryou_qa -k 'system-images;android-35;google_apis;x86_64'
+          "$ANDROID_HOME/emulator/emulator" -avd foryou_qa -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emu_pid=$!
+          trap 'kill "$emu_pid" 2>/dev/null || true' EXIT
+          timeout 240 adb wait-for-device
+          for i in $(seq 1 90); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            sleep 3
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell input keyevent 82
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb install -r app/build/outputs/apk/release/app-release.apk
+          # Emulator permissions only; no camera, microphone or location permission is granted.
+          adb shell pm grant com.aistudio.foryou.app android.permission.POST_NOTIFICATIONS
+          adb logcat -c
+          adb shell am start -W -n com.aistudio.foryou.app/com.example.MainActivity
+          for i in $(seq 1 8); do
+            sleep 4
+            if adb shell uiautomator dump /sdcard/foryou-ui.xml >/dev/null 2>&1 && adb shell cat /sdcard/foryou-ui.xml | grep -q 'Welcome Back'; then break; fi
+          done
+          test -n "$(adb shell pidof com.aistudio.foryou.app)"
+          adb shell uiautomator dump /sdcard/foryou-ui.xml >/dev/null
+          adb shell cat /sdcard/foryou-ui.xml | grep -q 'Welcome Back'
+          if adb logcat -d -s AndroidRuntime:E | grep -q 'Process: com.aistudio.foryou.app'; then echo 'For You launch crashed'; exit 1; fi
+          echo 'Permanent-signed APK installed; signed-out login UI visible offline; no voice test or production account data.'
+          adb shell rm -f /sdcard/foryou-ui.xml
+      - name: Remove signing materials and APK (no upload)
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/foryou-existing.jks" "$RUNNER_TEMP/foryou-cert.der" "$RUNNER_TEMP/foryou-apk-cert.txt" app/build/outputs/apk/release/app-release.apk

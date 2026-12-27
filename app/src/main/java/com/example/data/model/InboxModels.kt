@@ -29,6 +29,20 @@ data class InboxNote(
     fun active(now: Long) = state == "active" && (expiresAt?.toDate()?.time ?: 0L) > now
 }
 
+object InboxNotePolicy {
+    const val LIFETIME_SECONDS = 86_400L
+    data class Draft(val text: String, val track: String, val artist: String, val audience: String)
+    fun draft(text: String, track: String, artist: String, audience: String): Draft {
+        require(audience in setOf("friends", "mutual_followers"))
+        val normalized = Draft(text.trim().take(60), track.trim().take(100), artist.trim().take(100), audience)
+        require(normalized.text.isNotBlank() || normalized.track.isNotBlank())
+        return normalized
+    }
+    fun expiry(created: Timestamp): Timestamp = Timestamp(created.seconds + LIFETIME_SECONDS, created.nanoseconds)
+    fun canResume(created: Timestamp?, now: Timestamp): Boolean =
+        created != null && expiry(created) > now
+}
+
 object InboxPolicy {
     val mediaTypes=setOf("photo","video","gif","meme","shared_post","story_reply","story_share")
     fun other(chat:ChatThread,uid:String):String?=
@@ -39,6 +53,26 @@ object InboxPolicy {
     fun declined(chat:ChatThread,uid:String,preference:InboxPreference)=incoming(chat,uid)&&preference.declinedRequest
     fun unread(chat: ChatThread, uid: String, preference: InboxPreference): Long =
         maxOf((chat.unreadCounts[uid] ?: 0L).coerceAtLeast(0L), if (uid in chat.unreadBy || preference.markedUnread) 1L else 0L)
+
+    /** Do not clear unread while history is still loading or an older cached message is shown. */
+    fun hasViewedLatest(chat: ChatThread, message: ChatMessage?): Boolean {
+        if (message == null || message.id.isBlank() || message.createdAt == null ||
+            message.senderId != chat.lastSenderId) return false
+        chat.lastMessageTypeAt?.let { return message.createdAt >= it }
+        // Legacy threads have no typed timestamp. A newer matching message is safe;
+        // after metadata-only activity, verify the actual rendered preview.
+        chat.updatedAt?.let { if (message.createdAt >= it) return true }
+        val preview = when (message.type) {
+            "photo" -> "Sent a photo"
+            "video" -> "Shared a video"
+            "gif" -> "Sent a GIF"
+            "location" -> "Shared a location"
+            "meme" -> "Sent a meme"
+            "game_invite" -> "Game invite: ${message.text}"
+            else -> message.text.take(120)
+        }
+        return chat.lastMessage.isNotBlank() && preview == chat.lastMessage
+    }
 
     fun visible(chat: ChatThread, preference: InboxPreference): Boolean =
         (preference.hiddenAt?.toDate()?.time ?: Long.MIN_VALUE) < (chat.updatedAt?.toDate()?.time ?: 0L)

@@ -108,6 +108,9 @@ import com.example.core.ReelEditSettings
 import com.example.core.ReelEditPolicy
 import com.example.core.ReelAudioMode
 import com.example.core.PreparedStory
+import com.example.core.PostPhotoEditor
+import com.example.core.PostPhotoEdits
+import com.example.core.PostPhotoTone
 import com.example.core.StoryOverlay
 import com.example.ui.screens.reels.ReelEditorPanel
 import com.example.ui.screens.stories.StoryCameraMedia
@@ -125,7 +128,12 @@ import com.example.ui.theme.SoftLoveLightPink
 import com.example.ui.theme.SoftLoveSecondaryText
 import kotlinx.coroutines.launch
 
-private data class SelectedMediaItem(val uri: Uri, val rotation: Float = 0f, val dataUri: String = "")
+private data class SelectedMediaItem(
+    val uri: Uri,
+    val originalDataUri: String,
+    val dataUri: String = originalDataUri,
+    val edits: PostPhotoEdits = PostPhotoEdits()
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -174,7 +182,9 @@ fun CreatePostScreen(
     var preparing by remember{mutableStateOf(false)}
     var savingVideo by remember{mutableStateOf(false)}
     var selectingCover by remember{mutableStateOf(false)}
-    val processing=publishing||preparing||savingVideo||selectingCover
+    var photoEditing by remember { mutableStateOf(false) }
+    var editingPhotoIndex by remember { mutableStateOf(0) }
+    val processing=publishing||preparing||savingVideo||selectingCover||photoEditing
     BackHandler(processing) { }
     var uploadProgress by remember{mutableStateOf(0f)}
     var videoDuration by remember(selectedVideoUri){mutableStateOf(0L)}
@@ -205,7 +215,7 @@ fun CreatePostScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     fun resetDraft(carousel:Boolean){
-        if(publishing||preparing||savingVideo||selectingCover||loadingInitialMedia)return
+        if(publishing||preparing||savingVideo||selectingCover||photoEditing||loadingInitialMedia)return
         val id=if(carousel)carouselUploadId else uploadId
         if(id.isBlank())return
         preparing=true
@@ -272,14 +282,46 @@ fun CreatePostScreen(
         }
         val res = MediaUtils.compressUriToDataUri(context, uri, maxDimension = 720, quality = 72)
         res.onSuccess { dataUri ->
-            mediaItems.add(SelectedMediaItem(uri = uri, dataUri = dataUri))
+            mediaItems.add(SelectedMediaItem(uri = uri, originalDataUri = dataUri))
         }.onFailure {
             errorMsg = "Could not process selected photo."
         }
     }
 
+    fun editPhoto(item: SelectedMediaItem, next: PostPhotoEdits) {
+        if (photoEditing || publishing || preparing || savingVideo || selectingCover || loadingInitialMedia || carouselMode || clipMode) return
+        if (item.edits == next || mediaItems.none { it === item }) return
+        photoEditing = true
+        errorMsg = null
+        scope.launch {
+            try {
+                val editedDataUri = PostPhotoEditor.render(item.originalDataUri, next)
+                // Resolve the current item again after the async work. A stale index must never
+                // overwrite a replacement or crash after deletion.
+                val currentIndex = mediaItems.indexOfFirst { it === item }
+                if (currentIndex >= 0) {
+                    mediaItems[currentIndex] = item.copy(dataUri = editedDataUri, edits = next)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errorMsg = e.localizedMessage?.take(160) ?: "Could not edit this photo. Your previous edit is kept."
+            } finally {
+                photoEditing = false
+            }
+        }
+    }
+
+    fun removePhoto(item: SelectedMediaItem) {
+        if (photoEditing || publishing || preparing || savingVideo || selectingCover || loadingInitialMedia) return
+        val index = mediaItems.indexOfFirst { it === item }
+        if (index < 0) return
+        mediaItems.removeAt(index)
+        editingPhotoIndex = editingPhotoIndex.coerceIn(0, mediaItems.lastIndex.coerceAtLeast(0))
+    }
+
     fun selectCarousel(uris:List<Uri>){
-        if(uris.isEmpty()||processing||uploadId.isNotBlank()||carouselUploadId.isNotBlank())return
+        if(uris.isEmpty()||photoEditing||processing||uploadId.isNotBlank()||carouselUploadId.isNotBlank())return
         try {
             val inputs=CarouselPreparation.selection(context,uris)
             inputs.forEach { try{context.contentResolver.takePersistableUriPermission(it.uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)}catch(_:Exception){} }
@@ -307,7 +349,7 @@ fun CreatePostScreen(
         if(uris.isNotEmpty())selectCarousel(uris)
     }
     val videoPicker=rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()){uri->
-        if(uri!=null&&!processing&&!carouselMode&&uploadId.isBlank()){
+        if(uri!=null&&!photoEditing&&!processing&&!carouselMode&&uploadId.isBlank()){
             try{context.contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)}catch(_:Exception){}
             mediaItems.clear();selectedVideoUri=uri;reelEdits=ReelEditSettings();preparedClip=null;errorMsg=null
         }
@@ -316,7 +358,7 @@ fun CreatePostScreen(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 3)
     ) { uris ->
         scope.launch {
-            if(processing||carouselMode||uploadId.isNotBlank()||loadingInitialMedia||uris.isEmpty())return@launch
+            if(photoEditing||processing||carouselMode||uploadId.isNotBlank()||loadingInitialMedia||uris.isEmpty())return@launch
             selectedVideoUri=null
             loadingInitialMedia=true
             try{uris.distinct().filter{uri->mediaItems.none{it.uri==uri}}.take((3-mediaItems.size).coerceAtLeast(0)).forEach{addAndCompressUri(it)}}
@@ -328,7 +370,7 @@ fun CreatePostScreen(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
         val uri = pendingCameraUri
-        if (success && uri != null && !processing && !carouselMode && uploadId.isBlank() && !loadingInitialMedia) {
+        if (success && uri != null && !photoEditing && !processing && !carouselMode && uploadId.isBlank() && !loadingInitialMedia) {
             scope.launch {
                 selectedVideoUri=null;loadingInitialMedia=true
                 try{addAndCompressUri(uri)}finally{loadingInitialMedia=false}
@@ -339,7 +381,7 @@ fun CreatePostScreen(
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted && !processing && uploadId.isBlank() && !carouselMode && !loadingInitialMedia) {
+        if (granted && !photoEditing && !processing && uploadId.isBlank() && !carouselMode && !loadingInitialMedia) {
             val uri = MediaUtils.createCameraImageUri(context)
             pendingCameraUri = uri
             cameraLauncher.launch(uri)
@@ -409,7 +451,7 @@ fun CreatePostScreen(
                         else if(clipMode) uploadId.isNotBlank()||videoReady else
                         FeedMediaPolicy.hasSupportedMedia("photo", mediaItems.map { it.dataUri })),
                     onClick = {
-                        if(publishing||preparing||savingVideo||selectingCover||loadingInitialMedia)return@Button
+                        if(publishing||preparing||savingVideo||selectingCover||photoEditing||loadingInitialMedia)return@Button
                         publishing = true
                         errorMsg = null
                         val finalCaption = buildFinalCaption()
@@ -541,17 +583,8 @@ fun CreatePostScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             IconButton(
-                                onClick = {
-                                    scope.launch {
-                                        val nextRot = (item.rotation + 90f) % 360f
-                                        val res = MediaUtils.compressUriToDataUri(
-                                            context, item.uri, maxDimension = 720, quality = 72, rotationDegrees = nextRot
-                                        )
-                                        res.onSuccess { rotated ->
-                                            mediaItems[0] = item.copy(rotation = nextRot, dataUri = rotated)
-                                        }
-                                    }
-                                },
+                                onClick = { editPhoto(item, item.edits.rotateClockwise()) },
+                                enabled = !processing && !loadingInitialMedia,
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
@@ -561,7 +594,8 @@ fun CreatePostScreen(
                                 Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = "Rotate photo", tint = Color.White, modifier = Modifier.size(20.dp))
                             }
                             IconButton(
-                                onClick = { mediaItems.removeAt(0) },
+                                onClick = { removePhoto(item) },
+                                enabled = !processing && !loadingInitialMedia,
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
@@ -597,16 +631,9 @@ fun CreatePostScreen(
                                             .size(32.dp)
                                             .clip(CircleShape)
                                             .background(Color.Black.copy(alpha = 0.55f))
-                                            .clickable {
-                                                scope.launch {
-                                                    val nextRot = (item.rotation + 90f) % 360f
-                                                    val res = MediaUtils.compressUriToDataUri(
-                                                        context, item.uri, maxDimension = 720, quality = 72, rotationDegrees = nextRot
-                                                    )
-                                                    res.onSuccess { rotated ->
-                                                        mediaItems[idx] = item.copy(rotation = nextRot, dataUri = rotated)
-                                                    }
-                                                }
+                                            .clickable(enabled = !processing && !loadingInitialMedia) {
+                                                editingPhotoIndex = idx
+                                                editPhoto(item, item.edits.rotateClockwise())
                                             },
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -617,7 +644,7 @@ fun CreatePostScreen(
                                             .size(32.dp)
                                             .clip(CircleShape)
                                             .background(Color.Black.copy(alpha = 0.55f))
-                                            .clickable { mediaItems.removeAt(idx) },
+                                            .clickable(enabled = !processing && !loadingInitialMedia) { removePhoto(item) },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(Icons.Filled.Close, contentDescription = "Remove", tint = Color.White, modifier = Modifier.size(16.dp))
@@ -626,6 +653,51 @@ fun CreatePostScreen(
                             }
                         }
                     }
+                }
+                val currentPhotoIndex = editingPhotoIndex.coerceIn(0, mediaItems.lastIndex)
+                val editedPhoto = mediaItems[currentPhotoIndex]
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Edit photo ${currentPhotoIndex + 1}", style = MaterialTheme.typography.titleMedium, color = SoftLoveDarkText)
+                    if (mediaItems.size > 1) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            mediaItems.indices.forEach { index ->
+                                FilterChip(
+                                    selected = currentPhotoIndex == index,
+                                    onClick = { editingPhotoIndex = index },
+                                    label = { Text("Photo ${index + 1}") },
+                                    enabled = !processing && !loadingInitialMedia,
+                                    modifier = Modifier.testTag("edit_photo_${index + 1}")
+                                )
+                            }
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(PostPhotoTone.entries) { tone ->
+                            FilterChip(
+                                selected = editedPhoto.edits.tone == tone,
+                                onClick = { editPhoto(editedPhoto, editedPhoto.edits.copy(tone = tone)) },
+                                label = { Text(tone.label) },
+                                enabled = !processing && !loadingInitialMedia,
+                                modifier = Modifier.testTag("post_photo_filter_${tone.name.lowercase()}")
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = { editPhoto(editedPhoto, editedPhoto.edits.rotateClockwise()) },
+                            enabled = !processing && !loadingInitialMedia,
+                            modifier = Modifier.testTag("edit_photo_rotate")
+                        ) { Text("Rotate 90°") }
+                        TextButton(
+                            onClick = { editPhoto(editedPhoto, PostPhotoEdits()) },
+                            enabled = !processing && !loadingInitialMedia && !editedPhoto.edits.isOriginal,
+                            modifier = Modifier.testTag("edit_photo_reset")
+                        ) { Text("Reset edits") }
+                    }
+                    Text(
+                        if (photoEditing) "Applying edit…" else "The edited photo you see is the photo shared. Reset restores your original selection.",
+                        style = MaterialTheme.typography.bodySmall, color = SoftLoveSecondaryText
+                    )
                 }
             } else if (selectedVideoUri != null) {
                 Surface(

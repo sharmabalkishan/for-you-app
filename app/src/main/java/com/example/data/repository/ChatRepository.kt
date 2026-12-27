@@ -13,6 +13,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.snapshots
@@ -285,32 +286,54 @@ class ChatRepository(
         }
     }
 
-    suspend fun markChatRead(chat: ChatThread, shareReadReceipt: Boolean = false): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
-        val hasUnreadCount = (chat.unreadCounts[uid] ?: 0L) > 0L
-        if (uid !in chat.unreadBy && !hasUnreadCount) return Result.success(Unit)
+    suspend fun markChatRead(chat: ChatThread, shareReadReceipt: Boolean = false, viewedLatestMessageId: String? = null): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Please sign in to chat."))
+        if (uid !in chat.unreadBy && (chat.unreadCounts[uid] ?: 0L) <= 0L) return Result.success(Unit)
         return try {
-            val updates = mutableMapOf<String, Any>(
-                "unreadBy" to FieldValue.arrayRemove(uid), "unreadCounts.$uid" to 0L
-            )
-            if (shareReadReceipt) updates["readAt.$uid"] = FieldValue.serverTimestamp()
-            val ref=db.collection("chats").document(chat.id)
-            db.runTransaction{tx->
-                val latest=tx.get(ref)
-                // A newer incoming message must not be cleared by an older read snapshot.
-                val raw=latest.get("unreadCounts") as? Map<*,*>
-                val current=(raw?.get(uid) as? Number)?.toLong()?:0L
-                if(latest.getTimestamp("updatedAt")==chat.updatedAt&&current==(chat.unreadCounts[uid]?:0L)){
-                    tx.update(ref,updates)
-                }
-                Unit
+            val ref = db.collection("chats").document(chat.id)
+            // Legacy previews may repeat the same text, so verify that the latest
+            // server message is the one actually loaded before clearing the badge.
+            if (viewedLatestMessageId != null && chat.lastMessageTypeAt == null) {
+                val newest = ref.collection("messages").orderBy("createdAt", Query.Direction.DESCENDING)
+                    .limit(1).get(Source.SERVER).await().documents.firstOrNull()
+                if (newest?.id != viewedLatestMessageId) return Result.success(Unit)
+            }
+            // Clear only our badge. This legacy-compatible write must not depend on
+            // permission to publish the optional thread-level read receipt.
+            val cleared = db.runTransaction { tx ->
+                val latest = tx.get(ref)
+                val current = (latest.get("unreadCounts") as? Map<*, *>)?.get(uid) as? Number
+                val members = latest.get("participantUids") as? List<*>
+                check(latest.exists() && members?.contains(uid) == true) { "Chat unavailable" }
+                if (latest.getTimestamp("updatedAt") != chat.updatedAt ||
+                    (current?.toLong() ?: 0L) != (chat.unreadCounts[uid] ?: 0L) ||
+                    latest.getString("lastSenderId").orEmpty() != chat.lastSenderId ||
+                    latest.getString("lastMessage").orEmpty() != chat.lastMessage) return@runTransaction false
+                tx.update(ref, mapOf("unreadBy" to FieldValue.arrayRemove(uid), "unreadCounts.$uid" to 0L))
+                true
             }.await()
+            if (cleared && shareReadReceipt) {
+                try {
+                    db.runTransaction { tx ->
+                        val latest = tx.get(ref)
+                        val current = (latest.get("unreadCounts") as? Map<*, *>)?.get(uid) as? Number
+                        // Do not publish a receipt for a newly received, unviewed message.
+                        if (latest.getTimestamp("updatedAt") == chat.updatedAt &&
+                            (current?.toLong() ?: 0L) == 0L &&
+                            latest.getString("lastSenderId").orEmpty() == chat.lastSenderId &&
+                            latest.getString("lastMessage").orEmpty() == chat.lastMessage)
+                            tx.update(ref, mapOf("readAt.$uid" to FieldValue.serverTimestamp()))
+                        Unit
+                    }.await()
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) {
+                    // V6 denies readAt; per-message receipts remain available. The
+                    // private unread reset has already committed and cannot be rolled back.
+                }
+            }
             Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { Result.failure(e) }
     }
 
     suspend fun editMessage(chatId: String, messageId: String, newText: String): Result<Unit> {
