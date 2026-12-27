@@ -277,6 +277,7 @@ fun IndividualChatScreen(
     var showMemesSheet by remember { mutableStateOf(false) }
     var showGifDialog by remember { mutableStateOf(false) }
     var gifUrlInput by remember { mutableStateOf("") }
+    var showLiveLocationPrompt by remember(chatId) { mutableStateOf(false) }
     var confirmLocation by remember(chatId) { mutableStateOf<Pair<Double, Double>?>(null) }
     var locationLoading by remember(chatId) { mutableStateOf(false) }
     var locationSending by remember(chatId) { mutableStateOf(false) }
@@ -861,6 +862,17 @@ fun IndividualChatScreen(
             }
         }
 
+        val liveLocationRepo = remember(viewModel) {
+            com.example.data.repository.LiveLocationRepository(viewModel.socialRepo.firestoreDb)
+        }
+        com.example.ui.screens.inbox.LiveLocationPanel(
+            chatId = chatId, myUid = me.userId, peerUid = otherUid,
+            peerName = other?.fullName?.ifBlank { "this contact" } ?: "this contact",
+            permittedChat = chat?.status == "active" && !isOtherBlocked,
+            showPrompt = showLiveLocationPrompt, dismissPrompt = { showLiveLocationPrompt = false },
+            repository = liveLocationRepo, toast = viewModel::showToast
+        )
+
         // Messages list with pagination + optimistic rendering
         LazyColumn(
             state = listState,
@@ -1164,6 +1176,12 @@ fun IndividualChatScreen(
                 AttachOptionRow(Icons.Filled.Mood, "Indian Memes", "Browse categories & custom stickers") {
                     showAttachSheet = false
                     showMemesSheet = true
+                }
+                if (chat?.status == "active" && !isOtherBlocked) {
+                    AttachOptionRow(Icons.Filled.LocationOn, "Live location", "Share only while this chat stays open") {
+                        showAttachSheet = false
+                        showLiveLocationPrompt = true
+                    }
                 }
                 AttachOptionRow(Icons.Filled.LocationOn, "Location", "Share current location once") {
                     showAttachSheet = false

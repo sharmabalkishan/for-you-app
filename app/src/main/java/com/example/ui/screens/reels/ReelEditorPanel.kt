@@ -77,7 +77,7 @@ internal fun ReelEditorPanel(
     settings:ReelEditSettings,durationMs:Long,audioDurationMs:Long,poster:Bitmap?,
     prepared:PreparedStory?,processing:Boolean,editable:Boolean,
     onChange:(ReelEditSettings)->Unit,onPreview:()->Unit,onSave:()->Unit,
-    coverDataUri:String,onCover:(Long)->Unit
+    coverDataUri:String,onCover:(Long)->Unit,stillPhoto:Boolean=false
 ){
     val context=LocalContext.current
     val window=ReelEditPolicy.window(durationMs,settings.startMs,settings.lengthMs,settings.speed)
@@ -89,11 +89,11 @@ internal fun ReelEditorPanel(
         }
     }
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(9.dp)){
-        Text("Edit clip",style=MaterialTheme.typography.titleLarge)
+        Text(if(stillPhoto)"Edit photo Reel" else "Edit clip",style=MaterialTheme.typography.titleLarge)
         Box(Modifier.align(Alignment.CenterHorizontally).widthIn(max=270.dp).fillMaxWidth().aspectRatio(9f/16f).clip(RoundedCornerShape(16.dp)).background(Color(0xFF151515)),contentAlignment=Alignment.Center){
             if(prepared!=null)RenderedReelPreview(prepared,Modifier.fillMaxSize())
             else{
-                poster?.let{Image(it.asImageBitmap(),"Selected video frame",Modifier.fillMaxSize(),contentScale=if(settings.fill)ContentScale.Crop else ContentScale.Fit,colorFilter=reelToneFilter(settings.tone))}
+                poster?.let{Image(it.asImageBitmap(),if(stillPhoto)"Selected photo" else "Selected video frame",Modifier.fillMaxSize(),contentScale=if(settings.fill)ContentScale.Crop else ContentScale.Fit,colorFilter=reelToneFilter(settings.tone))}
                 if(settings.text.isNotBlank()){
                     val align=when(settings.textPosition){ReelTextPosition.TOP->Alignment.TopCenter;ReelTextPosition.CENTER->Alignment.Center;ReelTextPosition.BOTTOM->Alignment.BottomCenter}
                     Text(settings.text,modifier=Modifier.align(align).padding(vertical=54.dp,horizontal=14.dp)
@@ -104,7 +104,10 @@ internal fun ReelEditorPanel(
             }
         }
         Text(if(prepared!=null)"Rendered MP4 · play to review before posting" else "Frame preview · render to review actual motion, effects and sound",style=MaterialTheme.typography.bodySmall)
-        if(durationMs>0){
+        if(stillPhoto){
+            Text("Photo duration · ${seconds(ReelEditPolicy.photoDuration(settings.lengthMs))}",style=MaterialTheme.typography.titleSmall)
+            Slider(ReelEditPolicy.photoDuration(settings.lengthMs).toFloat(),{onChange(settings.copy(lengthMs=it.toLong()))},valueRange=1_000f..15_000f,steps=13,enabled=editable,modifier=Modifier.testTag("reel_photo_duration"))
+        }else if(durationMs>0){
             Text("Trim · ${seconds(window.startMs)} – ${seconds(window.endMs)}  •  Output ${seconds(window.outputMs)}",style=MaterialTheme.typography.titleSmall)
             val minimum=minOf(durationMs,kotlin.math.ceil(1000.0*settings.speed).toLong())
             val maxStart=(durationMs-minimum).coerceAtLeast(0L)
@@ -118,11 +121,12 @@ internal fun ReelEditorPanel(
                 Slider((window.endMs-window.startMs).toFloat(),{onChange(settings.copy(lengthMs=it.toLong()))},valueRange=minimum.toFloat()..maxLength.toFloat(),enabled=editable,modifier=Modifier.testTag("reel_trim_length"))
             }
         }else Text("Reading video duration…",style=MaterialTheme.typography.bodySmall)
-        Text("Speed",style=MaterialTheme.typography.titleSmall)
+        if(!stillPhoto){Text("Speed",style=MaterialTheme.typography.titleSmall)
         Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
             ReelEditPolicy.speeds.forEach{rate->
                 FilterChip(selected=settings.speed==rate,onClick={onChange(settings.copy(speed=rate))},label={Text("${rate}×")},enabled=editable)
             }
+        }
         }
         Text("Color",style=MaterialTheme.typography.titleSmall)
         Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
@@ -131,7 +135,7 @@ internal fun ReelEditorPanel(
             }
         }
         Row(verticalAlignment=Alignment.CenterVertically){
-            Column(Modifier.weight(1f)){Text("Fill canvas");Text("Off keeps the whole video visible",style=MaterialTheme.typography.bodySmall)}
+            Column(Modifier.weight(1f)){Text("Fill canvas");Text(if(stillPhoto)"Off keeps the whole photo visible" else "Off keeps the whole video visible",style=MaterialTheme.typography.bodySmall)}
             Switch(checked=settings.fill,onCheckedChange={onChange(settings.copy(fill=it))},enabled=editable)
         }
         Text("Text overlay",style=MaterialTheme.typography.titleSmall)
@@ -152,13 +156,13 @@ internal fun ReelEditorPanel(
         }
         Text("Audio",style=MaterialTheme.typography.titleSmall)
         Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            listOf(ReelAudioMode.ORIGINAL to "Original",ReelAudioMode.MUTED to "Mute",ReelAudioMode.REPLACE to "Replace").forEach{(mode,label)->
+            (if(stillPhoto)listOf(ReelAudioMode.MUTED to "Silent",ReelAudioMode.REPLACE to "Add audio") else listOf(ReelAudioMode.ORIGINAL to "Original",ReelAudioMode.MUTED to "Mute",ReelAudioMode.REPLACE to "Replace")).forEach{(mode,label)->
                 FilterChip(selected=settings.audioMode==mode,onClick={onChange(settings.copy(audioMode=mode))},label={Text(label)},enabled=editable)
             }
         }
         if(settings.audioMode==ReelAudioMode.REPLACE){
             OutlinedButton(onClick={picker.launch(arrayOf("audio/*"))},enabled=editable,modifier=Modifier.fillMaxWidth()){Text(if(settings.audioUri.isBlank())"Choose your audio file" else "Change selected audio")}
-            Text("Use audio you own or have permission to share. Replaces the video's original sound.",style=MaterialTheme.typography.bodySmall)
+            Text(if(stillPhoto)"Use audio you own or have permission to share." else "Use audio you own or have permission to share. Replaces the video's original sound.",style=MaterialTheme.typography.bodySmall)
             if(settings.audioUri.isNotBlank()){
                 val audioWindow=ReelEditPolicy.audioWindow(audioDurationMs,settings.audioStartMs,window.outputMs)
                 if(audioWindow==null)Text(if(audioDurationMs<=0L)"Reading selected audio…" else "Audio is shorter than the selected output. Trim the clip or choose longer audio.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)

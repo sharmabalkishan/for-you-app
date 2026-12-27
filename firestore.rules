@@ -1309,6 +1309,20 @@ service cloud.firestore {
         (data.text.size() > 0 || data.track.size() > 0) &&
         data.state == 'draft' && data.createdAt == request.time;
     }
+    // Private staged edits prevent existing active notes from disappearing while a replacement is prepared.
+    match /inboxNoteDrafts/{uid} {
+      allow get, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid) && validInboxNoteDraft(incoming()) && 'audience' in incoming();
+    }
+    function publishPrivateNoteDraft(uid, data) {
+      let path = /databases/$(database)/documents/inboxNoteDrafts/$(uid);
+      let draft = get(path).data;
+      return exists(path) && draft.state == 'draft' && draft.createdAt is timestamp &&
+        draft.createdAt <= request.time && request.time < draft.createdAt + duration.value(10,'m') &&
+        !existsAfter(path) && data.state == 'active' &&
+        data.diff(draft).affectedKeys().hasOnly(['state','expiresAt']) &&
+        data.expiresAt == draft.createdAt + duration.value(24,'h');
+    }
     function noteMutual(uid,viewer) { return v2Follower(uid,viewer) && v2Follower(viewer,uid); }
     match /inboxNotes/{uid} {
       allow get: if isOwner(uid) || (isSignedIn() &&
@@ -1318,11 +1332,11 @@ service cloud.firestore {
           (exists(/databases/$(database)/documents/inboxNotes/$(uid)) && v2Live(existing()) &&
           ((existing().get('audience','friends')=='friends' && v2Friend(uid,request.auth.uid)) ||
            (existing().get('audience','friends')=='mutual_followers' && noteMutual(uid,request.auth.uid))))));
-      allow create: if isOwner(uid) && validInboxNoteDraft(incoming());
+      allow create: if isOwner(uid) && (validInboxNoteDraft(incoming()) || publishPrivateNoteDraft(uid,incoming()));
       allow update: if isOwner(uid) && (validInboxNoteDraft(incoming()) ||
         (existing().state == 'draft' && incoming().state == 'active' &&
           incoming().diff(existing()).affectedKeys().hasOnly(['state','expiresAt']) &&
-          incoming().expiresAt == existing().createdAt + duration.value(24,'h')));
+          incoming().expiresAt == existing().createdAt + duration.value(24,'h')) || publishPrivateNoteDraft(uid,incoming()));
       allow delete: if isOwner(uid);
     }
 
@@ -1349,6 +1363,30 @@ service cloud.firestore {
         (chat.status == 'active' || (chat.status == 'request' && chat.requestedBy == request.auth.uid &&
           !requestDeclined(chatId,peer))) &&
         (!('receiverId' in data) || (data.receiverId in chat.participantUids && data.receiverId != request.auth.uid));
+    }
+
+    // A live location is a single approximate point, never history or a public map.
+    function liveLocationPair(chatId, owner, recipient) {
+      let chat = get(/databases/$(database)/documents/chats/$(chatId)).data;
+      return isValidId(owner) && isValidId(recipient) && owner != recipient &&
+        chat.status == 'active' && chat.participantUids.toSet() == [owner, recipient].toSet() &&
+        !exists(/databases/$(database)/documents/users/$(owner)/blockedUsers/$(recipient)) &&
+        !exists(/databases/$(database)/documents/users/$(recipient)/blockedUsers/$(owner));
+    }
+    function validLivePoint(owner, data) {
+      return data.keys().hasAll(['ownerUid','recipientUid','sessionId','latitudeE3','longitudeE3','startedAt','updatedAt']) &&
+        data.keys().hasOnly(['ownerUid','recipientUid','sessionId','latitudeE3','longitudeE3','startedAt','updatedAt']) &&
+        data.ownerUid == owner && isValidId(data.sessionId) &&
+        data.latitudeE3 is int && data.latitudeE3 >= -90000 && data.latitudeE3 <= 90000 &&
+        data.longitudeE3 is int && data.longitudeE3 >= -180000 && data.longitudeE3 <= 180000 &&
+        data.startedAt is timestamp && data.updatedAt is timestamp &&
+        data.startedAt <= data.updatedAt && data.updatedAt <= request.time &&
+        data.updatedAt == request.time;
+    }
+    function livePointFresh(data) {
+      return data.startedAt is timestamp && data.updatedAt is timestamp &&
+        data.startedAt + duration.value(1,'h') > request.time &&
+        data.updatedAt + duration.value(90,'s') > request.time;
     }
 
     // 7. Direct Chats + Messages (denormalized participantUids)
@@ -1379,6 +1417,25 @@ service cloud.firestore {
          (existing().status == 'request' && incoming().status == 'active' &&
           existing().requestedBy != request.auth.uid));
       allow delete: if isSignedIn() && isValidId(chatId) && request.auth.uid in existing().participantUids;
+
+      match /liveLocations/{owner} {
+        // Direct document reads only. No list or public discovery. An absent point
+        // can be observed by the accepted recipient so explicit future sharing works.
+        allow get: if isOwner(owner) || (isSignedIn() && (
+          (!exists(/databases/$(database)/documents/chats/$(chatId)/liveLocations/$(owner)) &&
+            liveLocationPair(chatId,owner,request.auth.uid)) ||
+          (existing().recipientUid == request.auth.uid &&
+            liveLocationPair(chatId,owner,request.auth.uid) && livePointFresh(existing()))));
+        allow create: if isOwner(owner) && validLivePoint(owner,incoming()) &&
+          liveLocationPair(chatId,owner,incoming().recipientUid) && incoming().startedAt == request.time;
+        allow update: if isOwner(owner) && validLivePoint(owner,incoming()) &&
+          liveLocationPair(chatId,owner,incoming().recipientUid) &&
+          ((incoming().sessionId != existing().sessionId && incoming().startedAt == request.time) ||
+            (incoming().sessionId == existing().sessionId && livePointFresh(existing()) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['latitudeE3','longitudeE3','updatedAt'])));
+        // Owners retain the ability to revoke even after blocking or chat removal.
+        allow delete: if isOwner(owner);
+      }
 
       match /messages/{messageId} {
         // Chat membership on the parent document is authoritative. This keeps

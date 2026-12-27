@@ -31,4 +31,13 @@ class InboxNotePolicyTest {
         assertTrue(draft.copy(state="active").active(100_000))
         assertFalse(draft.copy(state="active").active(86_500_001))
     }
+
+    @Test fun privateDraftCanBePublishedForTenMinutesButPublicNoteLastsTwentyFourHours() {
+        val created = Timestamp(100, 25)
+        assertTrue(InboxNotePolicy.canResumePrivateDraft(created, Timestamp(700, 24)))
+        assertFalse(InboxNotePolicy.canResumePrivateDraft(created, Timestamp(700, 25)))
+        assertFalse(InboxNotePolicy.canResumePrivateDraft(null, created))
+        assertTrue(InboxNotePolicy.canResume(created, Timestamp(700, 25)))
+        assertEquals(Timestamp(86500, 25), InboxNotePolicy.expiry(created))
+    }
 }

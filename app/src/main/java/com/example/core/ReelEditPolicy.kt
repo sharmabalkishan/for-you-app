@@ -27,6 +27,19 @@ data class ReelClipWindow(val startMs:Long,val endMs:Long,val outputMs:Long,val 
 
 object ReelEditPolicy {
     const val MAX_OUTPUT_MS=15_000L
+    const val DEFAULT_PHOTO_DURATION_MS=5_000L
+    /** A still source has no native timeline or sound: duration belongs to the clip. */
+    fun photoSettings()=ReelEditSettings(lengthMs=DEFAULT_PHOTO_DURATION_MS,audioMode=ReelAudioMode.MUTED)
+    fun photoDuration(durationMs:Long)=durationMs.coerceIn(1_000L,MAX_OUTPUT_MS)
+    fun photoEdits(settings:ReelEditSettings)=settings.copy(
+        startMs=0L,lengthMs=photoDuration(settings.lengthMs),speed=1f,
+        audioMode=if(settings.audioMode==ReelAudioMode.ORIGINAL)ReelAudioMode.MUTED else settings.audioMode
+    )
+    fun sourceType(mime:String?):String?=when{
+        mime?.startsWith("image/",ignoreCase=true)==true->"reel_photo"
+        mime?.startsWith("video/",ignoreCase=true)==true->"video"
+        else->null
+    }
     val speeds=listOf(.5f,1f,1.5f,2f)
     val filters=listOf("Natural","Amber","Cool","Mono","Rose","Forest")
     fun supportedSpeed(speed:Float)=speed in speeds

@@ -292,7 +292,7 @@ fun ChatInboxScreen(
         }
     }
     replyNote?.let{note->AlertDialog(onDismissRequest={if(!connecting)replyNote=null},title={Text("Reply to "+(peers[note.id]?.fullName?:"note"))},text={Column{Text(note.text);OutlinedTextField(message,{message=it.take(1000)},label={Text("Private reply")})}},confirmButton={TextButton(enabled=message.isNotBlank()&&!connecting&&note.active(clock),onClick={connect(note.id,"Reply to note: "+message)}){Text("Send")}},dismissButton={TextButton(enabled=!connecting,onClick={replyNote=null}){Text("Cancel")}})}
-    if(map)AlertDialog(onDismissRequest={map=false},title={Text("Friends map · Location off")},text={Text("For You does not collect or share your location in the inbox. Live friend locations are not enabled in this build.")},confirmButton={TextButton(onClick={map=false}){Text("Close")}})
+    if(map)AlertDialog(onDismissRequest={map=false},title={Text("Friends map · Location off")},text={Text("To view an explicitly shared live location, open your accepted chat with that contact. To share your own approximate location, open a chat and tap + → Live location. No public friend map or background location tracking.")},confirmButton={TextButton(onClick={map=false}){Text("Close")}})
     pendingRemove?.let{chat->
         val request=InboxPolicy.incoming(chat,me.userId)
         AlertDialog(onDismissRequest={pendingRemove=null},title={Text(if(request)"Decline message request?" else "Remove from your inbox?")},

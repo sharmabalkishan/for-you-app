@@ -55,6 +55,11 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
 
 @Composable internal fun ProfileBody(vm:MainViewModel,me:UserProfile,entry:DirectoryEntry,source:List<Post>,actions:ProfileActions,otherActions:@Composable ()->Unit={}){
     val uid=entry.userId;val own=uid==me.userId
+    val palette = rememberProfileAppearance(me.userId)
+    val background = Color(palette.background)
+    val ink = Color(palette.ink)
+    val accent = Color(palette.accent)
+    val tint = Color(palette.tint)
     val scope=rememberCoroutineScope();val context=LocalContext.current
     val followRepo=remember(vm){FollowRepository(vm.socialRepo.firestoreDb)}
     val repo=remember(vm){ProfileRepository(vm.socialRepo.firestoreDb)}
@@ -111,46 +116,46 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
             try{context.startActivity(Intent(Intent.ACTION_VIEW,uri))}catch(_:Exception){vm.showToast("WhatsApp or browser unavailable.")}
         }
     }
-    LazyVerticalGrid(columns=GridCells.Fixed(3),modifier=Modifier.fillMaxSize().background(ProfileBackground),contentPadding=PaddingValues(bottom=16.dp),horizontalArrangement=Arrangement.spacedBy(3.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+    LazyVerticalGrid(columns=GridCells.Fixed(3),modifier=Modifier.fillMaxSize().background(background),contentPadding=PaddingValues(bottom=16.dp),horizontalArrangement=Arrangement.spacedBy(3.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
         item(span={GridItemSpan(3)}){
             Column(Modifier.padding(horizontal=16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Row(Modifier.fillMaxWidth().height(56.dp),verticalAlignment=Alignment.CenterVertically){
-                    IconButton(onClick=if(own)actions.onCreate else actions.onBack){Icon(if(own)Icons.Filled.AddCircleOutline else Icons.AutoMirrored.Filled.ArrowBack,if(own)"Create" else "Back",tint=ProfileInk)}
-                    Text("@"+entry.username,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold,color=ProfileInk,modifier=Modifier.weight(1f),maxLines=1)
+                    IconButton(onClick=if(own)actions.onCreate else actions.onBack){Icon(if(own)Icons.Filled.AddCircleOutline else Icons.AutoMirrored.Filled.ArrowBack,if(own)"Create" else "Back",tint=ink)}
+                    Text("@"+entry.username,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold,color=ink,modifier=Modifier.weight(1f),maxLines=1)
                     if(own){IconButton(onClick=::whatsapp,modifier=Modifier.testTag("profile_whatsapp")){Icon(Icons.Filled.Chat,"Open WhatsApp",tint=Color(0xFF16805C))}
-                        IconButton(onClick=actions.onSettings,modifier=Modifier.testTag("profile_settings_button")){Icon(Icons.Filled.Menu,"Settings and activity",tint=ProfileInk)}}
-                    else IconButton(onClick={actions.onShare(uid)}){Icon(Icons.Filled.Share,"Share profile",tint=ProfileInk)}
+                        IconButton(onClick=actions.onSettings,modifier=Modifier.testTag("profile_settings_button")){Icon(Icons.Filled.Menu,"Settings and activity",tint=ink)}}
+                    else IconButton(onClick={actions.onShare(uid)}){Icon(Icons.Filled.Share,"Share profile",tint=ink)}
                 }
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
                     Box{
                         UserAvatar(entry.fullName,entry.photoUrl,size=88.dp,showStoryRing=active,storySeen=ringSeen,modifier=Modifier.clickable{avatar()}.testTag("profile_avatar"))
-                        if(own)Surface(shape=CircleShape,color=ProfileAccent,modifier=Modifier.align(Alignment.BottomEnd).size(28.dp).clickable{actions.onCreate()}){Box(contentAlignment=Alignment.Center){Icon(Icons.Filled.Add,"Add story or media",tint=Color.White,modifier=Modifier.size(18.dp))}}
+                        if(own)Surface(shape=CircleShape,color=accent,modifier=Modifier.align(Alignment.BottomEnd).size(28.dp).clickable{actions.onCreate()}){Box(contentAlignment=Alignment.Center){Icon(Icons.Filled.Add,"Add story or media",tint=Color.White,modifier=Modifier.size(18.dp))}}
                     }
                     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                        Text(entry.fullName,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold,color=ProfileInk)
+                        Text(entry.fullName,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold,color=ink)
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(2.dp)){
-                            ProfileMetric("Posts",authored.size.toString(),Modifier.weight(1f))
-                            ProfileMetric("Followers",followers?.size?.toString()?:"—",Modifier.weight(1f)){actions.onConnections(uid,"followers")}
-                            ProfileMetric("Following",following?.size?.toString()?:"—",Modifier.weight(1f)){actions.onConnections(uid,"following")}
+                            ProfileMetric("Posts",authored.size.toString(),Modifier.weight(1f), ink=ink)
+                            ProfileMetric("Followers",followers?.size?.toString()?:"—",Modifier.weight(1f), ink=ink){actions.onConnections(uid,"followers")}
+                            ProfileMetric("Following",following?.size?.toString()?:"—",Modifier.weight(1f), ink=ink){actions.onConnections(uid,"following")}
                         }
                     }
                 }
-                if(storyState is UiState.Error)Row(verticalAlignment=Alignment.CenterVertically){Text("Stories unavailable.",color=ProfileAccent,modifier=Modifier.weight(1f));TextButton(onClick={storyRetry++}){Text("Retry")};TextButton(onClick={actions.onAvatar(uid)}){Text("Avatar")}}
-                if(entry.category.isNotBlank())Text(entry.category,color=ProfileAccent,style=MaterialTheme.typography.labelMedium)
-                if(entry.bio.isNotBlank())Text(entry.bio,color=ProfileInk,style=MaterialTheme.typography.bodyMedium)
+                if(storyState is UiState.Error)Row(verticalAlignment=Alignment.CenterVertically){Text("Stories unavailable.",color=accent,modifier=Modifier.weight(1f));TextButton(onClick={storyRetry++}){Text("Retry")};TextButton(onClick={actions.onAvatar(uid)}){Text("Avatar")}}
+                if(entry.category.isNotBlank())Text(entry.category,color=accent,style=MaterialTheme.typography.labelMedium)
+                if(entry.bio.isNotBlank())Text(entry.bio,color=ink,style=MaterialTheme.typography.bodyMedium)
                 val mentions=Regex("@([A-Za-z0-9._]{2,40})").findAll(entry.bio).map{it.groupValues[1]}.distinct().take(5).toList()
                 if(mentions.isNotEmpty())Row(Modifier.horizontalScroll(rememberScrollState())){mentions.forEach{handle->TextButton(onClick={directory.firstOrNull{it.username.equals(handle,true)}?.let{actions.onProfile(it.userId)}?:vm.showToast("Profile unavailable")}){Text("@$handle")}}}
-                entry.links.mapNotNull(ProfileLinks::safeLink).take(3).forEach{url->Surface(shape=RoundedCornerShape(18.dp),color=ProfileTint,modifier=Modifier.clickable{launchLink(url)}){Row(Modifier.padding(horizontal=10.dp,vertical=7.dp),verticalAlignment=Alignment.CenterVertically){Icon(Icons.Filled.Link,"External link",modifier=Modifier.size(16.dp),tint=ProfileAccent);Spacer(Modifier.width(5.dp));Text(url.removePrefix("https://"),maxLines=1,color=ProfileAccent,style=MaterialTheme.typography.labelMedium)}}}
+                entry.links.mapNotNull(ProfileLinks::safeLink).take(3).forEach{url->Surface(shape=RoundedCornerShape(18.dp),color=tint,modifier=Modifier.clickable{launchLink(url)}){Row(Modifier.padding(horizontal=10.dp,vertical=7.dp),verticalAlignment=Alignment.CenterVertically){Icon(Icons.Filled.Link,"External link",modifier=Modifier.size(16.dp),tint=accent);Spacer(Modifier.width(5.dp));Text(url.removePrefix("https://"),maxLines=1,color=accent,style=MaterialTheme.typography.labelMedium)}}}
                 if(entry.banners.isNotEmpty()||own)Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(7.dp)){
-                    entry.banners.take(3).forEach{label->Surface(shape=RoundedCornerShape(9.dp),color=ProfileTint){Text(label,Modifier.padding(8.dp),color=ProfileInk)}}
+                    entry.banners.take(3).forEach{label->Surface(shape=RoundedCornerShape(9.dp),color=tint){Text(label,Modifier.padding(8.dp),color=ink)}}
                     if(own)OutlinedButton(onClick=actions.onBanners){Text("+ Add banners")}
                 }
                 if(own){
-                    Surface(shape=RoundedCornerShape(16.dp),color=ProfileTint,modifier=Modifier.fillMaxWidth().clickable(onClick=actions.onDashboard)){
-                        Row(Modifier.padding(13.dp),verticalAlignment=Alignment.CenterVertically){Icon(Icons.Filled.BarChart,null,tint=ProfileAccent);Spacer(Modifier.width(9.dp));Column(Modifier.weight(1f)){Text("Your dashboard",fontWeight=FontWeight.SemiBold,color=ProfileInk);Text("Views, reach & engagement",style=MaterialTheme.typography.labelMedium,color=ProfileAccent)};Icon(Icons.Filled.ChevronRight,"Open dashboard",tint=ProfileAccent)}
+                    Surface(shape=RoundedCornerShape(16.dp),color=tint,modifier=Modifier.fillMaxWidth().clickable(onClick=actions.onDashboard)){
+                        Row(Modifier.padding(13.dp),verticalAlignment=Alignment.CenterVertically){Icon(Icons.Filled.BarChart,null,tint=accent);Spacer(Modifier.width(9.dp));Column(Modifier.weight(1f)){Text("Your dashboard",fontWeight=FontWeight.SemiBold,color=ink);Text("Views, reach & engagement",style=MaterialTheme.typography.labelMedium,color=accent)};Icon(Icons.Filled.ChevronRight,"Open dashboard",tint=accent)}
                     }
                     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                        Button(onClick=actions.onEdit,modifier=Modifier.weight(1f).testTag("edit_profile_button"),colors=ButtonDefaults.buttonColors(containerColor=ProfileAccent),shape=RoundedCornerShape(12.dp)){Text("Edit profile")}
+                        Button(onClick=actions.onEdit,modifier=Modifier.weight(1f).testTag("edit_profile_button"),colors=ButtonDefaults.buttonColors(containerColor=accent,contentColor=Color.White),shape=RoundedCornerShape(12.dp)){Text("Edit profile")}
                         OutlinedButton(onClick={actions.onShare(uid)},modifier=Modifier.weight(1f),shape=RoundedCornerShape(12.dp)){Text("Share profile")}
                     }
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -163,26 +168,26 @@ internal fun ProfileScreen(viewModel:MainViewModel,me:UserProfile,actions:Profil
         }
         item(span={GridItemSpan(3)}){
             Column{
-                HorizontalDivider(color=ProfileTint)
+                HorizontalDivider(color=tint)
                 Row(Modifier.fillMaxWidth()){
                     listOf("Posts","Clips","Reposts","Tagged").forEachIndexed{i,label->
                         Column(Modifier.weight(1f).clickable{tab=i}.padding(top=11.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                            Text(label,style=MaterialTheme.typography.labelMedium,color=if(tab==i)ProfileAccent else ProfileInk,fontWeight=if(tab==i)FontWeight.Bold else FontWeight.Normal)
-                            Spacer(Modifier.height(9.dp));Box(Modifier.fillMaxWidth().height(3.dp).background(if(tab==i)ProfileAccent else Color.Transparent))
+                            Text(label,style=MaterialTheme.typography.labelMedium,color=if(tab==i)accent else ink,fontWeight=if(tab==i)FontWeight.Bold else FontWeight.Normal)
+                            Spacer(Modifier.height(9.dp));Box(Modifier.fillMaxWidth().height(3.dp).background(if(tab==i)accent else Color.Transparent))
                         }
                     }
                 }
             }
         }
-        if(displayed.isEmpty())item(span={GridItemSpan(3)}){Column(Modifier.fillMaxWidth().padding(30.dp),horizontalAlignment=Alignment.CenterHorizontally){Text(listOf("No posts yet","No clips yet","No public reposts yet","No tagged posts yet")[tab],color=ProfileInk);if(own&&tab==0)TextButton(onClick=actions.onCreate){Text("Create a post")}}}
+        if(displayed.isEmpty())item(span={GridItemSpan(3)}){Column(Modifier.fillMaxWidth().padding(30.dp),horizontalAlignment=Alignment.CenterHorizontally){Text(listOf("No posts yet","No clips yet","No public reposts yet","No tagged posts yet")[tab],color=ink);if(own&&tab==0)TextButton(onClick=actions.onCreate){Text("Create a post")}}}
         else items(displayed,key={it.id}){post->ProfileMediaTile(post,pinned=tab==0&&post.id in pins.orEmpty()&&post.audience=="public"){actions.onPost(post.id)}}
     }
     if(clearPins)AlertDialog(onDismissRequest={clearPins=false},title={Text("Clear pinned posts?")},text={Text("Posts will remain on your profile. Only their pinned position will be removed.")},confirmButton={TextButton(onClick={clearPins=false;scope.launch{repo.clearPins(uid).onSuccess{vm.showToast("Pins cleared")}.onFailure{vm.showToast("Could not clear pins")}}}){Text("Clear pins")}},dismissButton={TextButton(onClick={clearPins=false}){Text("Cancel")}})
 }
-@Composable internal fun ProfileMetric(label:String,value:String,modifier:Modifier=Modifier,onClick:(()->Unit)?=null){
+@Composable internal fun ProfileMetric(label:String,value:String,modifier:Modifier=Modifier,ink:Color=ProfileInk,onClick:(()->Unit)?=null){
     Column(modifier.then(if(onClick!=null)Modifier.clickable(onClick=onClick)else Modifier),horizontalAlignment=Alignment.CenterHorizontally){
-        Text(value,fontWeight=FontWeight.Bold,color=ProfileInk,style=MaterialTheme.typography.titleMedium)
-        Text(label,color=ProfileInk,style=MaterialTheme.typography.labelSmall,maxLines=1)
+        Text(value,fontWeight=FontWeight.Bold,color=ink,style=MaterialTheme.typography.titleMedium)
+        Text(label,color=ink,style=MaterialTheme.typography.labelSmall,maxLines=1)
     }
 }
 @Composable internal fun ProfileMediaTile(post:Post,pinned:Boolean=false,onOpen:()->Unit){

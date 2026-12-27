@@ -107,6 +107,7 @@ import com.example.core.ReelCover
 import com.example.core.ReelEditSettings
 import com.example.core.ReelEditPolicy
 import com.example.core.ReelAudioMode
+import com.example.core.StoryMediaProcessor
 import com.example.core.PreparedStory
 import com.example.core.PostPhotoEditor
 import com.example.core.PostPhotoEdits
@@ -157,6 +158,7 @@ fun CreatePostScreen(
 
     val mediaItems = remember { mutableStateListOf<SelectedMediaItem>() }
     var selectedVideoUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var selectedReelPhoto by rememberSaveable { mutableStateOf(false) }
     var uploadId by rememberSaveable { mutableStateOf("") }
     var carouselUris by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var carouselUploadId by rememberSaveable { mutableStateOf("") }
@@ -187,8 +189,9 @@ fun CreatePostScreen(
     val processing=publishing||preparing||savingVideo||selectingCover||photoEditing
     BackHandler(processing) { }
     var uploadProgress by remember{mutableStateOf(0f)}
-    var videoDuration by remember(selectedVideoUri){mutableStateOf(0L)}
-    var reelEdits by remember(selectedVideoUri){mutableStateOf(ReelEditSettings())}
+    var videoDuration by remember(selectedVideoUri,selectedReelPhoto){mutableStateOf(0L)}
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var reelEdits by remember(selectedVideoUri,selectedReelPhoto){mutableStateOf(if(selectedReelPhoto)ReelEditPolicy.photoSettings()else ReelEditSettings())}
     var preparedClip by remember(selectedVideoUri){mutableStateOf<PreparedStory?>(null)}
     var coverDataUri by remember(selectedVideoUri){mutableStateOf("")}
     DisposableEffect(preparedClip){ val prepared=preparedClip;onDispose{prepared?.clear()} }
@@ -203,16 +206,25 @@ fun CreatePostScreen(
     var poster by remember(selectedVideoUri){mutableStateOf<android.graphics.Bitmap?>(null)}
     val window=ReelEditPolicy.window(videoDuration,reelEdits.startMs,reelEdits.lengthMs,reelEdits.speed)
     val videoReady=ReelEditPolicy.ready(videoDuration,replacementDuration,reelEdits)
-    LaunchedEffect(selectedVideoUri){
+    LaunchedEffect(selectedVideoUri,selectedReelPhoto){
         val uri=selectedVideoUri?:return@LaunchedEffect
+        if(selectedReelPhoto)return@LaunchedEffect
         videoDuration=withContext(Dispatchers.IO){val r=android.media.MediaMetadataRetriever();try{r.setDataSource(context,uri);r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L}catch(_:Exception){0L}finally{r.release()}}
     }
-    LaunchedEffect(selectedVideoUri,window.startMs){
+    LaunchedEffect(selectedVideoUri,selectedReelPhoto,window.startMs){
         val uri=selectedVideoUri?:return@LaunchedEffect;delay(120)
+        if(selectedReelPhoto){
+            try {
+                poster=StoryMediaProcessor.photoPoster(context,uri)
+                videoDuration=ReelEditPolicy.MAX_OUTPUT_MS
+            }catch(e:CancellationException){throw e}catch(_:Exception){
+                poster=null;videoDuration=0L;errorMsg="Could not read the photo. Select another image."
+            }
+            return@LaunchedEffect
+        }
         poster=withContext(Dispatchers.IO){val r=android.media.MediaMetadataRetriever();try{r.setDataSource(context,uri);if(android.os.Build.VERSION.SDK_INT>=27)r.getScaledFrameAtTime(window.startMs*1000L,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,360,640)else r.getFrameAtTime(window.startMs*1000L)}catch(_:Exception){null}finally{r.release()}}
     }
     DisposableEffect(poster){val bitmap=poster;onDispose{bitmap?.recycle()}}
-    var errorMsg by remember { mutableStateOf<String?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     fun resetDraft(carousel:Boolean){
         if(publishing||preparing||savingVideo||selectingCover||photoEditing||loadingInitialMedia)return
@@ -239,11 +251,11 @@ fun CreatePostScreen(
     }
     suspend fun prepareReel():PreparedStory {
         preparedClip?.let{if(it.media.exists())return it}
-        val uri=selectedVideoUri?:error("Select a video")
+        val uri=selectedVideoUri?:error("Select a photo or video")
         check(videoReady){"Choose a valid clip and audio first"}
         val edits=reelEdits
         val overlays=if(edits.text.isBlank())emptyList()else listOf(StoryOverlay(text=edits.text,y=edits.textPosition.y,color=edits.textColor,pill=edits.textPill,font=edits.font))
-        val result=com.example.core.StoryMediaProcessor.video(context,uri,edits.fill,false,overlays=overlays,tone=edits.tone,
+        val result=if(selectedReelPhoto)StoryMediaProcessor.photoReel(context,uri,edits,overlays)else StoryMediaProcessor.video(context,uri,edits.fill,false,overlays=overlays,tone=edits.tone,
             trimStartMs=edits.startMs,trimLengthMs=edits.lengthMs,speed=edits.speed,
             originalAudioGain=if(edits.audioMode==ReelAudioMode.ORIGINAL)edits.audioGain else 0f,
             replacementAudio=if(edits.audioMode==ReelAudioMode.REPLACE)Uri.parse(edits.audioUri)else null,
@@ -325,14 +337,15 @@ fun CreatePostScreen(
         try {
             val inputs=CarouselPreparation.selection(context,uris)
             inputs.forEach { try{context.contentResolver.takePersistableUriPermission(it.uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)}catch(_:Exception){} }
-            mediaItems.clear();selectedVideoUri=null;preparedClip=null;coverDataUri=""
+            mediaItems.clear();selectedVideoUri=null;selectedReelPhoto=false;preparedClip=null;coverDataUri=""
             carouselUris=ArrayList(inputs.map{it.uri.toString()});errorMsg=null
         } catch(e:Exception){errorMsg=e.message?.take(180)?:"Choose valid photos and videos."}
     }
     LaunchedEffect(initialMediaUris, initialMediaType) {
         if (carouselMode||clipMode||initialMediaUris.isEmpty()) return@LaunchedEffect
         if (initialMediaType == "carousel") selectCarousel(initialMediaUris)
-        else if (initialMediaType == "video") {
+        else if (initialMediaType == "video" || initialMediaType == "reel_photo") {
+            selectedReelPhoto = initialMediaType == "reel_photo"
             selectedVideoUri = initialMediaUris.first()
         } else {
             loadingInitialMedia = true
@@ -351,7 +364,11 @@ fun CreatePostScreen(
     val videoPicker=rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()){uri->
         if(uri!=null&&!photoEditing&&!processing&&!carouselMode&&uploadId.isBlank()){
             try{context.contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)}catch(_:Exception){}
-            mediaItems.clear();selectedVideoUri=uri;reelEdits=ReelEditSettings();preparedClip=null;errorMsg=null
+            val sourceType=ReelEditPolicy.sourceType(context.contentResolver.getType(uri))
+            if(sourceType==null){errorMsg="Choose a supported photo or video.";return@rememberLauncherForActivityResult}
+            mediaItems.clear();selectedReelPhoto=sourceType=="reel_photo";selectedVideoUri=uri
+            reelEdits=if(selectedReelPhoto)ReelEditPolicy.photoSettings()else ReelEditSettings()
+            preparedClip=null;coverDataUri="";errorMsg=null
         }
     }
     val multiPhotoPicker = rememberLauncherForActivityResult(
@@ -359,7 +376,7 @@ fun CreatePostScreen(
     ) { uris ->
         scope.launch {
             if(photoEditing||processing||carouselMode||uploadId.isNotBlank()||loadingInitialMedia||uris.isEmpty())return@launch
-            selectedVideoUri=null
+            selectedVideoUri=null;selectedReelPhoto=false
             loadingInitialMedia=true
             try{uris.distinct().filter{uri->mediaItems.none{it.uri==uri}}.take((3-mediaItems.size).coerceAtLeast(0)).forEach{addAndCompressUri(it)}}
             finally{loadingInitialMedia=false}
@@ -372,7 +389,7 @@ fun CreatePostScreen(
         val uri = pendingCameraUri
         if (success && uri != null && !photoEditing && !processing && !carouselMode && uploadId.isBlank() && !loadingInitialMedia) {
             scope.launch {
-                selectedVideoUri=null;loadingInitialMedia=true
+                selectedVideoUri=null;selectedReelPhoto=false;loadingInitialMedia=true
                 try{addAndCompressUri(uri)}finally{loadingInitialMedia=false}
             }
         }
@@ -441,7 +458,7 @@ fun CreatePostScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = SoftLoveDarkText)
                 }
                 Text(
-                    text = if(carouselMode)"New Carousel" else if(clipMode)"New Clip" else "New Post",
+                    text = if(carouselMode)"New Carousel" else if(clipMode)"New Reel" else "New Post",
                     style = MaterialTheme.typography.headlineMedium,
                     color = SoftLoveDarkText,
                     modifier = Modifier.weight(1f)
@@ -535,7 +552,7 @@ fun CreatePostScreen(
                 enabled=!processing&&!loadingInitialMedia&&uploadId.isBlank()&&carouselUploadId.isBlank(),modifier=Modifier.testTag("pick_carousel_media")){
                 Text(if(carouselMode)"Replace selected media" else "Create carousel (2–10 photos / videos)")
             }
-            if(!carouselMode&&!clipMode) TextButton(onClick={videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))},enabled=!processing&&!loadingInitialMedia){Text("Choose video / Clip")}
+            if(!carouselMode&&!clipMode) TextButton(onClick={videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))},enabled=!processing&&!loadingInitialMedia,modifier=Modifier.testTag("pick_reel_media")){Text("Create Reel (photo or video)")}
             if(carouselMode){
                 if(carouselInputs.isEmpty())Text("Selected media is no longer readable. Reset and select again.",color=SoftLoveDeepPink)
                 else CarouselEditorPanel(carouselInputs,!processing&&carouselUploadId.isBlank(),
@@ -721,15 +738,15 @@ fun CreatePostScreen(
                             Icon(Icons.Filled.Videocam, contentDescription = null, tint = SoftLoveDeepPink)
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Video selected", style = MaterialTheme.typography.titleSmall, color = SoftLoveDarkText, fontWeight = FontWeight.SemiBold)
+                            Text(if(selectedReelPhoto)"Photo selected for Reel" else "Video selected", style = MaterialTheme.typography.titleSmall, color = SoftLoveDarkText, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Publish a short MP4 clip (up to 15 seconds) using the selected audience.",
+                                if(selectedReelPhoto)"Turn this photo into a shareable 1–15 second MP4 Reel." else "Publish a short MP4 clip (up to 15 seconds) using the selected audience.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SoftLoveSecondaryText
                             )
                         }
-                        IconButton(onClick = { selectedVideoUri=null;preparedClip=null;coverDataUri="" },enabled=!processing&&uploadId.isBlank()) {
-                            Icon(Icons.Filled.Close, contentDescription = "Remove video", tint = SoftLoveSecondaryText)
+                        IconButton(onClick = { selectedVideoUri=null;selectedReelPhoto=false;preparedClip=null;coverDataUri="" },enabled=!processing&&uploadId.isBlank()) {
+                            Icon(Icons.Filled.Close, contentDescription = "Remove Reel media", tint = SoftLoveSecondaryText)
                         }
                     }
                 }
@@ -738,7 +755,8 @@ fun CreatePostScreen(
             if(selectedVideoUri!=null){
                 ReelEditorPanel(settings=reelEdits,durationMs=videoDuration,audioDurationMs=replacementDuration,poster=poster,prepared=preparedClip,
                     processing=processing,editable=!processing&&uploadId.isBlank(),
-                    onChange={if(!processing&&uploadId.isBlank()){reelEdits=it;preparedClip=null;coverDataUri="";errorMsg=null}},
+                    onChange={if(!processing&&uploadId.isBlank()){reelEdits=if(selectedReelPhoto)ReelEditPolicy.photoEdits(it)else it;preparedClip=null;coverDataUri="";errorMsg=null}},
+                    stillPhoto=selectedReelPhoto,
                     onPreview=::renderReel,onSave=::saveReel,coverDataUri=coverDataUri,onCover=::selectCover)
                 if(publishing){LinearProgressIndicator(progress={uploadProgress},modifier=Modifier.fillMaxWidth());Text("Preparing / uploading clip")}
                 if(savingVideo)Text("Saving edited clip…")

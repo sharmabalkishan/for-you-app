@@ -31,6 +31,7 @@ data class InboxNote(
 
 object InboxNotePolicy {
     const val LIFETIME_SECONDS = 86_400L
+    const val PRIVATE_DRAFT_SECONDS = 600L
     data class Draft(val text: String, val track: String, val artist: String, val audience: String)
     fun draft(text: String, track: String, artist: String, audience: String): Draft {
         require(audience in setOf("friends", "mutual_followers"))
@@ -41,6 +42,8 @@ object InboxNotePolicy {
     fun expiry(created: Timestamp): Timestamp = Timestamp(created.seconds + LIFETIME_SECONDS, created.nanoseconds)
     fun canResume(created: Timestamp?, now: Timestamp): Boolean =
         created != null && expiry(created) > now
+    fun canResumePrivateDraft(created: Timestamp?, now: Timestamp): Boolean =
+        created != null && Timestamp(created.seconds + PRIVATE_DRAFT_SECONDS, created.nanoseconds) > now
 }
 
 object InboxPolicy {

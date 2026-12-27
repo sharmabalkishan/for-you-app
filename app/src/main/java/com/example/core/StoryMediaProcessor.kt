@@ -132,11 +132,46 @@ object StoryMediaProcessor {
         override fun getGainFactorAtSamplePosition(samplePosition:Long,sampleRate:Int):Float=ReelEditPolicy.gain(gain)
         override fun isUnityUntil(samplePosition:Long,sampleRate:Int):Long=C.TIME_UNSET
     })
+    /** Read the actual source without modifying the user's file. */
+    suspend fun photoPoster(ctx:Context,uri:Uri):Bitmap=withContext(Dispatchers.IO){
+        val source=decode(ctx,uri)
+        try {
+            val factor=min(1f,640f/max(source.width,source.height))
+            val scaled=Bitmap.createScaledBitmap(source,max(1,(source.width*factor).toInt()),max(1,(source.height*factor).toInt()),true)
+            // If the dimensions didn't change, return an independent bitmap.
+            if(scaled===source) source.copy(Bitmap.Config.ARGB_8888,false) else scaled
+        }finally{source.recycle()}
+    }
+
+    /** Normalize a still image to a short-lived JPEG; Media3 generates a playable MP4. */
+    suspend fun photoReel(ctx:Context,uri:Uri,settings:ReelEditSettings,overlays:List<StoryOverlay>):PreparedStory {
+        val edits=ReelEditPolicy.photoEdits(settings)
+        val source=cache(ctx,".jpg")
+        try{
+            withContext(Dispatchers.IO){
+                val bitmap=decode(ctx,uri)
+                try{source.outputStream().use{check(bitmap.compress(Bitmap.CompressFormat.JPEG,95,it))}}
+                finally{bitmap.recycle()}
+            }
+            return video(ctx,Uri.fromFile(source),edits.fill,false,overlays=overlays,tone=edits.tone,
+                trimLengthMs=edits.lengthMs,originalAudioGain=0f,
+                replacementAudio=if(edits.audioMode==ReelAudioMode.REPLACE)Uri.parse(edits.audioUri)else null,
+                replacementAudioStartMs=edits.audioStartMs,replacementAudioGain=edits.audioGain,
+                stillPhoto=true)
+        }finally{source.delete()}
+    }
     suspend fun video(ctx: Context, uri: Uri, fill: Boolean, hd: Boolean, overlays: List<StoryOverlay> = emptyList(), strokes:List<StoryStroke> = emptyList(), tone:Int=0, trimStartMs:Long=0L, trimLengthMs:Long=15_000L,
-        speed:Float=1f,originalAudioGain:Float=1f,replacementAudio:Uri?=null,replacementAudioStartMs:Long=0L,replacementAudioGain:Float=1f,preserveAspect:Boolean=false): PreparedStory {
+        speed:Float=1f,originalAudioGain:Float=1f,replacementAudio:Uri?=null,replacementAudioStartMs:Long=0L,replacementAudioGain:Float=1f,preserveAspect:Boolean=false,stillPhoto:Boolean=false): PreparedStory {
         require(ReelEditPolicy.supportedSpeed(speed)){"Unsupported clip speed"}
+        require(!stillPhoto||speed==1f){"Still photos have a duration, not a speed"}
         data class SourceInfo(val duration:Long,val width:Int,val height:Int,val start:Int,val end:Int,val hasAudio:Boolean)
         val source = withContext(Dispatchers.IO) {
+            if(stillPhoto){
+                val frame=decode(ctx,uri)
+                try { return@withContext SourceInfo(ReelEditPolicy.MAX_OUTPUT_MS,frame.width,frame.height,
+                    frame.getPixel(0,0),frame.getPixel(frame.width-1,frame.height-1),false) }
+                finally{frame.recycle()}
+            }
             val r = MediaMetadataRetriever()
             try {
                 r.setDataSource(ctx,uri)
@@ -158,7 +193,7 @@ object StoryMediaProcessor {
             else if(hd) 1080 to 1920 else 720 to 1280
         val clip=ReelEditPolicy.window(duration,trimStartMs,trimLengthMs,speed)
         val start=clip.startMs;val end=clip.endMs
-        val keepOriginalAudio=replacementAudio==null&&ReelEditPolicy.gain(originalAudioGain)>0f
+        val keepOriginalAudio=!stillPhoto&&replacementAudio==null&&ReelEditPolicy.gain(originalAudioGain)>0f
         val replacementWindow=if(replacementAudio!=null)withContext(Dispatchers.IO){
             val r=MediaMetadataRetriever()
             try {
@@ -188,7 +223,10 @@ object StoryMediaProcessor {
         try {
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine<Unit> { cont ->
-                    val item = MediaItem.Builder().setUri(uri).setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(start).setEndPositionMs(end).build()).build()
+                    val item = MediaItem.Builder().setUri(uri).apply{
+                        if(stillPhoto)setMimeType(MimeTypes.IMAGE_JPEG).setImageDurationMs(clip.outputMs)
+                        else setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(start).setEndPositionMs(end).build())
+                    }.build()
                     val presentation=Presentation.createForWidthAndHeight(w,h,if(fill) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP else Presentation.LAYOUT_SCALE_TO_FIT)
                     val videoEffects=mutableListOf<androidx.media3.common.Effect>()
                     val audioProcessors=mutableListOf<AudioProcessor>()
@@ -238,7 +276,7 @@ object StoryMediaProcessor {
                     retriever.setDataSource(output.absolutePath)
                     val actual = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: error("Video export failed")
                     require(actual in 1..15_100L) { "Video exceeds 15 seconds" }
-                    if(speed!=1f||replacementAudio!=null)require(abs(actual-clip.outputMs)<=600L){"Edited duration did not match the selected clip"}
+                    if(stillPhoto||speed!=1f||replacementAudio!=null)require(abs(actual-clip.outputMs)<=600L){"Edited duration did not match the selected clip"}
                     val outputHasAudio=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO).equals("yes",true)
                     if(replacementAudio!=null)require(outputHasAudio){"Selected audio could not be exported"}
                     if(!keepOriginalAudio&&replacementAudio==null)require(!outputHasAudio){"Muted clip still has audio"}

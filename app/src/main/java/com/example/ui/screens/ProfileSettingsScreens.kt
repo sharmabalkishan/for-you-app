@@ -302,6 +302,8 @@ fun SettingsScreen(
         Triple("privacy", "Account privacy", "Visibility, online status, read receipts"),
         Triple("notifications", "Notifications", "Push messages and device permissions"),
         Triple("blocked", "Blocked accounts", "Manage and unblock people"),
+        Triple("appearance", "Profile appearance", "Colors, theme, personalization"),
+        Triple("hidden", "Hidden posts", "Not interested, restore posts to feed"),
         Triple("archive", "Story archive", "View your archived stories"),
         Triple("close_friends", "Close friends", "Manage your story audience"),
         Triple("muted_stories", "Muted stories", "Unmute story accounts"),
@@ -314,7 +316,7 @@ fun SettingsScreen(
     )
     BackHandler{if(page.isNotBlank())page="" else onBack()}
     if(page.isNotBlank()){
-        val title=when(page){"blocked"->"Blocked accounts";"saved"->"Saved posts";"liked"->"Liked posts";"archive"->"Story archive";"close_friends"->"Close friends";"muted_stories"->"Muted stories";"clip_storage"->"Video upload storage";"privacy"->"Privacy";"notifications"->"Notifications";"help"->"Help and support";"about"->"About For You";else->"Log out"}
+        val title=when(page){"appearance"->"Profile appearance";"hidden"->"Hidden posts";"blocked"->"Blocked accounts";"saved"->"Saved posts";"liked"->"Liked posts";"archive"->"Story archive";"close_friends"->"Close friends";"muted_stories"->"Muted stories";"clip_storage"->"Video upload storage";"privacy"->"Privacy";"notifications"->"Notifications";"help"->"Help and support";"about"->"About For You";else->"Log out"}
         ProfilePage(title,{page=""}){
             when(page){
                 "saved","liked"->{
@@ -324,6 +326,8 @@ fun SettingsScreen(
                         items(list.size){i->ProfileMediaTile(list[i]){onOpenPost(list[i].id)}}
                     }
                 }
+                "appearance" -> ProfileAppearanceContent(me.userId)
+                "hidden" -> HiddenPostsSettings(viewModel,me.userId,availablePosts)
                 "archive"->StoryArchiveContent(viewModel.storyV2Repo,me.userId)
                 "close_friends","muted_stories"->StoryAudienceSettingsContent(viewModel,me.userId,page=="muted_stories")
                 "blocked" -> {
@@ -410,6 +414,16 @@ fun SettingsScreen(
                     }
                 }
             } else {
+            SettingsCard("Personalize For You") {
+                val appearance = rememberProfileAppearance(me.userId)
+                Row(Modifier.fillMaxWidth().clickable { page = "appearance" }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Profile appearance", fontWeight = FontWeight.Medium, color = SoftLoveDarkText)
+                        Text("Choose colors for profile screens on this device", style = MaterialTheme.typography.bodySmall, color = SoftLoveSecondaryText)
+                    }
+                    Text("${appearance.title}  ›", color = SoftLoveDeepPink)
+                }
+            }
             SettingsCard("App Updates") { AppUpdatePanel() }
 
             SettingsCard("Your Stories") {
@@ -419,6 +433,14 @@ fun SettingsScreen(
             }
 
             SettingsCard("Your Posts") {
+                Row(Modifier.fillMaxWidth().clickable { page = "hidden" }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Hidden posts", fontWeight = FontWeight.Medium, color = SoftLoveDarkText)
+                        Text("Restore posts hidden from your feed", style = MaterialTheme.typography.bodySmall, color = SoftLoveSecondaryText)
+                    }
+                    Text("›", color = SoftLoveDeepPink)
+                }
+                HorizontalDivider(color = SoftLoveBorder)
                 TextButton(onClick={page="clip_storage"},modifier=Modifier.fillMaxWidth()){Text("Video upload storage")}
                 Row(
                     modifier = Modifier

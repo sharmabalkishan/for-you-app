@@ -1,0 +1,10 @@
+# Live location: staging only
+
+- The live-location option is in an **accepted** one-to-one chat. Sharing starts only after a separate consent dialog and Android location permission. No background permission, service, background location collection, global map or automatic reactivation is used.
+- Approximate coordinates are stored at 0.001-degree precision in a single per-chat/per-owner document, not a message or history. Owner and exact accepted recipient are allowed direct reads, never list; both-way blocking, unaccepted requests and outsiders deny sharing.
+- Updates occur roughly every 30 seconds while the chat stays resumed, for no more than one hour. Stop, navigation or app pause cancel GPS and attempt to delete the same session document. Transactions are server-only, so a new share does not queue offline; a replacement session ID cannot be deleted by an earlier device's cleanup. Recipient stale reads are denied after 90 seconds and client hides stale or cached points.
+- Last location may remain stored in the private single-point document if the process dies or device is offline before deletion; it is not available to recipients after 90 seconds or 1 hour. No paid TTL or cleanup product is enabled. A recipient can still save a seen location. No claim of permanent erasure after offline termination.
+- A recipient opens the explicitly shared point in an installed maps app using a geo link. No external map provider is opened without a tap.
+- V6 production rules lack liveLocations. The staged rules and app require separate approval/deployment and physical-device testing; source/emulator work does not establish a deployed or tested phone feature.
+
+Local isolated verification: 3 Firestore rule scenario tests passed (recipient access, block/stale/expiry, V6 compatibility); 2 pure Kotlin visibility tests passed. Test on two devices: denied permission, accepted location, only named recipient receives, outsider denied, stop/delete, back/app pause, expired/stale point, reboot/hard kill and offline-then-reconnect; confirm no automatic restart and no changes to existing voice calls or old chat reads.

@@ -93,7 +93,8 @@ internal fun StoryCameraContainer(me:UserProfile,vm:MainViewModel,onClose:()->Un
     }
     fun route(uri:Uri,video:Boolean){
         if(mode==StoryCaptureMode.STORY)story(uri,video)
-        else if(mode==StoryCaptureMode.POST||mode==StoryCaptureMode.REELS)onPost(uri,if(video)"video" else "photo")
+        else if(mode==StoryCaptureMode.REELS)onPost(uri,if(video)"video" else "reel_photo")
+        else if(mode==StoryCaptureMode.POST)onPost(uri,if(video)"video" else "photo")
     }
     fun finishPhoto(uri:Uri){
         if(tool==StoryCaptureTool.GRID||tool==StoryCaptureTool.FRONT_REAR){
@@ -116,7 +117,7 @@ internal fun StoryCameraContainer(me:UserProfile,vm:MainViewModel,onClose:()->Un
             try{ctx.contentResolver.takePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION)}catch(_:Exception){}
             lastPick=u.toString()
             val isVideo=ctx.contentResolver.getType(u)?.startsWith("video/")==true
-            if(mode==StoryCaptureMode.REELS&&!isVideo)session.message("Choose a video for a clip.")
+            if(mode==StoryCaptureMode.REELS&&com.example.core.ReelEditPolicy.sourceType(ctx.contentResolver.getType(u))==null)session.message("Choose a photo or video for a Reel.")
             else if((tool==StoryCaptureTool.GRID||tool==StoryCaptureTool.FRONT_REAR)&&isVideo)session.message("Choose a photo for the collage.")
             else if(isVideo)route(u,true) else finishPhoto(u)
         }
@@ -130,7 +131,7 @@ internal fun StoryCameraContainer(me:UserProfile,vm:MainViewModel,onClose:()->Un
             }catch(e:Exception){session.message(e.message?:"Choose 2–10 photos or videos.")}
         }
     }
-    fun openGallery(){if(!busy&&mode!=StoryCaptureMode.LIVE){val kind=if(mode==StoryCaptureMode.REELS)ActivityResultContracts.PickVisualMedia.VideoOnly else if(tool==StoryCaptureTool.GRID||tool==StoryCaptureTool.FRONT_REAR)ActivityResultContracts.PickVisualMedia.ImageOnly else ActivityResultContracts.PickVisualMedia.ImageAndVideo;gallery.launch(PickVisualMediaRequest(kind))}}
+    fun openGallery(){if(!busy&&mode!=StoryCaptureMode.LIVE){val kind=if(tool==StoryCaptureTool.GRID||tool==StoryCaptureTool.FRONT_REAR)ActivityResultContracts.PickVisualMedia.ImageOnly else ActivityResultContracts.PickVisualMedia.ImageAndVideo;gallery.launch(PickVisualMediaRequest(kind))}}
     fun startRecording(loop:Boolean=false){
         if(!session.ready||busy||mode==StoryCaptureMode.LIVE)return
         val mic=ContextCompat.checkSelfPermission(ctx,Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED
@@ -223,7 +224,7 @@ internal fun StoryCameraContainer(me:UserProfile,vm:MainViewModel,onClose:()->Un
             }
             if(session.error.isNotBlank())Text(session.error,color=Color.White,modifier=Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(CameraGlass).padding(8.dp),style=MaterialTheme.typography.bodySmall)
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(CameraGlass).padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                Text(if(session.recordingActive)"${(session.recordedMs/1000).coerceAtMost(15)}s / ${if(tool==StoryCaptureTool.LOOP)1 else 15}s" else when(tool){StoryCaptureTool.LOOP->"Tap for a forward / reverse loop";StoryCaptureTool.HANDS_FREE->"Tap to start and stop";StoryCaptureTool.GRID,StoryCaptureTool.FRONT_REAR->"Capture each frame";else->if(mode==StoryCaptureMode.REELS)"Tap to record a clip" else "Tap photo · hold video"},color=Color.White.copy(alpha=.8f),style=MaterialTheme.typography.labelMedium)
+                Text(if(session.recordingActive)"${(session.recordedMs/1000).coerceAtMost(15)}s / ${if(tool==StoryCaptureTool.LOOP)1 else 15}s" else when(tool){StoryCaptureTool.LOOP->"Tap for a forward / reverse loop";StoryCaptureTool.HANDS_FREE->"Tap to start and stop";StoryCaptureTool.GRID,StoryCaptureTool.FRONT_REAR->"Capture each frame";else->if(mode==StoryCaptureMode.REELS)"Tap to record · Gallery for photo or video" else "Tap photo · hold video"},color=Color.White.copy(alpha=.8f),style=MaterialTheme.typography.labelMedium)
                 Row(Modifier.fillMaxWidth().padding(vertical=8.dp),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically){
                     Column(horizontalAlignment=Alignment.CenterHorizontally){IconButton(onClick={openGallery()},enabled=!busy&&mode!=StoryCaptureMode.LIVE,modifier=Modifier.size(54.dp).clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha=.12f)).testTag("story_gallery_button")){if(lastPick.isNotBlank())coil.compose.AsyncImage(model=Uri.parse(lastPick),contentDescription="Recent selection, open Gallery",modifier=Modifier.fillMaxSize(),contentScale=androidx.compose.ui.layout.ContentScale.Crop)else Icon(Icons.Filled.PhotoLibrary,"Open Gallery",tint=Color.White)};Text("Gallery",color=Color.White,style=MaterialTheme.typography.labelSmall)}
                     StoryShutter(enabled=allowed&&session.ready&&mode!=StoryCaptureMode.LIVE&&!processing&&countdown==0,recording=session.recordingActive,progress=(session.recordedMs.toFloat()/(if(tool==StoryCaptureTool.LOOP)1000f else 15000f)).coerceIn(0f,1f),onTap=::tapShutter,onHold=::holdShutter,onRelease=::releaseShutter)

@@ -1733,3 +1733,45 @@ test("V25 successful atomic publish cannot be reset; only post deletion unlocks 
   await assertSucceeds(old.set({authorId:ALICE,state:"draft",createdAt:ts}));
   await assertSucceeds(old.delete());
 });
+
+test("Private note edits keep active content visible, are consumed atomically, and cannot be replayed", async () => {
+  const a=testEnv.authenticatedContext(ALICE).firestore(),b=testEnv.authenticatedContext(BOB).firestore(),c=testEnv.authenticatedContext(CHARLIE).firestore();
+  const firebase=require("firebase/compat/app");require("firebase/compat/firestore");
+  const fb=firebase.default||firebase, ts=fb.firestore.FieldValue.serverTimestamp();
+  const live=a.doc("inboxNotes/"+ALICE), staged=a.doc("inboxNoteDrafts/"+ALICE);
+  const pair=[ALICE,BOB].sort().join("_");
+  await testEnv.withSecurityRulesDisabled(async ctx=>{
+    const db=ctx.firestore();
+    await db.doc("friendships/"+pair).set({participantUids:[ALICE,BOB],createdAt:pastTs()});
+    await db.doc("friendRequests/req_"+pair).set({participantUids:[ALICE,BOB],fromUid:ALICE,toUid:BOB,status:"accepted",createdAt:pastTs(),updatedAt:pastTs()});
+  });
+  // Legacy client publication remains supported.
+  await assertSucceeds(live.set({text:"Old note",track:"",artist:"",audience:"friends",state:"draft",createdAt:ts}));
+  const old=(await live.get()).data().createdAt;
+  await assertSucceeds(live.update({state:"active",expiresAt:new fb.firestore.Timestamp(old.seconds+86400,old.nanoseconds)}));
+  await assertSucceeds(staged.set({text:"New note",track:"",artist:"",audience:"friends",state:"draft",createdAt:ts}));
+  await assertFails(b.doc(staged.path).get());
+  await assertFails(c.doc(staged.path).delete());
+  assertEqualNote((await assertSucceeds(b.doc(live.path).get())).data().text, "Old note");
+  const draft=(await staged.get()).data();
+  const active={...draft,state:"active",expiresAt:new fb.firestore.Timestamp(draft.createdAt.seconds+86400,draft.createdAt.nanoseconds)};
+  await assertFails(live.set(active)); // draft must be consumed
+  for (const bad of [{...active,text:"Spoofed"},{...active,audience:"public"},{...active,expiresAt:new fb.firestore.Timestamp(draft.createdAt.seconds+172800,draft.createdAt.nanoseconds)}]) {
+    const batch=a.batch();batch.set(live,bad);batch.delete(staged);await assertFails(batch.commit());
+  }
+  const publish=a.batch();publish.set(live,active);publish.delete(staged);await assertSucceeds(publish.commit());
+  assertEqualNote((await assertSucceeds(b.doc(live.path).get())).data().text, "New note");
+  await assertFails(c.doc(live.path).get());
+  await assertFails(live.set(active)); // no private draft remains
+  await testEnv.withSecurityRulesDisabled(async ctx=>{
+    const expired=fb.firestore.Timestamp.fromMillis(Date.now()-11*60*1000);
+    await ctx.firestore().doc(staged.path).set({...draft,createdAt:expired});
+  });
+  const expired=(await staged.get()).data();
+  const expiredBatch=a.batch();expiredBatch.set(live,{...expired,state:"active",expiresAt:new fb.firestore.Timestamp(expired.createdAt.seconds+86400,expired.createdAt.nanoseconds)});expiredBatch.delete(staged);
+  await assertFails(expiredBatch.commit());
+  const remove=a.batch();remove.delete(live);remove.delete(staged);await assertSucceeds(remove.commit());
+  assertEqualNote((await live.get()).exists,false);
+  assertEqualNote((await staged.get()).exists,false);
+  function assertEqualNote(actual,expected){require("node:assert/strict").equal(actual,expected);}
+});

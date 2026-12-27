@@ -80,6 +80,13 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
     var draft by rememberSaveable { mutableStateOf("") }
     var panel by rememberSaveable { mutableStateOf(if(initialText)"text" else "") }
     var tone by rememberSaveable { mutableIntStateOf(initialTone.coerceIn(0,3)) }
+    var originalAudio by rememberSaveable(selected,video) { mutableStateOf(true) }
+    var audioGain by rememberSaveable(selected,video) { mutableFloatStateOf(1f) }
+    var renderedPreview by remember { mutableStateOf<PreparedStory?>(null) }
+    DisposableEffect(renderedPreview) {
+        val preview = renderedPreview
+        onDispose { preview?.clear() }
+    }
     val strokes=remember{mutableStateListOf<StoryStroke>()}
     var brush by rememberSaveable{mutableStateOf("pen")}
     var inkColor by rememberSaveable{mutableIntStateOf(android.graphics.Color.WHITE)}
@@ -132,11 +139,21 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
         val content=if(text.isNotBlank())text else if(repostId.isNotBlank())"Shared story" else ""
         val overlays=layers+if(content.isBlank())emptyList() else listOf(currentOverlay().copy(text=content))
         return if(video&&uri!=null){
-            try{StoryMediaProcessor.video(ctx,uri,fill,hd,overlays,strokes.toList(),tone,trimStart,trimLength)}
-            catch(e:CancellationException){throw e}catch(e:Exception){if(!hd)throw e;stage="Retrying at 720p";hd=false;StoryMediaProcessor.video(ctx,uri,fill,false,overlays,strokes.toList(),tone,trimStart,trimLength)}
+            try{StoryMediaProcessor.video(ctx,uri,fill,hd,overlays,strokes.toList(),tone,trimStart,trimLength,originalAudioGain=if(originalAudio)audioGain else 0f)}
+            catch(e:CancellationException){throw e}catch(e:Exception){if(!hd)throw e;stage="Retrying at 720p";hd=false;StoryMediaProcessor.video(ctx,uri,fill,false,overlays,strokes.toList(),tone,trimStart,trimLength,originalAudioGain=if(originalAudio)audioGain else 0f)}
         }else StoryMediaProcessor.photo(ctx,uri,fill,overlays,palette.first.toArgb() to palette.second.toArgb(),zoom,dx,dy,hd,strokes.toList(),tone)
     }
     fun valid()=selected.isNotBlank()||text.isNotBlank()||layers.isNotEmpty()||strokes.isNotEmpty()||repostId.isNotBlank()||interactive!=null
+    fun previewEdited(){
+        if(busy||!valid()){error="Choose media or add text first.";return}
+        busy=true;stage="Rendering story preview";progress=0f;error=""
+        scope.launch {
+            try { renderedPreview=prepare() }
+            catch(e:CancellationException){throw e}
+            catch(_:Exception){error="Could not render this story preview. Try lower quality or a shorter clip."}
+            finally{busy=false}
+        }
+    }
     fun saveEdited(){
         if(busy||!valid()){error="Choose media or add text first.";return}
         busy=true;stage="Saving edited media";progress=0f;error="";saved=""
@@ -205,6 +222,9 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
             OutlinedButton(onClick={camera(false)},enabled=!busy){Text("Camera")}
             OutlinedButton(onClick={camera(true)},enabled=!busy){Text("Video")}
         }
+        OutlinedButton(onClick=::previewEdited, enabled=!busy&&valid(), modifier=Modifier.fillMaxWidth()){
+            Text(if(video) "Preview edited video" else "Preview edited story")
+        }
         if(panel=="text") {
             OutlinedTextField(text,{text=it.take(120);draft=""},label={Text("Text / emoji")},modifier=Modifier.fillMaxWidth(),enabled=!busy)
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -241,6 +261,19 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
                 Text("Selected segment only · maximum 15 seconds. Lower quality is used if HD export fails.",style=MaterialTheme.typography.bodySmall)
             }else Text("Reading video duration…",style=MaterialTheme.typography.bodySmall)
         }
+        if(video) {
+            Row(verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){
+                    Text("Original video sound")
+                    Text("Turn off to publish a silent video.",style=MaterialTheme.typography.bodySmall)
+                }
+                Switch(originalAudio,{originalAudio=it;draft=""},enabled=!busy)
+            }
+            if(originalAudio){
+                Text("Volume · ${(audioGain*100).toInt()}%",style=MaterialTheme.typography.bodySmall)
+                Slider(audioGain,{audioGain=it;draft=""},enabled=!busy,valueRange=0f..1f)
+            }
+        }
         Row(verticalAlignment=Alignment.CenterVertically){Text("Fill media",Modifier.weight(1f));Switch(fill,{fill=it;draft=""},enabled=!busy)}
         Row(verticalAlignment=Alignment.CenterVertically){Text("1080 × 1920 HD (more data)",Modifier.weight(1f));Switch(hd,{hd=it;draft=""},enabled=!busy)}
         Text("Audience",style=MaterialTheme.typography.titleMedium)
@@ -259,6 +292,7 @@ fun StoryComposerScreen(me: UserProfile, viewModel: MainViewModel, repo: StoryV2
         if(busy){Text(stage);LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth())}
         if(error.isNotBlank()) {Text(error,color=MaterialTheme.colorScheme.error);if(draft.isNotBlank())TextButton(onClick={draft="";error=""},enabled=!busy){Text("Start a new upload")}}
     }
+    renderedPreview?.let { StoryRenderedPreview(it,interactive,onClose={renderedPreview=null}) }
     if(stickers)StickerSheet(onDismiss={stickers=false},onMention={stickers=false;mentionDialog=true},onLabel={label->if(layers.size<11){if(text.isNotBlank())commitLayer();text=label.take(120);pill=true;draft="";panel="text"};stickers=false},onInteractive={kind->stickers=false;interactiveKind=kind})
     if(interactiveKind.isNotBlank())ConfigureStorySticker(interactiveKind,interactive?.takeIf{it.kind==interactiveKind},onDismiss={interactiveKind=""},onSave={sticker->interactiveJson=encodeStorySticker(sticker);interactiveKind="";draft=""})
     if(sendConfirm)AlertDialog(onDismissRequest={sendConfirm=false},title={Text("Publish and send?")},text={Text("Publish to the selected audience, then choose recipients who can view this story.")},confirmButton={TextButton(onClick={sendConfirm=false;publish(audience,true)}){Text("Continue")}},dismissButton={TextButton(onClick={sendConfirm=false}){Text("Cancel")}})
