@@ -20,18 +20,17 @@ jobs:
         with:
           project_id: for-you-f6027
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          token_format: access_token
-          access_token_scopes: https://www.googleapis.com/auth/firebase.readonly
+      - run: npm install --no-save --ignore-scripts google-auth-library
       - name: Read only release and rules source, compare exact base without logging source
-        env:
-          RULES_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
         run: |
           node --input-type=module <<'JS'
           import fs from 'node:fs';
           import crypto from 'node:crypto';
           const host='https://firebaserules.googleapis.com/v1/';
-          const headers={Authorization:'Bearer '+process.env.RULES_ACCESS_TOKEN};
-          async function get(path){const r=await fetch(host+path,{headers,signal:AbortSignal.timeout(20000)});if(!r.ok)throw Error('READ_HTTP_'+r.status);return r.json();}
+          import {GoogleAuth} from 'google-auth-library';
+          const auth=new GoogleAuth({scopes:['https://www.googleapis.com/auth/firebase.readonly']});
+          const client=await auth.getClient();
+          async function get(path){try{return (await client.request({url:host+path,method:'GET',timeout:20000})).data;}catch(e){throw Error('READ_HTTP_'+(e.status||e.response?.status||'AUTH_FAILED'));}}
           const release=await get('projects/for-you-f6027/releases/cloud.firestore');
           if(!/^projects\/for-you-f6027\/rulesets\/[a-zA-Z0-9_-]+$/.test(release.rulesetName))throw Error('Unexpected ruleset');
           const ruleset=await get(release.rulesetName);
