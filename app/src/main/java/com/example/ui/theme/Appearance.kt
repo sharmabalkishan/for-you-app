@@ -56,6 +56,12 @@ object AppAppearance {
             .getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null))
     }
 
+    /** The operator only changes the default, never a user's saved personal choice. */
+    fun applyOwnerDefault(context: Context, id: String) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!prefs.contains(KEY)) selection.value = AppearanceTheme.fromId(id)
+    }
+
     fun select(context: Context, theme: AppearanceTheme) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString(KEY, theme.id).apply()
