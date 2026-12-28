@@ -59,3 +59,14 @@ for hrs in (3,24):
       k=(ml.get('result','unknown'),ml.get('security','unknown'))
       counts[k]=counts.get(k,0)+sum(int(x.get('value',{}).get('int64Value','0')) for x in series.get('points',[]))
     print('AI App Check verdicts',hrs,'hours', {str(k):v for k,v in counts.items()},'series count',len(result.get('timeSeries',[])),'more pages',bool(result.get('nextPageToken')))
+
+status,svc=get('AI replay v1beta',f'https://firebaseappcheck.googleapis.com/v1beta/projects/{number}/services/firebaseml.googleapis.com')
+if status==200:print('AI baseline v1beta',svc.get('enforcementMode'),'replay',svc.get('replayProtection'))
+status,p=get('Play Integrity registration',f'{base}/projects/{number}/apps/{app}/playIntegrityConfig')
+if status==200:print('Play Integrity registered',True,'allow unrecognized',p.get('appIntegrity',{}).get('allowUnrecognizedVersion',False),'device integrity',p.get('deviceIntegrity',{}).get('minDeviceRecognitionLevel'),'license',p.get('accountDetails',{}).get('requireLicensed',False))
+status,p=get('Play Integrity API',f'https://serviceusage.googleapis.com/v1/projects/{number}/services/playintegrity.googleapis.com')
+if status==200:print('Play Integrity API state',p.get('state'))
+status,p=get('Firebase Android certificate registration',f'https://firebase.googleapis.com/v1beta1/projects/{project}/androidApps/{app}/sha')
+if status==200:
+  locked='84c1f15953e00a3bb785bfdd0b9454664820f309ff4ef89024b83de16be66e84'
+  print('Permanent SHA256 registered',any(str(x.get('shaHash','')).replace(':','').lower()==locked for x in p.get('certificates',[])))
