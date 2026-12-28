@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -794,13 +795,25 @@ private fun ForYouMainShell(
                         modifier = Modifier.weight(1f),
                         containerColor = com.example.ui.theme.AppAppearance.backgroundFor(Color(0xFFF4F1EA)),
                         topBar = {
-                            if(currentTab!=MainTab.PROFILE)MainHeader(
-                                unreadMessages = unreadMessages,
-                                unreadNotifications = unreadNotifications,
-                                onChatClick = { push(AppOverlay.ChatInbox) },
-                                onNotificationsClick = { push(AppOverlay.Notifications) },
-                                onCreatePostClick = { push(AppOverlay.PostCamera) }
-                            )
+                            androidx.compose.foundation.layout.Column {
+                                if(currentTab!=MainTab.PROFILE)MainHeader(
+                                    unreadMessages = unreadMessages,
+                                    unreadNotifications = unreadNotifications,
+                                    onChatClick = { push(AppOverlay.ChatInbox) },
+                                    onNotificationsClick = { push(AppOverlay.Notifications) },
+                                    onCreatePostClick = { push(AppOverlay.PostCamera) }
+                                )
+                                val adminNotice = com.example.core.OwnerAppControl.state.value.notice
+                                if (currentTab == MainTab.HOME && adminNotice.isNotBlank()) {
+                                    androidx.compose.material3.Surface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        color = androidx.compose.material3.MaterialTheme.colorScheme.primaryContainer
+                                    ) {
+                                        Text(adminNotice, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                            color = androidx.compose.material3.MaterialTheme.colorScheme.onPrimaryContainer)
+                                    }
+                                }
+                            }
                         },
                         bottomBar = {
                             if (!useNavRail) {
@@ -906,7 +919,7 @@ private fun ForYouMainShell(
         }
 
         com.example.ui.screens.StartupUpdatePrompt(
-            eligible = com.example.core.StartupUpdatePolicy.eligible(
+            eligible = com.example.core.OwnerAppControl.state.value.startupUpdateEnabled && com.example.core.StartupUpdatePolicy.eligible(
                 home = currentTab == MainTab.HOME,
                 overlayOpen = currentOverlay != null,
                 deepLinkPending = deepLink != null || pendingNotificationAccept != null,
