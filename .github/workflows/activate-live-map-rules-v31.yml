@@ -1,0 +1,65 @@
+name: Activate only tested live-map Firestore rules
+on:
+  push:
+    branches: [ops/activate-live-map-rules-v31]
+permissions:
+  contents: read
+concurrency:
+  group: firestore-rules-production
+  cancel-in-progress: false
+jobs:
+  deploy-map-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - run: npm install --no-save --ignore-scripts google-auth-library
+      - name: Compare exact audited base, publish additive tested rules and verify release
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import crypto from 'node:crypto';
+          import {GoogleAuth} from 'google-auth-library';
+          const host='https://firebaserules.googleapis.com/v1/';
+          const project='projects/for-you-f6027';
+          const releaseName=project+'/releases/cloud.firestore';
+          const auth=new GoogleAuth({scopes:['https://www.googleapis.com/auth/firebase']});
+          const client=await auth.getClient();
+          async function request(path,method='GET',data){try{return (await client.request({url:host+path,method,data,timeout:20000})).data;}catch(e){throw Error(method+'_RULES_HTTP_'+(e.status||e.response?.status||'AUTH_FAILED'));}}
+          const safeName=x=>typeof x==='string'&&/^projects\/for-you-f6027\/rulesets\/[a-zA-Z0-9_-]+$/.test(x);
+          const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
+          const audited='e66f3705454295d893320d3640c6bb5f9927fd3c83425fe0b1a02f751f113fc6';
+          const candidate=fs.readFileSync('firestore.rules','utf8');
+          const start=candidate.indexOf('    // Short-lived, recipient-specific map share.');
+          const end=candidate.indexOf('    // New audience uses the approved directional follow edges.',start);
+          if(start<0||end<start||sha(candidate.slice(0,start)+candidate.slice(end))!==audited)throw Error('TESTED_BASE_MISMATCH');
+          const release=await request(releaseName);
+          if(release.name!==releaseName||!safeName(release.rulesetName))throw Error('UNEXPECTED_RELEASE');
+          const old=await request(release.rulesetName);
+          if(old.source?.files?.length!==1)throw Error('UNEXPECTED_RULE_FILE_COUNT');
+          const file=old.source.files[0];
+          if(file.content===candidate){console.log('MAP_RULES_ALREADY_ACTIVE');process.exit(0);}
+          if(sha(file.content)!==audited||file.content.includes('match /mapLiveShares/'))throw Error('PRODUCTION_CHANGED_STOP_NO_DEPLOY');
+          // Create a ruleset without modifying the active release until all guards pass.
+          const added=await request(project+'/rulesets','POST',{source:{files:[{name:file.name,content:candidate}]}});
+          if(!safeName(added.name))throw Error('UNEXPECTED_NEW_RULESET');
+          const before=await request(releaseName);
+          if(before.rulesetName!==release.rulesetName)throw Error('PRODUCTION_CHANGED_STOP_NO_RELEASE_PATCH');
+          await request(releaseName,'PATCH',{release:{name:releaseName,rulesetName:added.name},updateMask:'rulesetName'});
+          const active=await request(releaseName);
+          if(active.rulesetName!==added.name)throw Error('RELEASE_NOT_CONFIRMED');
+          const readback=await request(added.name);
+          if(readback.source?.files?.length!==1||readback.source.files[0].content!==candidate)throw Error('RULES_READBACK_MISMATCH');
+          console.log('MAP_RULES_ACTIVE_AND_EXACT_READBACK_CONFIRMED');
+          console.log('UNCHANGED_PREVIOUS_RULES_SHA256='+audited);
+          console.log('LIVE_UPDATED_RULES_SHA256='+sha(candidate));
+          JS
