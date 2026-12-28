@@ -1,0 +1,23 @@
+name: Register AI-only Play Integrity option for existing signed app
+on:
+  push:
+    branches: [ops/for-you-ai-integrity-v30]
+    paths: ['.github/workflows/register-ai-integrity-v30.yml', 'tools/register-ai-integrity-v30.py']
+permissions:
+  contents: read
+concurrency:
+  group: for-you-ai-integrity-v30
+  cancel-in-progress: false
+jobs:
+  register:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      - run: python3 -m venv /tmp/ai-integrity && /tmp/ai-integrity/bin/pip -q install google-auth requests && /tmp/ai-integrity/bin/python tools/register-ai-integrity-v30.py
