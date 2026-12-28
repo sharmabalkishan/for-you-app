@@ -41,13 +41,13 @@ jobs:
           test -n "$KEYSTORE_BASE64" && test -n "$STORE_PASSWORD" && test -n "$KEY_PASSWORD"
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > /tmp/fya/signing.jks
           chmod 600 /tmp/fya/signing.jks
-          "$dir/apksigner" sign --ks /tmp/fya/signing.jks --ks-key-alias upload --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out out/ForYou-Admin-v1.apk /tmp/fya/aligned.apk
+          "$dir/apksigner" sign --ks /tmp/fya/signing.jks --ks-key-alias upload --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out out/ForYou-Admin-v2.apk /tmp/fya/aligned.apk
           rm /tmp/fya/signing.jks
-          "$dir/apksigner" verify --verbose --print-certs out/ForYou-Admin-v1.apk
-          "$dir/aapt2" dump badging out/ForYou-Admin-v1.apk | grep -E "^package:|^application-label:"
-          sha256sum out/ForYou-Admin-v1.apk
+          "$dir/apksigner" verify --verbose --print-certs out/ForYou-Admin-v2.apk
+          "$dir/aapt2" dump badging out/ForYou-Admin-v2.apk | grep -E "^package:|^application-label:"
+          sha256sum out/ForYou-Admin-v2.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: ForYou-Admin-v1-private-test
-          path: out/ForYou-Admin-v1.apk
+          name: ForYou-Admin-v2-private-test
+          path: out/ForYou-Admin-v2.apk
           retention-days: 7
