@@ -1,0 +1,26 @@
+name: Verify one-tap website APK updater (no release)
+on:
+  push:
+    branches: [fix/for-you-website-updater-v31]
+permissions:
+  contents: read
+jobs:
+  android-updater:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+      - name: Compile Android and run website updater and map policy tests
+        run: gradle --no-daemon :app:compileDebugKotlin :app:testDebugUnitTest --tests com.example.core.WebsiteUpdatePolicyTest --tests com.example.core.LiveMapPolicyTest --tests com.example.core.MapLoadPolicyTest --stacktrace
