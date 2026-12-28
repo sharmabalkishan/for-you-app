@@ -1995,3 +1995,43 @@ test("Discovery public query and private filters do not authorize another accoun
   await assertFails(b.collection("users/"+ALICE+"/hiddenPosts").get());
   await assertFails(b.collection("users/"+ALICE+"/blockedUsers").get());
 });
+
+test("Live location is opt-in, exact-recipient only, expires and revokes", async () => {
+  const a=testEnv.authenticatedContext(ALICE).firestore();
+  const b=testEnv.authenticatedContext(BOB).firestore();
+  const c=testEnv.authenticatedContext(CHARLIE).firestore();
+  const anon=testEnv.unauthenticatedContext().firestore();
+  const pair=[ALICE,BOB].sort().join("_");
+  const path="mapLiveShares/"+ALICE+"/recipients/"+BOB;
+  async function seed(fn){await testEnv.withSecurityRulesDisabled(async ctx=>fn(ctx.firestore()));}
+  // Reuse compat FieldValue from the SDK already used by other rule tests.
+  const sdk=require("firebase/compat/app");require("firebase/compat/firestore");
+  const serverTimestamp=()=> (sdk.default||sdk).firestore.FieldValue.serverTimestamp();
+  const share={ownerUid:ALICE,recipientUid:BOB,latitude:12.34,longitude:56.78,sessionId:"session_1",
+    updatedAt:serverTimestamp(),expiresAt:new Date(Date.now()+10*60*1000)};
+  await assertFails(a.doc(path).set(share));
+  await seed(async db=>{
+    await db.doc("directory/"+ALICE).set({userId:ALICE});
+    await db.doc("directory/"+BOB).set({userId:BOB});
+    await db.doc("friendships/"+pair).set({participantUids:[ALICE,BOB]});
+    await db.doc("friendRequests/req_"+pair).set({participantUids:[ALICE,BOB],status:"accepted"});
+  });
+  await assertFails(a.doc(path).set({...share,latitude:91}));
+  await assertFails(a.doc(path).set({...share,expiresAt:new Date(Date.now()+16*60*1000)}));
+  await assertSucceeds(a.doc(path).set(share));
+  await assertSucceeds(b.doc(path).get());
+  await assertFails(c.doc(path).get());
+  await assertFails(anon.doc(path).get());
+  await assertFails(b.collection("mapLiveShares/"+ALICE+"/recipients").get());
+  await assertFails(b.doc(path).update({latitude:3,updatedAt:serverTimestamp()}));
+  await assertFails(a.doc(path).update({expiresAt:new Date(Date.now()+11*60*1000),updatedAt:serverTimestamp()}));
+  await assertSucceeds(a.doc(path).update({latitude:13,updatedAt:serverTimestamp()}));
+  await seed(async db=>db.doc(path).update({updatedAt:new Date(Date.now()-91_000)}));
+  await assertFails(b.doc(path).get());
+  await assertSucceeds(a.doc(path).update({updatedAt:serverTimestamp()}));
+  await seed(async db=>db.doc("users/"+BOB+"/blockedUsers/"+ALICE).set({blockedUid:ALICE}));
+  await assertFails(b.doc(path).get());
+  await assertFails(a.doc(path).update({updatedAt:serverTimestamp()}));
+  await assertSucceeds(a.doc(path).delete());
+  await assertFails(b.doc(path).get());
+});

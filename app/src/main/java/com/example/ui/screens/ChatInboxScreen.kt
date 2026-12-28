@@ -116,7 +116,7 @@ fun ChatInboxScreen(
             else->onBack()
         }
     }
-    if(map){FriendsMapScreen(onBack={map=false});return}
+    if(map){FriendsMapScreen(ownerUid=me.userId, db=viewModel.socialRepo.firestoreDb, friends=(friends-blockedIds).mapNotNull{uid->peers[uid]?.let{uid to it.fullName.ifBlank{"Friend"}}}.toMap(),onBack={map=false});return}
     fun pref(chat:ChatThread)=preferences[chat.id]?:InboxPreference(id=chat.id)
     fun isBusy(chat:ChatThread)=!inboxView.fresh||busy[chat.id]==true||chat.id in pendingPrefs
     fun update(chat:ChatThread,next:InboxPreference,field:Map<String,Any>){

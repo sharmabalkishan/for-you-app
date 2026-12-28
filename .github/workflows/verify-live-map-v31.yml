@@ -1,0 +1,38 @@
+name: Verify opt-in live map (source only)
+on:
+  push:
+    branches: [fix/for-you-live-map-v31-source]
+permissions:
+  contents: read
+jobs:
+  android-map:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile and run map policy tests (no signed APK)
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest --tests com.example.core.LiveMapPolicyTest --tests com.example.core.MapLoadPolicyTest --stacktrace --no-daemon
+  map-rules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save firebase-tools @firebase/rules-unit-testing firebase
+      - run: npx firebase emulators:exec --only firestore --project demo-no-project "node --test --test-name-pattern='Live location is opt-in' firestore.test.js"

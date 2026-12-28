@@ -23,16 +23,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.core.MapLoadPolicy
 import com.example.core.MapLoadStatus
+import com.example.core.LiveMapPolicy
+import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
 
-// Non-personalized public basemap. No coordinates, friend IDs, GPS permission,
-// geolocation, JavaScript bridge, or location-sharing writes are used.
-private const val MAP_EMBED="https://www.openstreetmap.org/export/embed.html?bbox=-170%2C-60%2C170%2C75&layer=mapnik"
 private const val MAP_WEB="https://www.openstreetmap.org/#map=2/20/0"
 
-@Composable internal fun FriendsMapScreen(onBack:()->Unit){
+@Composable internal fun FriendsMapScreen(ownerUid:String,db:FirebaseFirestore,friends:Map<String,String>,onBack:()->Unit){
     BackHandler(onBack=onBack)
     val context=LocalContext.current
+    var point by remember { mutableStateOf<LiveMapPolicy.Point?>(null) }
+    val embed = LiveMapPolicy.embed(point)
     var generation by remember{mutableIntStateOf(0)}
     var browserFailed by remember{mutableStateOf(false)}
     fun openMap(){
@@ -45,8 +46,8 @@ private const val MAP_WEB="https://www.openstreetmap.org/#map=2/20/0"
             Text("Map",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f))
             IconButton(onClick={generation++}){Icon(Icons.Filled.Refresh,"Reload map")}
         }
-        Text("Location off · No friend locations shared",modifier=Modifier.padding(horizontal=16.dp,vertical=8.dp),style=MaterialTheme.typography.bodySmall)
-        key(generation){
+        LiveMapLocationControls(ownerUid,db,friends) { point=it }
+        key(generation,embed){
             var status by remember{mutableStateOf(MapLoadStatus.LOADING)}
             var active by remember{mutableStateOf(true)}
             val web=remember {
@@ -64,7 +65,7 @@ private const val MAP_WEB="https://www.openstreetmap.org/#map=2/20/0"
                             return !(uri.scheme=="https"&&uri.host=="www.openstreetmap.org"&&uri.path=="/export/embed.html")
                         }
                         override fun onPageFinished(view:WebView,url:String){
-                            if(active&&url.startsWith(MAP_EMBED.substringBefore("?")))status=MapLoadPolicy.finished(status)
+                            if(active&&url.startsWith(LiveMapPolicy.WORLD.substringBefore("?")))status=MapLoadPolicy.finished(status)
                         }
                         override fun onReceivedError(view:WebView,request:WebResourceRequest,error:WebResourceError){
                             if(active&&request.isForMainFrame)status=MapLoadPolicy.failed(status)
@@ -77,7 +78,7 @@ private const val MAP_WEB="https://www.openstreetmap.org/#map=2/20/0"
             }
             DisposableEffect(web){
                 active=true
-                web.loadUrl(MAP_EMBED)
+                web.loadUrl(embed)
                 onDispose{active=false;web.stopLoading();web.destroy()}
             }
             LaunchedEffect(web){
@@ -100,7 +101,7 @@ private const val MAP_WEB="https://www.openstreetmap.org/#map=2/20/0"
             Text("© OpenStreetMap contributors",style=MaterialTheme.typography.labelSmall,modifier=Modifier.weight(1f))
             TextButton(onClick=::openMap){Text("Open map")}
         }
-        Text("Public map tiles are loaded from OpenStreetMap. Your GPS location is not requested.",Modifier.padding(horizontal=12.dp,vertical=4.dp),style=MaterialTheme.typography.labelSmall)
+        Text("Location and live sharing are off by default.",Modifier.padding(horizontal=12.dp,vertical=4.dp),style=MaterialTheme.typography.labelSmall)
         if(browserFailed)Text("No browser available.",Modifier.padding(12.dp))
     }
 }

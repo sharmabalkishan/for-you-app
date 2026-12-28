@@ -1012,6 +1012,34 @@ service cloud.firestore {
       return friendship.participantUids.hasAll([a,b]) && friendship.participantUids.size() == 2 &&
         accepted.status == 'accepted' && accepted.participantUids.hasAll([a,b]) && accepted.participantUids.size() == 2;
     }
+    // Short-lived, recipient-specific map share. No global location collection/list access.
+    function liveMapAuthorized(owner,recipient) {
+      return followUnblocked(owner,recipient) && v2Friend(owner,recipient);
+    }
+    function validLiveMap(owner,recipient) {
+      let d = incoming();
+      return d.keys().hasOnly(['ownerUid','recipientUid','sessionId','latitude','longitude','updatedAt','expiresAt']) &&
+        d.keys().hasAll(['ownerUid','recipientUid','sessionId','latitude','longitude','updatedAt','expiresAt']) &&
+        d.ownerUid == owner && d.recipientUid == recipient && isValidId(d.sessionId) &&
+        d.latitude is number && d.latitude >= -90 && d.latitude <= 90 &&
+        d.longitude is number && d.longitude >= -180 && d.longitude <= 180 &&
+        d.updatedAt == request.time && d.expiresAt is timestamp &&
+        d.expiresAt > request.time && d.expiresAt <= request.time + duration.value(15,'m');
+    }
+    match /mapLiveShares/{owner}/recipients/{recipient} {
+      // Sender can clean up expired shares even after blocking/unfriending.
+      allow get: if isOwner(owner) ||
+        (isOwner(recipient) && liveMapAuthorized(owner,recipient) &&
+         existing().expiresAt > request.time &&
+         existing().updatedAt >= request.time - duration.value(90,'s'));
+      allow list: if false;
+      allow create: if isOwner(owner) && liveMapAuthorized(owner,recipient) && validLiveMap(owner,recipient);
+      allow update: if isOwner(owner) && liveMapAuthorized(owner,recipient) && validLiveMap(owner,recipient) &&
+        ((existing().sessionId == incoming().sessionId && existing().expiresAt == incoming().expiresAt) ||
+         (existing().expiresAt <= request.time && existing().sessionId != incoming().sessionId));
+      allow delete: if isOwner(owner);
+    }
+
     // New audience uses the approved directional follow edges. Legacy 'followers'
     // meant mutual friends: never broaden existing stories or highlights.
     function v2Follower(author,viewer) {
