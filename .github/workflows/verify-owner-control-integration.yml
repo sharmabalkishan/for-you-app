@@ -1,0 +1,28 @@
+name: Verify Android owner control integration
+on:
+  push:
+    branches: [feat/android-owner-control-integrate-v32]
+    paths: ['app/**', '.github/workflows/verify-owner-control-integration.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/feat/android-owner-control-integrate-v32'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+      - name: Compile and run owner control and existing regression tests
+        run: gradle --no-daemon --no-configuration-cache :app:testDebugUnitTest --tests com.example.core.OwnerAppControlTest --tests com.example.ui.theme.AppearanceThemeTest --tests com.example.core.StartupUpdatePolicyTest --tests com.example.core.WebsiteUpdatePolicyTest --tests com.example.core.LiveMapPolicyTest --tests com.example.core.MapLoadPolicyTest --stacktrace
