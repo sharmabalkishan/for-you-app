@@ -166,10 +166,14 @@ fun MainHeader(
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("For You", fontFamily = PlayfairDisplayFontFamily, fontWeight = FontWeight.Bold,
-                    fontSize = 28.sp, color = AppAppearance.accentFor(Color(0xFF302D28)), modifier = Modifier.padding(start = 14.dp))
-
-                Spacer(modifier = Modifier.weight(1f))
+                val brand = com.example.core.OwnerAppControl.state.value
+                if(brand.brandLogo.isNotEmpty()) {
+                    UserAvatar(name=brand.brandName,photoUrl=brand.brandLogo,size=30.dp,modifier=Modifier.padding(start=8.dp))
+                }
+                Text(brand.brandName, fontFamily = PlayfairDisplayFontFamily, fontWeight = FontWeight.Bold,
+                    fontSize = 28.sp, color = AppAppearance.accentFor(Color(0xFF302D28)), maxLines=1,
+                    overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(start = 8.dp))
 
                 // TOP RIGHT: Notification bell icon
                 Box(contentAlignment = Alignment.Center) {
