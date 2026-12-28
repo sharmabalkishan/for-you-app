@@ -1,29 +1,69 @@
-import {BOTS,validUid,hourBucket,greetingSlot,chooseMedia,postData,greetingText,eligibleGreetingUser,eligibleRealGreetingUser,OFFICIAL_UIDS} from "./policy.mjs";
+import {BOTS,validUid,hourBucket,greetingSlot,chooseMedia,validMedia,postData,greetingText,eligibleGreetingUser,eligibleRealGreetingUser,OFFICIAL_UIDS} from "./policy.mjs";
+import {approvedQueuePhoto,hash,photoBytes} from "./photo-source.mjs";
+import {poemCandidates} from "./poems.mjs";
+import {renderShayariPhoto,validOverlay} from "./photo-overlay.mjs";
 
 /** One media post per bot per IST hour; transaction also rotates or consumes its approved queue. */
-export async function publishBot({db,bot,uid,profile,allowedHosts,bucket,stamp,apply}){
+export async function publishBot({db,bot,uid,profile,allowedHosts,bucket,stamp,apply,findPhotos=null,render=async(candidate,poem,name)=>renderShayariPhoto(await photoBytes(candidate),poem,name)}){
   const id="hourly_"+bot.id+"_"+bucket;
-  const lock=db.collection("botRuns").doc(id);
-  const post=db.collection("posts").doc(id);
+  const lock=db.collection("botRuns").doc(id),post=db.collection("posts").doc(id);
   const queue=db.collection("botMediaQueue").where("botId","==",bot.id).where("state","==","ready").limit(100);
-  if(!apply){
-    const [prior,existing,items]=await Promise.all([lock.get(),post.get(),queue.get()]);
-    return prior.exists||existing.exists?"already posted":chooseMedia(items.docs,bot.id,allowedHosts,bucket)?"approved media available":"approved media pool empty";
+  const [prior,existing,items]=await Promise.all([lock.get(),post.get(),queue.get()]);
+  if(prior.exists||existing.exists)return "already posted";
+  const next=chooseMedia(items.docs,bot.id,allowedHosts,bucket);
+  if(!apply)return next?"approved media available":findPhotos?"fresh CC0 source configured (no fetch in dry run)":"approved media pool empty";
+  // Keep already-approved video behavior unchanged. The overlay is exclusively for photographs.
+  if(next?.data()?.mediaType==="video"){
+    return db.runTransaction(async tx=>{
+      const [l,p,q]=await Promise.all([tx.get(lock),tx.get(post),tx.get(next.ref)]);
+      if(l.exists||p.exists)return "already posted";
+      const data=q.data();
+      if(!q.exists||!validMedia(data,bot.id,allowedHosts,bucket)||data.mediaType!=="video")return "approved media pool empty";
+      const time=stamp();
+      tx.create(post,postData(data,bot,profile,uid,time));
+      tx.create(lock,{botId:bot.id,hourBucket:bucket,postId:id,queueId:next.id,createdAt:time});
+      tx.update(next.ref,data.reuseAllowed===true?{lastUsedBucket:bucket,lastUsedAt:time,lastPostId:id}:{state:"used",used:true,lastUsedBucket:bucket,lastUsedAt:time,lastPostId:id});
+      return "published";
+    });
   }
-  return db.runTransaction(async tx=>{
-    const [prior,existing]=await Promise.all([tx.get(lock),tx.get(post)]);
-    if(prior.exists||existing.exists)return "already posted";
-    const items=await tx.get(queue);
-    const next=chooseMedia(items.docs,bot.id,allowedHosts,bucket);
-    if(!next)return "approved media pool empty";
-    const data=next.data(),time=stamp();
-    tx.create(post,postData(data,bot,profile,uid,time));
-    tx.create(lock,{botId:bot.id,hourBucket:bucket,postId:id,queueId:next.id,createdAt:time});
-    tx.update(next.ref,data.reuseAllowed===true?
-      {lastUsedBucket:bucket,lastUsedAt:time,lastPostId:id}:
-      {state:"used",used:true,lastUsedBucket:bucket,lastUsedAt:time,lastPostId:id});
-    return "published";
-  });
+  // Prefer fresh licensed photographs; the owner's approved queue is a bounded offline fallback.
+  let fresh=[];
+  if(findPhotos){try{fresh=await findPhotos(bot,bucket);}catch(_){fresh=[];}}
+  const fallback=items.docs.filter(d=>validMedia(d.data(),bot.id,allowedHosts,bucket)&&d.data().mediaType==="photo")
+    .sort((a,b)=>String(a.data().lastUsedBucket||"").localeCompare(String(b.data().lastUsedBucket||""))||a.id.localeCompare(b.id))
+    .map(d=>({...approvedQueuePhoto(d.data(),d.id),queueRef:d.ref,queueMedia:d.data().mediaUrl}));
+  const photos=[...fresh.filter(c=>c?.sourceType==="commons-cc0"&&c.license==="https://creativecommons.org/publicdomain/zero/1.0/"),...fallback];
+  let renderAttempts=0;
+  for(const candidate of photos){
+    if(!/^[a-f0-9]{64}$/.test(candidate.sourceKey)||renderAttempts>=3)continue;
+    const photoClaim=db.collection("botPhotoUses").doc(candidate.sourceKey);
+    if((await photoClaim.get()).exists)continue;
+    let poem,poemClaim;
+    for(const option of poemCandidates(bot.id,bucket)){
+      const ref=db.collection("botPoemUses").doc(hash(option));
+      if(!(await ref.get()).exists){poem=option;poemClaim=ref;break;}
+    }
+    if(!poem)return "fresh poem pool unavailable";
+    let rendered;
+    try{renderAttempts++;rendered=await render(candidate,poem,bot.name);}catch(_){continue;}
+    if(!validOverlay(rendered?.mediaUrl))continue;
+    const prepared={...candidate,...rendered,poem};
+    const result=await db.runTransaction(async tx=>{
+      const [l,p,photoUsed,poemUsed,q]=await Promise.all([tx.get(lock),tx.get(post),tx.get(photoClaim),tx.get(poemClaim),candidate.queueRef?tx.get(candidate.queueRef):Promise.resolve(null)]);
+      if(l.exists||p.exists)return "already posted";
+      if(photoUsed.exists||poemUsed.exists)return "candidate already used";
+      if(q&&(!q.exists||!validMedia(q.data(),bot.id,allowedHosts,bucket)||q.data().mediaUrl!==candidate.queueMedia||q.data().mediaType!=="photo"))return "candidate already used";
+      const time=stamp();
+      tx.create(post,postData({mediaType:"photo"},bot,profile,uid,time,prepared));
+      tx.create(lock,{botId:bot.id,hourBucket:bucket,postId:id,queueId:candidate.queueId||"",sourceKey:candidate.sourceKey,poemKey:hash(poem),createdAt:time});
+      tx.create(photoClaim,{botId:bot.id,postId:id,hourBucket:bucket,sourceType:candidate.sourceType,createdAt:time});
+      tx.create(poemClaim,{botId:bot.id,postId:id,hourBucket:bucket,createdAt:time});
+      if(q){const data=q.data();tx.update(candidate.queueRef,data.reuseAllowed===true?{lastUsedBucket:bucket,lastUsedAt:time,lastPostId:id}:{state:"used",used:true,lastUsedBucket:bucket,lastUsedAt:time,lastPostId:id});}
+      return "published";
+    });
+    if(result!=="candidate already used")return result;
+  }
+  return photos.length?"fresh photo unavailable (no repeat or unrendered post)":"approved media pool empty";
 }
 
 /** Existing private AI inboxes only. All-real mode uses the app's greeting preference and verified Auth audience. */
@@ -63,7 +103,7 @@ export async function greetBot({db,bot,uid,slot,stamp,apply,audience="explicit",
   return result.outcome;
 }
 
-export async function runSchedule({db,verifyBot,allowedHosts,botUids,recipientUids,audience="explicit",mode="hourly",now=new Date(),stamp,applyPosts=false,applyGreetings=false,checkPosts=true,checkGreetings=true,log=console.log,notifyGreeting=null}){
+export async function runSchedule({db,verifyBot,allowedHosts,botUids,recipientUids,audience="explicit",mode="hourly",now=new Date(),stamp,applyPosts=false,applyGreetings=false,checkPosts=true,checkGreetings=true,log=console.log,notifyGreeting=null,findPhotos=null}){
   let failures=0;
   const bucket=hourBucket(now),slot=greetingSlot(now);
   if(checkPosts&&mode==="hourly"){
@@ -75,9 +115,9 @@ export async function runSchedule({db,verifyBot,allowedHosts,botUids,recipientUi
       for(const bot of BOTS){
         try{
           const uid=botUids[bot.id],profile=await verifyBot(bot,uid);
-          const outcome=await publishBot({db,bot,uid,profile,allowedHosts,bucket,stamp,apply:applyPosts});
+          const outcome=await publishBot({db,bot,uid,profile,allowedHosts,bucket,stamp,apply:applyPosts,findPhotos});
           log(bot.name+" media: "+outcome);
-          if(applyPosts&&outcome==="approved media pool empty")failures++;
+          if(applyPosts&&!["published","already posted"].includes(outcome))failures++;
         }catch(error){log(bot.name+" media failed: "+(error.code||error.name||"unknown"));failures++;}
       }
     }

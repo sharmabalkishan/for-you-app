@@ -13,7 +13,7 @@ for(const bot of BOTS){
     const post=p.data(),lock=l.data();
     if(post?.authorId===OFFICIAL_UIDS[bot.id]&&post?.authorName===bot.name&&post?.botId===bot.id&&post?.botPost===true&&post?.mediaType==="photo"&&
        Array.isArray(post.mediaUrls)&&post.mediaUrls.length===1&&post.mediaUrls[0].startsWith("data:image/jpeg;base64,")&&
-       typeof post.caption==="string"&&post.caption.trim().split(/\r?\n/).filter(Boolean).length>=2&&lock?.postId===p.id&&lock?.botId===bot.id){
+       post.caption==="Like • Comment"&&post.shayariOverlayVersion===1&&typeof post.shayariText==="string"&&post.shayariText.trim().split(/\r?\n/).filter(Boolean).length>=2&&typeof post.photoSourceKey==="string"&&lock?.postId===p.id&&lock?.botId===bot.id){
       verified=true;console.log("LIVE_POST_VERIFIED "+bot.name+" "+bucket+" media+shayari+lock");break;
     }
   }

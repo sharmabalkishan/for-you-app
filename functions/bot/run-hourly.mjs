@@ -4,6 +4,7 @@ import {getFirestore,FieldValue} from "firebase-admin/firestore";
 import {getMessaging} from "firebase-admin/messaging";
 import {notifyScheduledAi} from "./scheduled-ai-alert.mjs";
 import {runSchedule} from "./runner.mjs";
+import {freshCommonsPhotos} from "./photo-source.mjs";
 import {validUid,OFFICIAL_UIDS,greetingSlot} from "./policy.mjs";
 import {findRealGreetingRecipients} from "./greeting-audience.mjs";
 
@@ -51,7 +52,7 @@ try{
   const failures=await runSchedule({
     db,verifyBot,botUids:{sanvi:process.env.SANVI_BOT_UID||OFFICIAL_UIDS.sanvi,jordan:process.env.JORDAN_BOT_UID||OFFICIAL_UIDS.jordan},
     allowedHosts:new Set(parseList(process.env.BOT_ALLOWED_MEDIA_HOSTS).map(v=>v.toLowerCase())),
-    recipientUids,audience,mode,now,stamp:()=>FieldValue.serverTimestamp(),checkPosts,checkGreetings,notifyGreeting:delivery=>notifyScheduledAi(getMessaging(app),delivery),...flags
+    recipientUids,audience,mode,now,stamp:()=>FieldValue.serverTimestamp(),checkPosts,checkGreetings,notifyGreeting:delivery=>notifyScheduledAi(getMessaging(app),delivery),findPhotos:freshCommonsPhotos,...flags
   });
   if(failures||audienceFailed)process.exitCode=1;
 }catch(error){

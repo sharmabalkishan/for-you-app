@@ -1,0 +1,35 @@
+name: Verify bot photo shayari overlay and unique source (no posts)
+on:
+  push:
+    branches: [fix/for-you-bot-photo-shayari]
+permissions:
+  contents: read
+jobs:
+  photo-qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Ensure free text-rendering tools and Hindi font
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! (command -v magick >/dev/null || command -v convert >/dev/null) || ! fc-match -f '%{family}' 'Noto Sans Devanagari' | grep -q 'Noto Sans Devanagari'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq imagemagick fonts-noto-core
+          fi
+          fc-match -f '%{family}\n' 'Noto Sans Devanagari' | grep 'Noto Sans Devanagari'
+      - run: node --test functions/bot/policy.test.mjs functions/bot/photo-overlay.test.mjs
+      - name: Read-only fresh photo smoke (no Firebase calls or credentials)
+        run: BOT_TEST_LIVE_COMMONS=true node --test --test-name-pattern='Photo source read-only smoke' functions/bot/photo-overlay.test.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bot-photo-preview
+          path: qa-bot-photos/*.jpg
+          if-no-files-found: error
+          retention-days: 3

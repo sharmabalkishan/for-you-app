@@ -2,6 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {hourBucket,greetingSlot,validMedia,postData,greetingText,eligibleGreetingUser,BOTS} from "./policy.mjs";
 import {publishBot,greetBot,runSchedule} from "./runner.mjs";
+import fs from "node:fs";
+const fixture=JSON.parse(fs.readFileSync(new URL("./original-media-pool.json",import.meta.url),"utf8")).photos[0];
+const fakeRender=async()=>({mediaUrl:fixture,overlayVersion:1});
 const hosts=new Set(["media.example.test"]);
 const photo={botId:"sanvi",state:"ready",approved:true,rightsConfirmed:true,rightsReference:"owner-approved photo",mediaType:"photo",mediaUrl:"https://media.example.test/photo.jpg",caption:"दिल से मुस्कान आए,\nहर सुबह खुशियाँ लाए।",reuseAllowed:true};
 const clip={...photo,botId:"jordan",mediaType:"video",mediaUrl:"https://media.example.test/video.mp4",thumbnailUrl:"https://media.example.test/thumb.jpg",durationSec:15};
@@ -30,10 +33,10 @@ test("Only authorised photo or <=15s clip with 2–4 line shayari and matching b
   assert.equal(validMedia({...clip,thumbnailUrl:""},"jordan",hosts,"h"),false);
 });
 test("Posts preserve existing native media schema and visible bot identity",()=>{
-  const p=postData(photo,BOTS[0],{username:"sanvi.ai"},"auth_sanvi",stamp());
+  const p=postData(photo,BOTS[0],{username:"sanvi.ai"},"auth_sanvi",stamp(),{mediaUrl:fixture,poem:photo.caption,sourceKey:"test",license:"Owner-approved"});
   assert.equal(p.authorId,"auth_sanvi");assert.equal(p.botId,"sanvi");assert.equal(p.botPost,true);
   assert.equal(p.authorName,"Sanvi");assert.equal(p.mediaType,"photo");assert.equal(p.postType,"shayari");
-  assert.deepEqual(p.mediaUrls,[photo.mediaUrl]);assert.equal(p.likesCount,0);assert.equal(p.commentsCount,0);assert.equal(p.shareCount,0);
+  assert.deepEqual(p.mediaUrls,[fixture]);assert.equal(p.caption,"Like • Comment");assert.equal(p.shayariText,photo.caption); assert.equal(p.shayariOverlayVersion,1);assert.equal(p.likesCount,0);assert.equal(p.commentsCount,0);assert.equal(p.shareCount,0);
 });
 test("Greetings use existing AI role and settings eligibility",()=>{
   for(const b of BOTS)for(const [type,label] of [["morning","Good Morning"],["afternoon","Good Afternoon"],["night","Good Night"]])assert.ok(greetingText(b.id,type).startsWith(label));
@@ -59,7 +62,7 @@ function memoryDb(initial={}){
 }
 test("Both bots publish once per hour, rotate reusable assets, consume one-use items",async()=>{
   const db=memoryDb({"botMediaQueue/a":photo,"botMediaQueue/b":{...photo,mediaUrl:"https://media.example.test/b.jpg"},"botMediaQueue/c":{...clip,reuseAllowed:false}});
-  const args={db,bot:BOTS[0],uid:"sanvi_uid",profile:{username:"sanvi.ai"},allowedHosts:hosts,bucket:"2026_12_26_09",stamp,apply:true};
+  const args={db,bot:BOTS[0],uid:"sanvi_uid",profile:{username:"sanvi.ai"},allowedHosts:hosts,bucket:"2026_12_26_09",stamp,apply:true,render:fakeRender};
   assert.equal(await publishBot(args),"published");
   assert.equal(await publishBot(args),"already posted");
   assert.equal(await publishBot({...args,bucket:"2026_12_26_10"}),"published");
@@ -162,4 +165,21 @@ test("Only a committed new scheduled AI model message sends an account-scoped al
   assert.equal(await greetBot(args),"already greeted");assert.equal(delivered,2);
   assert.equal(scheduledAiAlert({uid:"alice",bot:BOTS[0],messageId:"scheduled_x",text:"Hello",profile:{...real,notificationsEnabled:false}}).length,0);
   assert.equal(scheduledAiAlert({uid:"alice",bot:BOTS[0],messageId:"scheduled_x",text:"Hello",profile:{...real,userId:"bob"}}).length,0);
+});
+
+test("Sanvi and Jordan cannot reuse an identical photo or poem on any later hour/day",async()=>{
+  const {hash}=await import("./photo-source.mjs");
+  const candidate={sourceType:"commons-cc0",sourceKey:hash("first original"),license:"https://creativecommons.org/publicdomain/zero/1.0/",url:"https://upload.wikimedia.org/photo.jpg",sourceUrl:"https://commons.wikimedia.org/wiki/File:Photo.jpg"};
+  const second={...candidate,sourceKey:hash("second original")};
+  const findPhotos=async()=>[candidate,second];
+  const db=memoryDb({});
+  const args={db,bot:BOTS[0],uid:"sanvi_uid",profile:{username:"sanvi"},allowedHosts:hosts,bucket:"2026_12_26_09",stamp,apply:true,render:fakeRender,findPhotos};
+  assert.equal(await publishBot(args),"published");
+  assert.equal(await publishBot({...args,bot:BOTS[1],uid:"jordan_uid"}),"published");
+  const p=db.rows.get("posts/hourly_sanvi_2026_12_26_09"),q=db.rows.get("posts/hourly_jordan_2026_12_26_09");
+  assert.notEqual(p.photoSourceKey,q.photoSourceKey);assert.notEqual(p.shayariText,q.shayariText);
+  assert.equal(p.caption,"Like • Comment");assert.equal(q.caption,"Like • Comment");
+  assert.match(await publishBot({...args,bucket:"2026_12_27_09"}),/fresh photo unavailable/);
+  assert.equal(await publishBot({...args,bucket:"2026_12_27_09",findPhotos:async()=>[{...candidate,sourceKey:hash("third")}],render:async()=>{throw Error("bad render")}}),"fresh photo unavailable (no repeat or unrendered post)");
+  assert.equal([...db.rows.keys()].filter(k=>k.startsWith("posts/")).length,2);
 });

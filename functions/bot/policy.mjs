@@ -1,3 +1,4 @@
+import {validOverlay} from "./photo-overlay.mjs";
 // The hour and schedule are deliberately defined in Asia/Kolkata, not the runner timezone.
 export const BOTS = Object.freeze([{id:"sanvi",name:"Sanvi"},{id:"jordan",name:"Jordan"}]);
 export const OFFICIAL_UIDS=Object.freeze({sanvi:"foryou_sanvi_official",jordan:"foryou_jordan_official"});
@@ -43,12 +44,14 @@ export function chooseMedia(items,botId,allowedHosts,bucket){
   return items.filter(x=>validMedia(x.data(),botId,allowedHosts,bucket))
     .sort((a,b)=>String(a.data().lastUsedBucket||"").localeCompare(String(b.data().lastUsedBucket||""))||a.id.localeCompare(b.id))[0];
 }
-export function postData(item,bot,profile,uid,stamp){
+export function postData(item,bot,profile,uid,stamp,prepared=null){
+  if(item.mediaType==="photo"&&(!prepared||!validOverlay(prepared.mediaUrl)||!prepared.poem||!prepared.sourceKey))throw new Error("Photo must contain rendered shayari");
   const data={authorId:uid,authorName:bot.name,authorUsername:String(profile.username).slice(0,40),
     authorPhotoUrl:String(profile.photoUrl||"").slice(0,150000),
-    mediaType:item.mediaType,mediaUrls:[item.mediaUrl],caption:item.caption.trim(),
+    mediaType:item.mediaType,mediaUrls:[item.mediaType==="photo"?prepared.mediaUrl:item.mediaUrl],caption:item.mediaType==="photo"?"Like • Comment":item.caption.trim(),
     audience:"public",postType:"shayari",category:"Love",botPost:true,botId:bot.id,
     likesCount:0,commentsCount:0,shareCount:0,createdAt:stamp,updatedAt:stamp};
+  if(item.mediaType==="photo"){Object.assign(data,{shayariText:prepared.poem,shayariOverlayVersion:1,photoSourceKey:prepared.sourceKey,photoSourceUrl:prepared.sourceUrl||"",photoLicense:prepared.license,photoCredit:prepared.creator||"",mediaWidth:720,mediaHeight:900});}
   if(item.mediaType==="video"){data.durationSec=item.durationSec;data.thumbnailUrl=item.thumbnailUrl;}
   return data;
 }

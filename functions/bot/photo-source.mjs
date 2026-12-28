@@ -1,0 +1,62 @@
+import {createHash} from "node:crypto";
+const AGENT="ForYouPhotoBot/1.0 (https://github.com/sharmabalkishan/for-you-app)";
+const API="https://commons.wikimedia.org/w/api.php";
+const THEMES=["sunset","mountain lake","waterfall","wildflowers","forest sunlight","ocean coast","clouds sunrise","rose flowers","snow mountains","river landscape","morning garden","autumn forest"];
+const LICENSE="https://creativecommons.org/publicdomain/zero/1.0/";
+const MAX_PHOTO_BYTES=5_000_000;
+export function hash(value){return createHash("sha256").update(value).digest("hex");}
+function httpsHost(value,host){
+  try{const u=new URL(value);return u.protocol==="https:"&&u.hostname===host&&!u.username&&!u.password&&!u.port?u.href:null;}catch{return null;}
+}
+export function commonsPhoto(page){
+  const ii=page?.imageinfo?.[0],m=ii?.extmetadata;
+  if(!ii||!m||!Number.isSafeInteger(page.pageid)||page.pageid<=0||ii.mime!=="image/jpeg"||
+     !Number.isFinite(ii.width)||!Number.isFinite(ii.height)||Math.min(ii.width,ii.height)<650)return null;
+  // Keep only explicit CC0, not CC BY, NC, SA, uncertain or unlicensed files.
+  const label=m.LicenseShortName?.value?.trim().toLowerCase(),license=m.LicenseUrl?.value?.trim();
+  if(!["cc0","cc0 1.0","cc0 1.0 universal"].includes(label)||!["http://creativecommons.org/publicdomain/zero/1.0/","https://creativecommons.org/publicdomain/zero/1.0/"].includes(license)||
+     (m.Restrictions?.value||"").trim()||m.Copyrighted?.value?.toLowerCase()==="true")return null;
+  const url=httpsHost(ii.thumburl||ii.url,"upload.wikimedia.org"),pageUrl=httpsHost(ii.descriptionurl,"commons.wikimedia.org");
+  if(!url||!pageUrl||!/^File:/i.test(page.title||"")||/portrait|people|person|selfie|celebrity|logo|advert|trademark|screenshot|stamp|painting|poster|nude/i.test(page.title))return null;
+  const originalSha=String(ii.sha1||"");
+  if(!/^[a-z0-9]{20,64}$/i.test(originalSha))return null;
+  return {sourceKey:hash("commons-original:"+originalSha),url,sourceUrl:pageUrl,license:LICENSE,creator:String(m.Artist?.value||"").replace(/<[^>]+>/g,"").slice(0,160),sourceType:"commons-cc0"};
+}
+async function readBounded(response,max){
+  if(!response.ok)throw new Error("Media source HTTP "+response.status);
+  const size=Number(response.headers.get("content-length"));
+  if(Number.isFinite(size)&&size>max)throw new Error("Media source exceeds size limit");
+  const reader=response.body.getReader();let total=0;const chunks=[];
+  try{while(true){const {done,value}=await reader.read();if(done)break;total+=value.length;if(total>max)throw new Error("Media source exceeds size limit");chunks.push(Buffer.from(value));}}finally{await reader.cancel().catch(()=>{});}
+  return Buffer.concat(chunks,total);
+}
+export async function freshCommonsPhotos(bot,bucket,{fetchImpl=fetch}={}){
+  const hour=Math.floor(Date.UTC(...(()=>{const m=bucket.split("_").map(Number);return [m[0],m[1]-1,m[2],m[3]];})())/3600000);
+  if(!Number.isFinite(hour))throw new Error("Invalid hour");
+  const lane=bot.id==="jordan"?1:0;
+  const theme=THEMES[((hour*2+lane)%THEMES.length+THEMES.length)%THEMES.length];
+  const query=new URLSearchParams({action:"query",generator:"search",gsrnamespace:"6",gsrsearch:'filetype:bitmap incategory:"CC-Zero" '+theme,gsrlimit:"30",gsroffset:String(((Math.floor(hour/THEMES.length)+lane*9)%8+8)%8*30),prop:"imageinfo",iiprop:"url|size|mime|sha1|extmetadata",iiurlwidth:"900",iiextmetadatafilter:"LicenseShortName|LicenseUrl|Copyrighted|Restrictions|Artist",format:"json",formatversion:"2",maxlag:"5"});
+  async function search(){
+    const response=await fetchImpl(API+"?"+query,{headers:{"User-Agent":AGENT,"Accept":"application/json"},redirect:"error",signal:AbortSignal.timeout(12_000)});
+    const data=JSON.parse((await readBounded(response,2_000_000)).toString("utf8"));
+    if(data.error)throw new Error("Commons source unavailable");
+    return (data.query?.pages||[]).map(commonsPhoto).filter(Boolean);
+  }
+  let list=await search();
+  if(!list.length&&query.get("gsroffset")!=="0"){query.set("gsroffset","0");list=await search();}
+  // Deterministic order for the current hour and bot, not the same search result at the top forever.
+  return list.sort((a,b)=>hash(bucket+bot.id+a.sourceKey).localeCompare(hash(bucket+bot.id+b.sourceKey))).slice(0,12);
+}
+export function approvedQueuePhoto(item,refId){
+  const v=item.mediaUrl;
+  const key=v.startsWith("data:image/jpeg;base64,")?hash(Buffer.from(v.split(",")[1],"base64")):hash(v);
+  return {sourceKey:key,url:v,sourceUrl:v.startsWith("https:")?v:"",license:"Owner-approved",sourceType:"approved-queue",queueId:refId};
+}
+export async function photoBytes(candidate,{fetchImpl=fetch}={}){
+  const v=candidate.url;
+  if(v.startsWith("data:image/jpeg;base64,")){const b=Buffer.from(v.slice(23),"base64");if(b.length<512||b.length>65000)throw new Error("Invalid approved inline image");return b;}
+  if(candidate.sourceType==="commons-cc0"&&!httpsHost(v,"upload.wikimedia.org"))throw new Error("Invalid photo host");
+  const response=await fetchImpl(v,{headers:{"User-Agent":AGENT,"Accept":"image/jpeg"},redirect:"error",signal:AbortSignal.timeout(12_000)});
+  if(!["image/jpeg","image/jpg"].includes(response.headers.get("content-type")?.split(";")[0].trim().toLowerCase()))throw new Error("Unexpected photo format");
+  return readBounded(response,MAX_PHOTO_BYTES);
+}
