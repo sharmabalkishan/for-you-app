@@ -19,7 +19,9 @@ class IncomingCallActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != ACTION_REJECT) return
         val callId = intent.getStringExtra(ForYouMessagingService.EXTRA_CALL_ID).orEmpty()
-        if (callId.isBlank()) return
+        if (!PostLinks.validId(callId)) return
+        val recipient=intent.getStringExtra(ForYouMessagingService.EXTRA_NOTIFICATION_RECIPIENT)
+        if(!recipient.isNullOrBlank()&&Firebase.auth.currentUser?.uid!=recipient)return
         val pending = goAsync()
         val appContext = context.applicationContext
         // Silence the notification immediately; do not wait for a Firestore round-trip.

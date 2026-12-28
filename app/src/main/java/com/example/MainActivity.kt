@@ -40,7 +40,8 @@ data class LaunchDeepLink(
     val acceptCallId: String = "",
     val nonce: Long = System.currentTimeMillis(),
     val storyId: String = "",
-    val profileUid:String=""
+    val profileUid:String="",
+    val aiBotId:String=""
 )
 
 class MainActivity : ComponentActivity() {
@@ -167,6 +168,11 @@ class MainActivity : ComponentActivity() {
         intent ?: return
         val recipient = intent.getStringExtra(ForYouMessagingService.EXTRA_NOTIFICATION_RECIPIENT)
         if (!recipient.isNullOrBlank() && FirebaseAuth.getInstance().currentUser?.uid != recipient) return
+        val botId=intent.getStringExtra(ForYouMessagingService.EXTRA_OPEN_AI_BOT).orEmpty()
+        if(botId in setOf("sanvi","jordan")&&!recipient.isNullOrBlank()){
+            deepLinkState.value=LaunchDeepLink(aiBotId=botId)
+            return
+        }
         val chatId = intent.getStringExtra(ForYouMessagingService.EXTRA_OPEN_CHAT_ID).orEmpty()
         val otherUid = intent.getStringExtra(ForYouMessagingService.EXTRA_OPEN_OTHER_UID).orEmpty()
         val acceptCallId = intent.getStringExtra(ForYouMessagingService.EXTRA_ACCEPT_CALL_ID).orEmpty()

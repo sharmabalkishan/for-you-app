@@ -478,8 +478,10 @@ fun IndividualChatScreen(
         }
     }
 
+    var handledNotificationAccept by remember(chatId){mutableStateOf("")}
     LaunchedEffect(acceptCallId, incomingForChat) {
-        if (acceptCallId.isNotBlank() && incomingForChat?.id == acceptCallId && activeCallId == null && !isStartingCall) {
+        if (acceptCallId.isNotBlank() && handledNotificationAccept!=acceptCallId && incomingForChat?.id == acceptCallId && activeCallId == null && !isStartingCall) {
+            handledNotificationAccept=acceptCallId
             requestAudioCall(incomingForChat)
         }
     }

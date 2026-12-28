@@ -110,6 +110,14 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".core.IncomingCallActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:taskAffinity="${applicationId}.incoming"
+            android:theme="@style/Theme.ForYou" />
+
         <receiver
             android:name=".core.IncomingCallActionReceiver"
             android:exported="false" />

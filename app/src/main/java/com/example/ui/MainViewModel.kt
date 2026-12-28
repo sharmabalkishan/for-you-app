@@ -75,6 +75,7 @@ class MainViewModel(
     val aiRepo: AiCompanionRepository,
     val voiceManager: VoiceGreetingManager
 ) : ViewModel() {
+    val aiReplies=AiReplyController(currentUserId,aiRepo,viewModelScope,com.google.firebase.FirebaseApp.getInstance().applicationContext)
     val storyV2Repo = com.example.data.repository.StoryV2Repository(socialRepo.firestoreDb)
     val storyInteractions=StoryInteractionController(currentUserId,storyV2Repo,viewModelScope,::showToast)
     val storyDelivery=StoryDeliveryController(currentUserId,chatRepo,storyV2Repo,viewModelScope)

@@ -121,7 +121,8 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
         userName: String,
         history: List<AiMessage>,
         userText: String,
-        onPartialReply: (String) -> Unit
+        onPartialReply: (String) -> Unit,
+        onReplySaved: (String,String) -> Unit = {_,_->}
     ): Result<String> {
         val clean = userText.trim().take(2000)
         if (clean.isBlank()) return Result.failure(IllegalArgumentException("Message cannot be empty."))
@@ -175,13 +176,17 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
                 return Result.failure(IllegalStateException("AI companion returned an empty response."))
             }
 
-            col.document().set(
+            val replyRef=col.document()
+            val savedText=fullReply.take(4000)
+            replyRef.set(
                 mapOf(
                     "role" to "model",
-                    "text" to fullReply.take(4000),
+                    "text" to savedText,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            // Notification failure must never turn a successfully saved reply into a failed chat.
+            runCatching{onReplySaved(replyRef.id,savedText)}
             Result.success(fullReply)
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "AI chat timed out", e)

@@ -75,9 +75,11 @@ fun AiChatScreen(
     val messages by messagesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
     var input by remember { mutableStateOf("") }
-    var isStreaming by remember { mutableStateOf(false) }
-    var streamingText by remember { mutableStateOf("") }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    val replyStates by viewModel.aiReplies.states.collectAsStateWithLifecycle()
+    val replyState=replyStates[bot.id]?:com.example.ui.AiReplyState()
+    val isStreaming=replyState.streaming
+    val streamingText=replyState.partial
+    val errorMsg=replyState.error
 
     val listState = rememberLazyListState()
     LaunchedEffect(messages.size, streamingText.length) {
@@ -235,27 +237,7 @@ fun AiChatScreen(
                 IconButton(
                     enabled = input.isNotBlank() && !isStreaming,
                     onClick = {
-                        val txt = input.trim()
-                        input = ""
-                        errorMsg = null
-                        streamingText = ""
-                        isStreaming = true
-                        val snapshotHistory = messages
-                        scope.launch {
-                            val res = viewModel.aiRepo.sendMessageAndStreamReply(
-                                userId = me.userId,
-                                botId = bot.id,
-                                userName = me.fullName,
-                                history = snapshotHistory,
-                                userText = txt,
-                                onPartialReply = { partial -> streamingText = partial }
-                            )
-                            isStreaming = false
-                            streamingText = ""
-                            res.onFailure {
-                                errorMsg = it.localizedMessage ?: "Failed to get response from ${bot.name}."
-                            }
-                        }
+                        if(viewModel.aiReplies.send(bot.id,me.fullName,messages,input.trim()))input=""
                     },
                     modifier = Modifier.testTag("ai_chat_send")
                 ) {

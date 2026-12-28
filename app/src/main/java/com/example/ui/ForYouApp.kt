@@ -491,6 +491,10 @@ private fun ForYouMainShell(
         backStack.add(route)
     }
 
+    var pendingNotificationAccept by remember(me.userId){mutableStateOf<LaunchDeepLink?>(null)}
+    LaunchedEffect(pendingNotificationAccept?.nonce){
+        if(pendingNotificationAccept!=null){kotlinx.coroutines.delay(60_000L);pendingNotificationAccept=null}
+    }
     // Keep public links pending until authenticated profile setup finishes.
     LaunchedEffect(deepLink?.nonce) {
         val link = deepLink ?: return@LaunchedEffect
@@ -498,9 +502,13 @@ private fun ForYouMainShell(
             link.postId.isNotBlank() -> pushUnique(AppOverlay.PostDetail(link.postId))
             link.storyId.isNotBlank() -> pushUnique(AppOverlay.StoryViewerV2(listOf(link.storyId),0))
             link.profileUid.isNotBlank() -> if(link.profileUid==me.userId){backStack.clear();currentTab=MainTab.PROFILE}else pushUnique(AppOverlay.FriendProfile(link.profileUid))
+            link.aiBotId in setOf("sanvi","jordan") -> pushUnique(AppOverlay.AiChat(link.aiBotId))
             link.chatId.isNotBlank() && link.otherUid.isNotBlank() -> {
-                // Existing incoming voice-call route is unchanged.
-                if(link.acceptCallId.isNotBlank())backStack.add(AppOverlay.IndividualChat(link.chatId,link.otherUid))
+                // Preserve notification Accept until the matching ringing session is actually observed.
+                if(link.acceptCallId.isNotBlank()&&com.example.core.ChatRoutePolicy.validKeys(link.chatId,me.userId,link.otherUid)&&com.example.core.PostLinks.validId(link.acceptCallId)){
+                    pendingNotificationAccept=link
+                    pushUnique(AppOverlay.IndividualChat(link.chatId,link.otherUid))
+                }
                 else if (com.example.core.ChatRoutePolicy.validKeys(link.chatId,me.userId,link.otherUid))
                     pushUnique(AppOverlay.IndividualChat(link.chatId,link.otherUid))
                 else viewModel.showToast("Chat unavailable.")
@@ -705,7 +713,7 @@ private fun ForYouMainShell(
                         onOpenGameSession = { sessionId ->
                             push(AppOverlay.LiveGame(sessionId))
                         },
-                        acceptCallId = deepLink?.acceptCallId.orEmpty(),
+                        acceptCallId = pendingNotificationAccept?.takeIf{it.chatId==overlay.chatId&&it.otherUid==overlay.otherUid}?.acceptCallId.orEmpty(),
                         onOpenPost = { id -> push(AppOverlay.PostDetail(id)) },
                         onOpenStory = { id -> push(AppOverlay.StoryViewerV2(listOf(id),0)) }
                     ) }

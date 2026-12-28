@@ -540,6 +540,7 @@ private fun PrivacyNotificationContent(viewModel: MainViewModel, me: UserProfile
     fun deviceEnabled(): Boolean = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
     var allowed by remember { mutableStateOf(deviceEnabled()) }
     var channelEnabled by remember { mutableStateOf(com.example.core.ForYouMessagingService.isMessageChannelEnabled(context)) }
+    var fullScreenCalls by remember { mutableStateOf(com.example.core.ForYouMessagingService.canShowFullScreen(context)) }
     var registration by remember(me.userId) { mutableStateOf(com.example.core.ChatPushWork.registrationStatus(context, me.userId)) }
     LaunchedEffect(me.userId, notificationsPage) {
         if (notificationsPage) while (true) {
@@ -553,6 +554,7 @@ private fun PrivacyNotificationContent(viewModel: MainViewModel, me: UserProfile
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 allowed = deviceEnabled()
                 channelEnabled = com.example.core.ForYouMessagingService.isMessageChannelEnabled(context)
+                fullScreenCalls = com.example.core.ForYouMessagingService.canShowFullScreen(context)
             }
         }
         lifecycle.addObserver(observer)
@@ -587,6 +589,26 @@ private fun PrivacyNotificationContent(viewModel: MainViewModel, me: UserProfile
             Text(if (allowed) "Android notifications: allowed" else "Android notifications: disabled", style = MaterialTheme.typography.titleMedium)
             Text(if (channelEnabled) "Message channel: enabled" else "Message channel: disabled in Android settings")
             Text(registration, style = MaterialTheme.typography.bodyMedium)
+            Text(if(fullScreenCalls)"Incoming call full-screen access: allowed" else "Incoming call full-screen access: off (heads-up alert only)")
+            if(android.os.Build.VERSION.SDK_INT>=34&&!fullScreenCalls){
+                OutlinedButton(onClick={
+                    runCatching {
+                        context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                            android.net.Uri.parse("package:"+context.packageName)))
+                    }.onFailure{viewModel.showToast("Open Android Settings → Special app access → Full-screen notifications.")}
+                }){Text("Allow full-screen incoming calls")}
+            }
+            if(android.os.Build.VERSION.SDK_INT>=26){
+                OutlinedButton(onClick={
+                    com.example.core.ForYouMessagingService.ensureChannels(context)
+                    runCatching{
+                        context.startActivity(Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,context.packageName)
+                            .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID,com.example.core.ForYouMessagingService.CHANNEL_CALLS))
+                    }.onFailure{viewModel.showToast("Open Android incoming call notification settings.")}
+                }){Text("Incoming call alerts")}
+            }
+            Text("Sender name and message appear in alerts. Android's lock-screen privacy setting controls sensitive previews.", style=MaterialTheme.typography.bodySmall)
             OutlinedButton(onClick = {
                 com.example.core.ChatPushWork.enqueueToken(context, me.userId, force = true)
                 registration = com.example.core.ChatPushWork.registrationStatus(context, me.userId)

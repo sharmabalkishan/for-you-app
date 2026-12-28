@@ -150,10 +150,12 @@ Deno.serve(async (req: Request) => {
               callId,
               chatId,
               callerId: uid,
+              recipientId: receiverId,
+              callerName,
               title: "Incoming voice call",
               body: `${callerName} is calling you`
             },
-            android: { priority: "HIGH" }
+            android: { priority: "HIGH", ttl: "60s" }
           }
         })
       });
