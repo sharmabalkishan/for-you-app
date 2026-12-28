@@ -1,0 +1,28 @@
+name: Verify AI-only authorization repair
+on:
+  push:
+    branches: [fix/for-you-ai-auth-v30]
+    paths: ['app/**', 'gradle/**', '.github/workflows/verify-ai-auth-v30.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - name: Compile app and test AI error/retry policy only (no live generation)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f debug.keystore
+          gradle --no-daemon --no-configuration-cache :app:testDebugUnitTest --tests com.example.data.repository.AiFailurePolicyTest --stacktrace

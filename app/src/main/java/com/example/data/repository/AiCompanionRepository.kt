@@ -9,9 +9,13 @@ import com.example.data.model.Post
 import com.example.data.model.PostComment
 import com.example.data.model.ShayariCategories
 import com.example.data.model.UserProfile
-import com.google.firebase.Firebase
+import com.example.BuildConfig
+import com.google.firebase.FirebaseApp
+import com.google.firebase.ai.FirebaseAI
+import com.google.firebase.appcheck.FirebaseAppCheck
+import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ServerException
@@ -65,11 +69,67 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    private fun createModel(modelName: String, systemPrompt: String): GenerativeModel =
-        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
+    @Volatile private var preferAiIntegrity = false
+
+    private fun createModel(modelName: String, systemPrompt: String, app: FirebaseApp, limitedUse: Boolean): GenerativeModel =
+        FirebaseAI.getInstance(app, GenerativeBackend.googleAI(), limitedUse).generativeModel(
             modelName = modelName,
             systemInstruction = content { text(systemPrompt) }
         )
+
+    // Same application ID, Firebase project, certificate and accounts. This
+    // internal SDK instance is isolated to AI requests, so the default
+    // reCAPTCHA provider used by the rest of For You is never replaced.
+    private fun aiIntegrityApp(): FirebaseApp = synchronized(AI_APP_LOCK) {
+        val main = FirebaseApp.getInstance()
+        FirebaseApp.getApps(main.applicationContext).firstOrNull { it.name == AI_INTEGRITY_APP }
+            ?: FirebaseApp.initializeApp(main.applicationContext, main.options, AI_INTEGRITY_APP).also {
+                FirebaseAppCheck.getInstance(it).installAppCheckProviderFactory(
+                    PlayIntegrityAppCheckProviderFactory.getInstance()
+                )
+            }
+    }
+
+    private suspend fun <T> generateWithVerifiedRetry(systemPrompt: String, block: suspend (GenerativeModel) -> T): T {
+        val main = FirebaseApp.getInstance()
+        check(FirebaseAuth.getInstance(main).currentUser != null) { "AI requires a signed-in For You account" }
+        suspend fun generate(app: FirebaseApp, limited: Boolean = false): T {
+            val primary = createModel("gemini-3.5-flash-lite", systemPrompt, app, limited)
+            val fallback = createModel("gemini-3.8-flash", systemPrompt, app, limited)
+            return runWithFallback(primary, fallback, block)
+        }
+        val firstIsIntegrity = !BuildConfig.DEBUG && preferAiIntegrity
+        val firstApp = if (firstIsIntegrity) aiIntegrityApp() else main
+        try {
+            return generate(firstApp)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val failure = AiFailurePolicy.classify(e)
+            if (!failure.canRefreshAuth) throw e
+            Log.w(TAG, "AI auth rejected: ${failure.code}; attempting one verified retry")
+            val retryApp = if (!BuildConfig.DEBUG && !firstIsIntegrity) aiIntegrityApp() else main
+            // The SDK normally obtains tokens itself. On an auth failure only,
+            // check the real provider result so an invalid placeholder cannot
+            // be mistaken for a verified token. Never print or persist it.
+            try {
+                withTimeout(20_000L) {
+                    FirebaseAppCheck.getInstance(retryApp).getAppCheckToken(retryApp === firstApp).await()
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                throw AiVerificationException(e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw AiVerificationException(e)
+            }
+            val useLimited = AiFailurePolicy.requiresLimitedUse(e)
+            val result = generate(retryApp, useLimited)
+            preferAiIntegrity = retryApp !== main
+            return result
+        }
+    }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException || (e is IllegalStateException && e.message == "AI returned an empty response.")) return true
@@ -91,12 +151,12 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
             return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out; failing over to flash-lite", e)
+            Log.w(TAG, "Primary model timed out; trying fallback")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (!isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary model transient error; failing over to flash-lite", e)
+            Log.w(TAG, "Primary model transient failure: ${AiFailurePolicy.classify(e).code}; trying fallback")
         }
         return try { withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) } }
         catch (e: TimeoutCancellationException) {
@@ -157,9 +217,7 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
         val requestText = "Previous conversation (context only):\n$transcript\n\nLatest user message:\n$clean"
 
         return try {
-            val primary = createModel("gemini-3.5-flash-lite", prompt)
-            val fallback = createModel("gemini-3.8-flash", prompt)
-            val fullReply = runWithFallback(primary, fallback) { model ->
+            val fullReply = generateWithVerifiedRetry(prompt) { model ->
                 val acc = StringBuilder()
                 onPartialReply("")
                 model.generateContentStream(requestText).collect { chunk ->
@@ -189,18 +247,14 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
             runCatching{onReplySaved(replyRef.id,savedText)}
             Result.success(fullReply)
         } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "AI chat timed out", e)
+            Log.w(TAG, "AI chat timed out")
             Result.failure(Exception("Response timed out. Please try again."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "AI companion error for $botId", e)
-            val reason = e.message.orEmpty().lowercase()
-            Result.failure(IllegalStateException(when {
-                "app check" in reason || "appcheck" in reason || "403" in reason -> "AI service authentication failed. Update For You and try again."
-                "quota" in reason || "429" in reason -> "Free AI limit reached. Try again later."
-                else -> "AI reply unavailable. Please try again shortly."
-            }, e))
+            val failure = if (e is AiVerificationException) AiFailureKind.APP_CHECK else AiFailurePolicy.classify(e)
+            Log.w(TAG, "AI companion request rejected: ${failure.code}")
+            Result.failure(IllegalStateException(failure.display))
         }
     }
 
@@ -218,9 +272,7 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
             Return ONLY the Shayari lines — no title, no quotes, no explanation.
         """.trimIndent()
         return try {
-            val primary = createModel("gemini-3.5-flash-lite", sys)
-            val fallback = createModel("gemini-3.8-flash", sys)
-            val text = runWithFallback(primary, fallback) { model ->
+            val text = generateWithVerifiedRetry(sys) { model ->
                 model.generateContent("Write a fresh original Shayari in category: $category. Today IST date: ${todayIstDateKey()}.").text.orEmpty().trim()
             }
             if (text.isBlank()) Result.failure(IllegalStateException("Empty Shayari returned."))
@@ -228,7 +280,7 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "AI Shayari generation failed for $botId", e)
+            Log.w(TAG, "AI Shayari generation failed: ${AiFailurePolicy.classify(e).code}")
             Result.failure(e)
         }
     }
@@ -269,10 +321,8 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
                 Use natural Hindi (Devanagari) mixed naturally with simple English where fitting. Do not repeat clichés.
                 Return ONLY the comment text.
             """.trimIndent()
-            val primary = createModel("gemini-3.5-flash-lite", sys)
-            val fallback = createModel("gemini-3.8-flash", sys)
             val promptText = "Post author: ${post.authorName}\nCategory: ${post.category.ifBlank { "General" }}\nPost text: ${post.caption.ifBlank { "Photo post" }}"
-            val commentText = runWithFallback(primary, fallback) { model ->
+            val commentText = generateWithVerifiedRetry(sys) { model ->
                 model.generateContent(promptText).text.orEmpty().trim()
             }.take(500)
 
@@ -296,7 +346,7 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Bot comment failed for ${bot.id}", e)
+            Log.w(TAG, "Bot comment failed: ${AiFailurePolicy.classify(e).code}")
             Result.failure(e)
         }
     }
@@ -317,10 +367,8 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
                 A user replied to your public comment on a post. Respond warmly, naturally, and contextually in 1 short sentence (max 160 chars) using Hindi (Devanagari) and/or English.
                 Return ONLY the reply text.
             """.trimIndent()
-            val primary = createModel("gemini-3.5-flash-lite", sys)
-            val fallback = createModel("gemini-3.8-flash", sys)
             val promptText = "Post: ${post.caption.take(300)}\nYour comment: ${botComment.text}\n${me.fullName}'s reply: $userReplyText"
-            val replyText = runWithFallback(primary, fallback) { model ->
+            val replyText = generateWithVerifiedRetry(sys) { model ->
                 model.generateContent(promptText).text.orEmpty().trim()
             }.take(500)
 
@@ -343,7 +391,7 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Bot reply failed", e)
+            Log.w(TAG, "Bot reply failed: ${AiFailurePolicy.classify(e).code}")
             Result.failure(e)
         }
     }
@@ -384,6 +432,8 @@ class AiCompanionRepository(private val db: FirebaseFirestore) {
 
     companion object {
         private const val TAG = "AiCompanionRepo"
+        private const val AI_INTEGRITY_APP = "ForYouAiIntegrity"
+        private val AI_APP_LOCK = Any()
         private const val PRIMARY_TIMEOUT_MS = 25_000L
         private const val FALLBACK_TIMEOUT_MS = 35_000L
         private val TRANSIENT_REGEX = Regex("\\b(?:429|503|504)\\b")
