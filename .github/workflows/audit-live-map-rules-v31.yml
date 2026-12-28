@@ -1,0 +1,51 @@
+name: Compare current Firestore rules to tested live-map base (read only)
+on:
+  push:
+    branches: [ops/audit-live-map-rules-v31]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: for-you-f6027
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/firebase.readonly
+      - name: Read only release and rules source, compare exact base without logging source
+        env:
+          RULES_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import crypto from 'node:crypto';
+          const host='https://firebaserules.googleapis.com/v1/';
+          const headers={Authorization:'Bearer '+process.env.RULES_ACCESS_TOKEN};
+          async function get(path){const r=await fetch(host+path,{headers,signal:AbortSignal.timeout(20000)});if(!r.ok)throw Error('READ_HTTP_'+r.status);return r.json();}
+          const release=await get('projects/for-you-f6027/releases/cloud.firestore');
+          if(!/^projects\/for-you-f6027\/rulesets\/[a-zA-Z0-9_-]+$/.test(release.rulesetName))throw Error('Unexpected ruleset');
+          const ruleset=await get(release.rulesetName);
+          if(ruleset.source?.files?.length!==1)throw Error('Unexpected rules source list');
+          const live=ruleset.source.files[0].content;
+          const candidate=fs.readFileSync('firestore.rules','utf8');
+          const start=candidate.indexOf('    // Short-lived, recipient-specific map share.');
+          const end=candidate.indexOf('    // New audience uses the approved directional follow edges.',start);
+          if(start<0||end<start)throw Error('Missing tested insertion');
+          const original=candidate.slice(0,start)+candidate.slice(end);
+          const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
+          console.log('LIVE_RULES_SHA256='+sha(live));
+          console.log('BASE_RULES_SHA256='+sha(original));
+          console.log('EXACT_BASE_MATCH='+(live===original));
+          console.log('LIVE_RULESET_HAS_MAP='+live.includes('match /mapLiveShares/'));
+          console.log('LIVE_HAS_EXISTING_HELPERS='+['function canonicalPair(','function followUnblocked(','function v2Friend('].every(x=>live.includes(x)));
+          JS
