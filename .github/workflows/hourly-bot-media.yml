@@ -37,11 +37,22 @@ jobs:
       - name: Check out the tested companion scheduler (no app deployment)
         uses: actions/checkout@v4
         with:
-          ref: 167cd0f2800a878a67794f08a8fcb45e9454969f
+          ref: 5b49127a8ce859c591f7d83639c947ce2a0f6df7
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Prepare Hindi photo rendering (posting only; greeting continues on failure)
+        if: env.BOT_CHECK_POSTS == 'true' && env.BOT_RUN_MODE == 'hourly'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! (command -v magick >/dev/null || command -v convert >/dev/null) || ! fc-match -f '%{family}' 'Noto Sans Devanagari' | grep -q 'Noto Sans Devanagari'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq imagemagick fonts-noto-core
+          fi
+          fc-match -f '%{family}\n' 'Noto Sans Devanagari' | grep 'Noto Sans Devanagari'
       - run: node --test functions/bot/policy.test.mjs
       - uses: google-github-actions/auth@v2
         with:
