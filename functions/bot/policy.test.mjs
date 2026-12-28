@@ -183,3 +183,25 @@ test("Sanvi and Jordan cannot reuse an identical photo or poem on any later hour
   assert.equal(await publishBot({...args,bucket:"2026_12_27_09",findPhotos:async()=>[{...candidate,sourceKey:hash("third")}],render:async()=>{throw Error("bad render")}}),"fresh photo unavailable (no repeat or unrendered post)");
   assert.equal([...db.rows.keys()].filter(k=>k.startsWith("posts/")).length,2);
 });
+
+test("Commons thumbnail CDN supports strict CC0 photos and rejects lookalike hosts",async()=>{
+  const {commonsPhoto,photoBytes,freshCommonsPhotos}=await import("./photo-source.mjs");
+  const thumb="https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/Sunset.jpg/960px-Sunset.jpg?utm_source=commons.wikimedia.org";
+  const original="https://upload.wikimedia.org/wikipedia/commons/a/ab/Sunset.jpg";
+  const meta={LicenseShortName:{value:"CC0"},LicenseUrl:{value:"https://creativecommons.org/publicdomain/zero/1.0/"},Restrictions:{value:""}};
+  const page={pageid:123,title:"File:Sunset.jpg",imageinfo:[{width:2000,height:1400,mime:"image/jpeg",sha1:"a".repeat(40),url:original,thumburl:thumb,descriptionurl:"https://commons.wikimedia.org/wiki/File:Sunset.jpg",extmetadata:meta}]};
+  const c=commonsPhoto(page);assert.ok(c);assert.equal(c.url,thumb);
+  assert.equal(commonsPhoto({...page,imageinfo:[{...page.imageinfo[0],thumburl:"https://thumb.wikimedia.org.evil.example/wikipedia/commons/thumb/a.jpg",url:original}]}).url,original);
+  assert.equal(commonsPhoto({...page,imageinfo:[{...page.imageinfo[0],thumburl:"https://thumb.wikimedia.org/non-commons/a.jpg",url:"https://evil.example/a.jpg"}]}),null);
+  assert.equal(commonsPhoto({...page,imageinfo:[{...page.imageinfo[0],extmetadata:{...meta,LicenseShortName:{value:"CC BY"}}}]}),null);
+  const bytes=Buffer.from(fixture.slice(23),"base64");
+  assert.deepEqual(await photoBytes(c,{fetchImpl:async url=>{assert.equal(url,thumb);return new Response(bytes,{headers:{"content-type":"image/jpeg"}})}}),bytes);
+  await assert.rejects(photoBytes({...c,url:"https://thumb.wikimedia.org.evil.example/wikipedia/commons/thumb/a.jpg"},{fetchImpl:()=>{throw Error("should not fetch")}}),/Invalid photo host/);
+  let calls=0;
+  const photos=await freshCommonsPhotos(BOTS[0],"2026_12_28_23",{fetchImpl:async url=>{
+    calls++;if(calls===1)throw new Error("temporary network failure");
+    const prefix=new URL(url).searchParams.get("gcmstartsortkeyprefix");
+    return new Response(JSON.stringify({query:{pages:[{...page,pageid:calls,title:"File:"+prefix+".jpg",imageinfo:[{...page.imageinfo[0],sha1:String(calls).repeat(40)}]}]}}));
+  }});
+  assert.equal(calls,3);assert.equal(photos.length,2);
+});
