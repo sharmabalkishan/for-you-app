@@ -1,0 +1,2 @@
+package com.rawan.foryouadmin;
+public final class FyRecoveryCheck { public static void main(String[] args) { String[][] cases={{"123456","123456"},{" 123 456 ","123456"},{"१२३४५६","123456"},{"１２３４５６","123456"},{"12345",""},{"1234567",""},{"code 123456",""}}; for(String[] c:cases) if(!MainActivity.recoveryCode(c[0]).equals(c[1])) throw new AssertionError("Invalid recovery code handling"); System.out.println("PASS 7 OTP validation cases"); }}

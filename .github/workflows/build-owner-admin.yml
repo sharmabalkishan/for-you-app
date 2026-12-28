@@ -4,6 +4,9 @@ on:
     branches: [owner-admin-apk-v1]
     paths: ['owner-admin/**', '.github/workflows/build-owner-admin.yml']
   workflow_dispatch:
+concurrency:
+  group: owner-admin-apk
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -34,6 +37,9 @@ jobs:
           "$dir/aapt2" compile --dir owner-admin/res -o /tmp/fya/res.zip
           "$dir/aapt2" link -I "$jar" --manifest owner-admin/AndroidManifest.xml --min-sdk-version 24 --target-sdk-version 35 -o /tmp/fya/unsigned.apk /tmp/fya/res.zip
           javac -source 8 -target 8 -encoding UTF-8 -cp "$jar" -d /tmp/fya/classes owner-admin/MainActivity.java
+          mkdir -p /tmp/fya/testclasses
+          javac -source 8 -target 8 -encoding UTF-8 -cp "$jar:/tmp/fya/classes" -d /tmp/fya/testclasses owner-admin/FyRecoveryCheck.java
+          java -cp "$jar:/tmp/fya/classes:/tmp/fya/testclasses" com.rawan.foryouadmin.FyRecoveryCheck
           jar cf /tmp/fya/code.jar -C /tmp/fya/classes .
           "$dir/d8" --min-api 24 --lib "$jar" --output /tmp/fya/dex /tmp/fya/code.jar
           zip -j -q /tmp/fya/unsigned.apk /tmp/fya/dex/classes.dex
@@ -41,18 +47,18 @@ jobs:
           test -n "$KEYSTORE_BASE64" && test -n "$STORE_PASSWORD" && test -n "$KEY_PASSWORD"
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > /tmp/fya/signing.jks
           chmod 600 /tmp/fya/signing.jks
-          "$dir/apksigner" sign --ks /tmp/fya/signing.jks --ks-key-alias upload --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out out/ForYou-Admin-v5.apk /tmp/fya/aligned.apk
+          "$dir/apksigner" sign --ks /tmp/fya/signing.jks --ks-key-alias upload --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out out/ForYou-Admin-v6.apk /tmp/fya/aligned.apk
           rm /tmp/fya/signing.jks
-          "$dir/apksigner" verify --verbose --print-certs out/ForYou-Admin-v5.apk
-          "$dir/aapt2" dump badging out/ForYou-Admin-v5.apk | grep -E "^package:|^application-label:"
-          sha256sum out/ForYou-Admin-v5.apk
+          "$dir/apksigner" verify --verbose --print-certs out/ForYou-Admin-v6.apk
+          "$dir/aapt2" dump badging out/ForYou-Admin-v6.apk | grep -E "^package:|^application-label:"
+          sha256sum out/ForYou-Admin-v6.apk
       - name: Encrypt owner APK artifact
         run: |
           mkdir -p encrypted
-          openssl cms -encrypt -binary -aes-256-gcm -in out/ForYou-Admin-v5.apk -outform DER -out encrypted/ForYou-Admin-v5.apk.cms owner-admin/qa-v3-delivery-cert.pem
-          test -s encrypted/ForYou-Admin-v5.apk.cms
+          openssl cms -encrypt -binary -aes-256-gcm -in out/ForYou-Admin-v6.apk -outform DER -out encrypted/ForYou-Admin-v6.apk.cms owner-admin/qa-v3-delivery-cert.pem
+          test -s encrypted/ForYou-Admin-v6.apk.cms
       - uses: actions/upload-artifact@v4
         with:
-          name: ForYou-Admin-v5-private-test
-          path: encrypted/ForYou-Admin-v5.apk.cms
+          name: ForYou-Admin-v6-private-test
+          path: encrypted/ForYou-Admin-v6.apk.cms
           retention-days: 3
