@@ -42,3 +42,20 @@ if status==200 and data.get('name'):
   if status==200:
     q=key.get('restrictions',{});print('Key Android restriction=',bool(q.get('androidKeyRestrictions')),'allowed package matches=',any(a.get('packageName')==package for a in q.get('androidKeyRestrictions',{}).get('allowedApplications',[])),'AI-related API targets=',[a.get('service') for a in q.get('apiTargets',[]) if a.get('service') in ['firebasevertexai.googleapis.com','firebaseappcheck.googleapis.com','generativelanguage.googleapis.com','recaptchaenterprise.googleapis.com']],'targets restricted=',bool(q.get('apiTargets')))
 print('Read-only diagnostic finished; no messages, API keys, secrets, tokens or personal records printed.')
+
+# Aggregate verdicts only, no log text or user data.
+from datetime import datetime, timezone, timedelta
+now=datetime.now(timezone.utc)
+for hrs in (3,24):
+  p={'filter':'metric.type="firebaseappcheck.googleapis.com/services/verification_count"','interval.startTime':(now-timedelta(hours=hrs)).isoformat().replace('+00:00','Z'),'interval.endTime':now.isoformat().replace('+00:00','Z'),'pageSize':'1000'}
+  st,result=get('App Check aggregate metrics',f'https://monitoring.googleapis.com/v3/projects/{project}/timeSeries?'+urllib.parse.urlencode(p))
+  if st==200:
+    counts={}
+    for series in result.get('timeSeries',[]):
+      ml=series.get('metric',{}).get('labels',{}); rl=series.get('resource',{}).get('labels',{});
+      service=next((str(v) for v in rl.values() if 'firebase' in str(v) and 'googleapis.com' in str(v)),None)
+      if not service or not any(x in service for x in ['firebaseml','firebasevertexai']):continue
+      if ml.get('app_id') not in (None,'',app):continue
+      k=(ml.get('result','unknown'),ml.get('security','unknown'))
+      counts[k]=counts.get(k,0)+sum(int(x.get('value',{}).get('int64Value','0')) for x in series.get('points',[]))
+    print('AI App Check verdicts',hrs,'hours', {str(k):v for k,v in counts.items()},'series count',len(result.get('timeSeries',[])),'more pages',bool(result.get('nextPageToken')))
