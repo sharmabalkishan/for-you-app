@@ -1,5 +1,7 @@
 package com.example.ui.screens.inbox
 
+import com.example.ui.theme.AppAppearance
+
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -96,7 +98,7 @@ private fun NoteTile(name:String,photo:String,label:String,note:InboxNote?,activ
         Box(Modifier.height(103.dp).fillMaxWidth(),contentAlignment=Alignment.BottomCenter){
             StoryAvatar(name,photo,active,seen,65.dp,onAvatar)
             Surface(modifier=Modifier.align(Alignment.TopCenter).padding(horizontal=2.dp).clickable(onClick=onBubble),
-                shape=RoundedCornerShape(16.dp,16.dp,16.dp,5.dp),shadowElevation=4.dp,color=Color.White){
+                shape=RoundedCornerShape(16.dp,16.dp,16.dp,5.dp),shadowElevation=4.dp,color=AppAppearance.surfaceFor(Color.White)){
                 Column(Modifier.padding(horizontal=9.dp,vertical=6.dp),horizontalAlignment=Alignment.CenterHorizontally){
                     Text(note?.text?.ifBlank{"Music"}?:placeholder?:"Leave a note",color=T.Primary,style=MaterialTheme.typography.labelSmall,maxLines=2,overflow=TextOverflow.Ellipsis)
                     if(!note?.track.isNullOrBlank()) Text("♫ "+note?.track.orEmpty(),color=T.Accent,style=MaterialTheme.typography.labelSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -162,7 +164,7 @@ internal fun ConversationRow(chat:ChatThread,peer:DirectoryEntry?,uid:String,pre
 @Composable
 internal fun InboxBottomNav(unread:Long,me:UserProfile,onNav:(String)->Unit){
     HorizontalDivider(color=T.Hairline)
-    Row(Modifier.fillMaxWidth().height(59.dp).background(Color.White),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically){
+    Row(Modifier.fillMaxWidth().height(59.dp).background(AppAppearance.surfaceFor(Color.White)),horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically){
         IconButton(onClick={onNav("home")}){Icon(Icons.Filled.Home,"Home",tint=T.Primary)}
         IconButton(onClick={onNav("clips")}){Icon(Icons.Filled.PlayArrow,"Clips",tint=T.Primary)}
         Box{IconButton(onClick={onNav("inbox")}){Icon(Icons.AutoMirrored.Filled.Send,"Inbox",tint=T.Accent)};if(unread>0)Box(Modifier.align(Alignment.TopEnd).size(8.dp).clip(CircleShape).background(T.Alert))}

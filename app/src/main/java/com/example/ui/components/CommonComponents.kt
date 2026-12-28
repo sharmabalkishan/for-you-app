@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import com.example.ui.theme.AppAppearance
+
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
@@ -78,14 +80,14 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.MediaUtils
 import com.example.ui.theme.PlayfairDisplayFontFamily
-import com.example.ui.theme.SoftLoveBorder
-import com.example.ui.theme.SoftLoveDarkText
-import com.example.ui.theme.SoftLoveDeepPink
-import com.example.ui.theme.SoftLoveGradient
-import com.example.ui.theme.SoftLoveLightPink
+import com.example.ui.theme.AppearanceBorder as SoftLoveBorder
+import com.example.ui.theme.AppearanceDarkText as SoftLoveDarkText
+import com.example.ui.theme.AppearanceDeepPink as SoftLoveDeepPink
+import com.example.ui.theme.AppearanceGradient as SoftLoveGradient
+import com.example.ui.theme.AppearanceLightPink as SoftLoveLightPink
 import com.example.ui.theme.SoftLoveOnlineGreen
-import com.example.ui.theme.SoftLovePrimaryPink
-import com.example.ui.theme.SoftLoveSecondaryText
+import com.example.ui.theme.AppearancePrimaryPink as SoftLovePrimaryPink
+import com.example.ui.theme.AppearanceSecondaryText as SoftLoveSecondaryText
 
 enum class MainTab(
     val route: String,
@@ -154,7 +156,7 @@ fun MainHeader(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = Color.White
+        color = AppAppearance.surfaceFor(Color.White)
     ) {
         Column(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
             Row(
@@ -165,7 +167,7 @@ fun MainHeader(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("For You", fontFamily = PlayfairDisplayFontFamily, fontWeight = FontWeight.Bold,
-                    fontSize = 28.sp, color = Color(0xFF302D28), modifier = Modifier.padding(start = 14.dp))
+                    fontSize = 28.sp, color = AppAppearance.accentFor(Color(0xFF302D28)), modifier = Modifier.padding(start = 14.dp))
 
                 Spacer(modifier = Modifier.weight(1f))
 
@@ -201,7 +203,7 @@ fun MainHeader(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Send,
                             contentDescription = "Messages",
-                            tint = Color(0xFF302D28),
+                            tint = AppAppearance.accentFor(Color(0xFF302D28)),
                             modifier = Modifier.size(23.dp)
                         )
                     }
@@ -215,10 +217,10 @@ fun MainHeader(
                     }
                 }
                 IconButton(onClick = onCreatePostClick, modifier = Modifier.testTag("header_create_post_button")) {
-                    Icon(Icons.Filled.Add, contentDescription = "Create post", tint = Color(0xFF302D28))
+                    Icon(Icons.Filled.Add, contentDescription = "Create post", tint = AppAppearance.accentFor(Color(0xFF302D28)))
                 }
             }
-            HorizontalDivider(thickness = 1.dp, color = Color(0xFFF0EDE9))
+            HorizontalDivider(thickness = 1.dp, color = AppAppearance.borderFor(Color(0xFFF0EDE9)))
         }
     }
 }
@@ -259,7 +261,7 @@ fun MainBottomBar(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = Color.White,
+        color = AppAppearance.surfaceFor(Color.White),
         shadowElevation = 6.dp
     ) {
         Column(modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)) {
@@ -273,7 +275,7 @@ fun MainBottomBar(
                 listOf(MainTab.HOME, MainTab.SEARCH, MainTab.CREATE, MainTab.CLIPS, MainTab.PROFILE).forEach { tab ->
                     val selected = tab == currentTab
                     val tint by animateColorAsState(
-                        targetValue = if (selected) Color(0xFF302D28) else Color(0xFF8B8378),
+                        targetValue = if (selected) AppAppearance.accentFor(Color(0xFF302D28)) else AppAppearance.mutedFor(Color(0xFF8B8378)),
                         label = "navTint"
                     )
                     Column(
@@ -291,7 +293,7 @@ fun MainBottomBar(
                                     .width(48.dp)
                                     .height(28.dp)
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(if (selected) Color(0xFFE7DED0) else Color.Transparent),
+                                    .background(if (selected) AppAppearance.tintFor(Color(0xFFE7DED0)) else Color.Transparent),
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (tab == MainTab.PROFILE && profileName.isNotBlank()) {
@@ -337,7 +339,7 @@ fun MainNavRail(
 ) {
     NavigationRail(
         modifier = modifier,
-        containerColor = Color.White,
+        containerColor = AppAppearance.surfaceFor(Color.White),
         contentColor = SoftLoveDarkText
     ) {
         Spacer(modifier = Modifier.height(16.dp))
@@ -601,7 +603,7 @@ fun EmptyStateCard(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
-        color = Color.White,
+        color = AppAppearance.surfaceFor(Color.White),
         border = BorderStroke(1.dp, SoftLoveBorder)
     ) {
         Column(

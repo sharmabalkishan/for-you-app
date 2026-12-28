@@ -8,25 +8,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-private val SoftLoveColorScheme = lightColorScheme(
-    primary = SoftLovePrimaryPink,
+private fun appearanceColorScheme() = lightColorScheme(
+    primary = AppearancePrimaryPink,
     onPrimary = Color.White,
-    primaryContainer = SoftLoveLightPink,
-    onPrimaryContainer = SoftLoveDarkText,
-    secondary = SoftLoveDeepPink,
+    primaryContainer = AppearanceLightPink,
+    onPrimaryContainer = AppearanceDarkText,
+    secondary = AppearanceDeepPink,
     onSecondary = Color.White,
-    secondaryContainer = SoftLoveSurfaceVariant,
-    onSecondaryContainer = SoftLoveDarkText,
-    tertiary = Color(0xFFD96D9A),
+    secondaryContainer = AppearanceSurfaceVariant,
+    onSecondaryContainer = AppearanceDarkText,
+    tertiary = AppAppearance.accentFor(Color(0xFFD96D9A)),
     onTertiary = Color.White,
-    background = SoftLoveBackground,
-    onBackground = SoftLoveDarkText,
-    surface = SoftLoveCard,
-    onSurface = SoftLoveDarkText,
-    surfaceVariant = SoftLoveSurfaceVariant,
-    onSurfaceVariant = SoftLoveSecondaryText,
-    outline = SoftLoveBorder,
-    outlineVariant = SoftLoveBorder,
+    background = AppearanceBackground,
+    onBackground = AppearanceDarkText,
+    surface = AppearanceCard,
+    onSurface = AppearanceDarkText,
+    surfaceVariant = AppearanceSurfaceVariant,
+    onSurfaceVariant = AppearanceSecondaryText,
+    outline = AppearanceBorder,
+    outlineVariant = AppearanceBorder,
     error = SoftLoveDangerRed,
     onError = Color.White
 )
@@ -43,7 +43,7 @@ fun ForYouTheme(
     content: @Composable () -> Unit
 ) {
     MaterialTheme(
-        colorScheme = SoftLoveColorScheme,
+        colorScheme = appearanceColorScheme(),
         typography = AppTypography,
         shapes = SoftLoveShapes,
         content = content

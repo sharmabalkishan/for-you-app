@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.theme.AppAppearance
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -54,11 +56,11 @@ import com.example.data.model.UserProfile
 import com.example.ui.MainViewModel
 import com.example.ui.components.AiBotBadge
 import com.example.ui.components.UserAvatar
-import com.example.ui.theme.SoftLoveBackground
-import com.example.ui.theme.SoftLoveBorder
-import com.example.ui.theme.SoftLoveDarkText
-import com.example.ui.theme.SoftLoveDeepPink
-import com.example.ui.theme.SoftLoveSecondaryText
+import com.example.ui.theme.AppearanceBackground as SoftLoveBackground
+import com.example.ui.theme.AppearanceBorder as SoftLoveBorder
+import com.example.ui.theme.AppearanceDarkText as SoftLoveDarkText
+import com.example.ui.theme.AppearanceDeepPink as SoftLoveDeepPink
+import com.example.ui.theme.AppearanceSecondaryText as SoftLoveSecondaryText
 import kotlinx.coroutines.launch
 
 @Composable
@@ -93,7 +95,7 @@ fun AiChatScreen(
             .background(SoftLoveBackground)
             .imePadding()
     ) {
-        Surface(color = Color.White, shadowElevation = 2.dp) {
+        Surface(color = AppAppearance.surfaceFor(Color.White), shadowElevation = 2.dp) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -197,7 +199,7 @@ fun AiChatScreen(
                 item(key = "error_banner") {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFFFFE5EC),
+                        color = AppAppearance.tintFor(Color(0xFFFFE5EC)),
                         border = BorderStroke(1.dp, SoftLoveDeepPink.copy(alpha = 0.4f))
                     ) {
                         Text(
@@ -211,7 +213,7 @@ fun AiChatScreen(
             }
         }
 
-        Surface(color = Color.White, shadowElevation = 4.dp) {
+        Surface(color = AppAppearance.surfaceFor(Color.White), shadowElevation = 4.dp) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

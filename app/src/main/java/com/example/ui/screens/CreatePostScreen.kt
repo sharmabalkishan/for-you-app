@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.theme.AppAppearance
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -118,12 +120,12 @@ import com.example.data.model.UserProfile
 import com.example.ui.MainViewModel
 import com.example.ui.components.MediaImage
 import com.example.ui.components.UserAvatar
-import com.example.ui.theme.SoftLoveBackground
-import com.example.ui.theme.SoftLoveBorder
-import com.example.ui.theme.SoftLoveDarkText
-import com.example.ui.theme.SoftLoveDeepPink
-import com.example.ui.theme.SoftLoveLightPink
-import com.example.ui.theme.SoftLoveSecondaryText
+import com.example.ui.theme.AppearanceBackground as SoftLoveBackground
+import com.example.ui.theme.AppearanceBorder as SoftLoveBorder
+import com.example.ui.theme.AppearanceDarkText as SoftLoveDarkText
+import com.example.ui.theme.AppearanceDeepPink as SoftLoveDeepPink
+import com.example.ui.theme.AppearanceLightPink as SoftLoveLightPink
+import com.example.ui.theme.AppearanceSecondaryText as SoftLoveSecondaryText
 import kotlinx.coroutines.launch
 
 private data class SelectedMediaItem(val uri: Uri, val rotation: Float = 0f, val dataUri: String = "")
@@ -390,11 +392,11 @@ fun CreatePostScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(Color(0xFFFFF2F7), Color(0xFFF4F0FF), Color(0xFFFFF7ED))))
+            .background(Brush.verticalGradient(listOf(AppAppearance.backgroundFor(Color(0xFFFFF2F7)), AppAppearance.tintFor(Color(0xFFF4F0FF)), AppAppearance.surfaceFor(Color(0xFFFFF7ED)))))
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
         // Top bar
-        Surface(color = Color(0xFFFFFBFD), shadowElevation = 2.dp, border = BorderStroke(1.dp, Color(0xFFF2DCE5))) {
+        Surface(color = AppAppearance.surfaceFor(Color(0xFFFFFBFD)), shadowElevation = 2.dp, border = BorderStroke(1.dp, AppAppearance.borderFor(Color(0xFFF2DCE5)))) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

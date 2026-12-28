@@ -58,12 +58,12 @@ import com.example.data.model.GameSession
 import com.example.data.model.UserProfile
 import com.example.ui.MainViewModel
 import com.example.ui.components.PrimaryGradientButton
-import com.example.ui.theme.SoftLoveBackground
-import com.example.ui.theme.SoftLoveBorder
-import com.example.ui.theme.SoftLoveDarkText
-import com.example.ui.theme.SoftLoveDeepPink
-import com.example.ui.theme.SoftLoveLightPink
-import com.example.ui.theme.SoftLoveSecondaryText
+import com.example.ui.theme.AppearanceBackground as SoftLoveBackground
+import com.example.ui.theme.AppearanceBorder as SoftLoveBorder
+import com.example.ui.theme.AppearanceDarkText as SoftLoveDarkText
+import com.example.ui.theme.AppearanceDeepPink as SoftLoveDeepPink
+import com.example.ui.theme.AppearanceLightPink as SoftLoveLightPink
+import com.example.ui.theme.AppearanceSecondaryText as SoftLoveSecondaryText
 import kotlinx.coroutines.launch
 
 private data class GameCatalogItem(

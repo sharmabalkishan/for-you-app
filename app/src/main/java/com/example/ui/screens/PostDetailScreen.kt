@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.theme.AppAppearance
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -70,7 +72,7 @@ fun PostDetailScreen(postId: String, me: UserProfile, viewModel: MainViewModel, 
     var delete by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf(false) }
     var reason by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().background(Color.White).safeDrawingPadding().verticalScroll(rememberScrollState())) {
+    Column(Modifier.fillMaxSize().background(AppAppearance.backgroundFor(Color.White)).safeDrawingPadding().verticalScroll(rememberScrollState())) {
         TextButton(onClick = onBack) { Text("‹ Back to For You") }
         when {
             state is UiState.Loading -> CircularProgressIndicator(Modifier.padding(20.dp))

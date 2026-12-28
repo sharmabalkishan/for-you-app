@@ -84,12 +84,12 @@ import com.example.data.repository.sendPasswordResetEmail
 import com.example.data.repository.signInWithEmail
 import com.example.data.repository.signUpWithEmail
 import com.example.ui.components.ForYouBrandLogo
-import com.example.ui.theme.SoftLoveBorder
-import com.example.ui.theme.SoftLoveDarkText
-import com.example.ui.theme.SoftLoveDeepPink
-import com.example.ui.theme.SoftLoveGradient
-import com.example.ui.theme.SoftLoveLightPink
-import com.example.ui.theme.SoftLoveSecondaryText
+import com.example.ui.theme.AppearanceBorder as SoftLoveBorder
+import com.example.ui.theme.AppearanceDarkText as SoftLoveDarkText
+import com.example.ui.theme.AppearanceDeepPink as SoftLoveDeepPink
+import com.example.ui.theme.AppearanceGradient as SoftLoveGradient
+import com.example.ui.theme.AppearanceLightPink as SoftLoveLightPink
+import com.example.ui.theme.AppearanceSecondaryText as SoftLoveSecondaryText
 import kotlinx.coroutines.launch
 
 private enum class AuthTab { SIGN_IN, CREATE_ACCOUNT }

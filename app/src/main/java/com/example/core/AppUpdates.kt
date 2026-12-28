@@ -11,6 +11,8 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
@@ -21,6 +23,7 @@ import java.util.Locale
 data class AvailableUpdate(val versionCode: Long, val versionName: String, val apkUrl: String, val size: Long, val etag: String?)
 
 object AppUpdates {
+    private val downloadGate = Mutex()
     private const val CERT = "84c1f15953e00a3bb785bfdd0b9454664820f309ff4ef89024b83de16be66e84"
 
     @Suppress("DEPRECATION")
@@ -54,7 +57,7 @@ object AppUpdates {
         setRequestProperty("User-Agent", "ForYou-Android-Updater")
     }
 
-    /** Launch checks only read metadata; the user starts the APK transfer in Settings. */
+    /** Launch checks only read metadata; the user explicitly starts the APK transfer. */
     suspend fun check(context: Context): AvailableUpdate? = withContext(Dispatchers.IO) {
         val info = installed(context)
         val page = connection(WebsiteUpdatePolicy.PAGE_URL)
@@ -93,7 +96,7 @@ object AppUpdates {
         }
     }
 
-    suspend fun download(context: Context, update: AvailableUpdate, onProgress: (Float) -> Unit): File = withContext(Dispatchers.IO) {
+    suspend fun download(context: Context, update: AvailableUpdate, onProgress: (Float) -> Unit): File = downloadGate.withLock { withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "app_updates").apply { mkdirs() }
         val apk = File(dir, "ForYou-v${update.versionCode}.apk")
         val partial = File(dir, "${apk.name}.part.apk")
@@ -136,7 +139,7 @@ object AppUpdates {
             partial.delete()
             conn.disconnect()
         }
-    }
+    } }
 
     @Suppress("DEPRECATION")
     fun verify(context: Context, apk: File, version: Long) {

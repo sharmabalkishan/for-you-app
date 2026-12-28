@@ -32,11 +32,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.PlayfairDisplayFontFamily
 import com.example.ui.theme.PlusJakartaSansFontFamily
-import com.example.ui.theme.SoftLoveDarkText
-import com.example.ui.theme.SoftLoveDeepPink
-import com.example.ui.theme.SoftLoveGradient
-import com.example.ui.theme.SoftLoveLightPink
-import com.example.ui.theme.SoftLovePrimaryPink
+import com.example.ui.theme.AppearanceDarkText as SoftLoveDarkText
+import com.example.ui.theme.AppearanceDeepPink as SoftLoveDeepPink
+import com.example.ui.theme.AppearanceGradient as SoftLoveGradient
+import com.example.ui.theme.AppearanceLightPink as SoftLoveLightPink
+import com.example.ui.theme.AppearancePrimaryPink as SoftLovePrimaryPink
 import kotlinx.coroutines.delay
 
 @Composable

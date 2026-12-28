@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.theme.AppAppearance
+
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.*
@@ -38,10 +40,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
-internal val ProfileBackground=Color(0xFFFFFCF9)
-internal val ProfileInk=Color(0xFF2C2030)
-internal val ProfileAccent=Color(0xFF9C4B67)
-private val ProfileTint=Color(0xFFF6E8EC)
+internal val ProfileBackground get() = AppAppearance.backgroundFor(Color(0xFFFFFCF9))
+internal val ProfileInk get() = AppAppearance.inkFor(Color(0xFF2C2030))
+internal val ProfileAccent get() = AppAppearance.accentFor(Color(0xFF9C4B67))
+private val ProfileTint get() = AppAppearance.tintFor(Color(0xFFF6E8EC))
 internal data class ProfileActions(
     val onBack:()->Unit={},val onEdit:()->Unit={},val onSettings:()->Unit={},val onCreate:()->Unit={},
     val onPost:(String)->Unit={},val onAvatar:(String)->Unit={},val onConnections:(String,String)->Unit={_,_->},

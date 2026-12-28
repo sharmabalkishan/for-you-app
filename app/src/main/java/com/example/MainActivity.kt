@@ -31,6 +31,7 @@ import com.example.core.configureAppCheck
 import com.example.core.getAppCheckDebugSecret
 import com.example.ui.ForYouAppRoot
 import com.example.ui.theme.ForYouTheme
+import com.example.ui.theme.AppAppearance
 import com.google.firebase.appcheck.FirebaseAppCheck
 
 data class LaunchDeepLink(
@@ -84,6 +85,7 @@ class MainActivity : ComponentActivity() {
         if (!consumedContentLink || !isContentIntent) handleIncomingIntent(intent)
         voiceManager = VoiceGreetingManager(this)
         enableEdgeToEdge()
+        AppAppearance.restore(this)
         setContent {
             val rootView = LocalView.current
             ForYouTheme {

@@ -48,12 +48,12 @@ import com.example.R
 import com.example.data.repository.SocialRepository
 import com.example.ui.components.ForYouBrandLogo
 import com.example.ui.components.PrimaryGradientButton
-import com.example.ui.theme.SoftLoveBorder
-import com.example.ui.theme.SoftLoveDarkText
-import com.example.ui.theme.SoftLoveDeepPink
-import com.example.ui.theme.SoftLoveLightPink
-import com.example.ui.theme.SoftLovePrimaryPink
-import com.example.ui.theme.SoftLoveSecondaryText
+import com.example.ui.theme.AppearanceBorder as SoftLoveBorder
+import com.example.ui.theme.AppearanceDarkText as SoftLoveDarkText
+import com.example.ui.theme.AppearanceDeepPink as SoftLoveDeepPink
+import com.example.ui.theme.AppearanceLightPink as SoftLoveLightPink
+import com.example.ui.theme.AppearancePrimaryPink as SoftLovePrimaryPink
+import com.example.ui.theme.AppearanceSecondaryText as SoftLoveSecondaryText
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch

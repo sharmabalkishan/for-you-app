@@ -56,7 +56,7 @@ fun NotificationsScreen(
         confirmButton = { TextButton(enabled=canBulk,onClick = { confirming = false; viewModel.updateAllActivity(true) }) { Text("Clear") } },
         dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } }
     )
-    Column(Modifier.fillMaxSize().background(Color.White).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    Column(Modifier.fillMaxSize().background(AppAppearance.backgroundFor(Color.White)).windowInsetsPadding(WindowInsets.safeDrawing)) {
         Row(Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack,"Back") }
             Text("Activity", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
@@ -64,7 +64,7 @@ fun NotificationsScreen(
                 Icon(Icons.Filled.Refresh,"Refresh activity")
             }
             IconButton(onClick = { viewModel.updateAllActivity(false) }, enabled = canBulk && unread.isNotEmpty()) {
-                Icon(Icons.Filled.DoneAll,"Mark all read", tint = SoftLoveDeepPink)
+                Icon(Icons.Filled.DoneAll,"Mark all read", tint = AppearanceDeepPink)
             }
             IconButton(onClick = { confirming = true }, enabled = canBulk && notifications.isNotEmpty()) {
                 Icon(Icons.Filled.DeleteSweep,"Clear activity")
@@ -94,7 +94,7 @@ fun NotificationsScreen(
             }
             items(shown, key = { it.id }) { item ->
                 val isUnread = !item.read
-                Row(Modifier.fillMaxWidth().background(if (isUnread) SoftLoveLightPink.copy(alpha = .40f) else Color.White)
+                Row(Modifier.fillMaxWidth().background(if (isUnread) AppearanceLightPink.copy(alpha = .40f) else AppAppearance.surfaceFor(Color.White))
                     .clickable {
                         if (isUnread&&ready&&!bulkBusy&&item.id !in pending) {
                             // ViewModel scope survives navigation to the destination.
@@ -106,12 +106,12 @@ fun NotificationsScreen(
                     UserAvatar(name = item.actorName, photoUrl = item.actorPhotoUrl, size = 46.dp)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(item.message, style = MaterialTheme.typography.bodyMedium, color = SoftLoveDarkText)
+                        Text(item.message, style = MaterialTheme.typography.bodyMedium, color = AppearanceDarkText)
                         Text(MediaUtils.formatRelativeTime(item.createdAt?.toDate()?.time ?: 0L),
-                            style = MaterialTheme.typography.labelSmall, color = SoftLoveSecondaryText)
+                            style = MaterialTheme.typography.labelSmall, color = AppearanceSecondaryText)
                     }
                     if(item.id in pending)CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
-                    else if (isUnread) Surface(Modifier.size(8.dp), shape = CircleShape, color = SoftLoveDeepPink) {}
+                    else if (isUnread) Surface(Modifier.size(8.dp), shape = CircleShape, color = AppearanceDeepPink) {}
                 }
             }
         }

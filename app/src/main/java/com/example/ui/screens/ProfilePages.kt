@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.theme.AppAppearance
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -49,7 +51,7 @@ import com.google.zxing.qrcode.QRCodeWriter
             IconButton(onClick=onBack){Icon(Icons.AutoMirrored.Filled.ArrowBack,"Back",tint=ProfileInk)}
             Text(title,color=ProfileInk,fontWeight=FontWeight.Bold,style=MaterialTheme.typography.titleLarge)
         }
-        HorizontalDivider(color=Color(0xFFF1E4E9))
+        HorizontalDivider(color=AppAppearance.borderFor(Color(0xFFF1E4E9)))
         content()
     }
 }
@@ -81,7 +83,7 @@ import com.google.zxing.qrcode.QRCodeWriter
         val qr=remember(link){runCatching{val matrix=QRCodeWriter().encode(link,BarcodeFormat.QR_CODE,320,320);Bitmap.createBitmap(matrix.width,matrix.height,Bitmap.Config.ARGB_8888).apply{val pixels=IntArray(matrix.width*matrix.height){i->if(matrix[i%matrix.width,i/matrix.width])android.graphics.Color.BLACK else android.graphics.Color.WHITE};setPixels(pixels,0,width,0,0,width,height)}}.getOrNull()}
         DisposableEffect(qr){onDispose{qr?.recycle()}}
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(15.dp)){
-            Surface(shape=RoundedCornerShape(24.dp),color=Color.White,border=BorderStroke(1.dp,Color(0xFFE9DDE4)),modifier=Modifier.fillMaxWidth()){
+            Surface(shape=RoundedCornerShape(24.dp),color=AppAppearance.surfaceFor(Color.White),border=BorderStroke(1.dp,AppAppearance.borderFor(Color(0xFFE9DDE4))),modifier=Modifier.fillMaxWidth()){
                 Column(Modifier.padding(24.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(10.dp)){
                     UserAvatar(name,photo,size=68.dp)
                     Text(name,fontWeight=FontWeight.Bold,color=ProfileInk);Text("@$handle",color=ProfileAccent)
@@ -241,13 +243,13 @@ import com.google.zxing.qrcode.QRCodeWriter
             if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
             if(failed)Text(if(stats==null)"Analytics unavailable. Retry when online." else "Could not refresh. Showing previous results.",color=MaterialTheme.colorScheme.error)
             listOf("Qualified public post views" to stats?.views,"Unique accounts reached" to stats?.reach).forEach{(label,num)->
-                Surface(shape=RoundedCornerShape(14.dp),color=Color.White,modifier=Modifier.fillMaxWidth()){Row(Modifier.padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween){Text(label);Text(num?.toString()?:"—",fontWeight=FontWeight.Bold,color=ProfileAccent)}}
+                Surface(shape=RoundedCornerShape(14.dp),color=AppAppearance.surfaceFor(Color.White),modifier=Modifier.fillMaxWidth()){Row(Modifier.padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween){Text(label);Text(num?.toString()?:"—",fontWeight=FontWeight.Bold,color=ProfileAccent)}}
             }
             Text("One view per signed-in account, per public post, per UTC day: a visible feed card for at least 1 second or an opened post. Reach counts distinct accounts across those posts. Data starts when this feature is enabled; no historical estimates.",style=MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(10.dp))
             Text("Posts published in the last 30 days",fontWeight=FontWeight.Bold)
             listOf("Lifetime unique detail opens" to recent.sumOf{it.viewCount},"Likes" to recent.sumOf{it.likesCount},"Comments" to recent.sumOf{it.commentsCount},"Shares" to recent.sumOf{it.shareCount},"Posts" to recent.size.toLong()).forEach{(label,num)->
-                Surface(shape=RoundedCornerShape(14.dp),color=Color.White,modifier=Modifier.fillMaxWidth()){Row(Modifier.padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween){Text(label);Text(num.toString(),fontWeight=FontWeight.Bold,color=ProfileAccent)}}
+                Surface(shape=RoundedCornerShape(14.dp),color=AppAppearance.surfaceFor(Color.White),modifier=Modifier.fillMaxWidth()){Row(Modifier.padding(16.dp),horizontalArrangement=Arrangement.SpaceBetween){Text(label);Text(num.toString(),fontWeight=FontWeight.Bold,color=ProfileAccent)}}
             }
             Text("These engagement totals belong to recently published posts, not events within the date window.",style=MaterialTheme.typography.bodySmall)
         }

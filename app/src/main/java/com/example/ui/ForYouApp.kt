@@ -107,11 +107,11 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.ShayariFeedScreen
 import com.example.ui.screens.SplashScreen
 import com.example.ui.screens.StoryViewerScreen
-import com.example.ui.theme.SoftLoveBackground
-import com.example.ui.theme.SoftLoveDarkText
-import com.example.ui.theme.SoftLoveDeepPink
-import com.example.ui.theme.SoftLovePrimaryPink
-import com.example.ui.theme.SoftLoveSecondaryText
+import com.example.ui.theme.AppearanceBackground as SoftLoveBackground
+import com.example.ui.theme.AppearanceDarkText as SoftLoveDarkText
+import com.example.ui.theme.AppearanceDeepPink as SoftLoveDeepPink
+import com.example.ui.theme.AppearancePrimaryPink as SoftLovePrimaryPink
+import com.example.ui.theme.AppearanceSecondaryText as SoftLoveSecondaryText
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -434,12 +434,6 @@ private fun ForYouMainShell(
     val updateContext = LocalContext.current
     LaunchedEffect(me.userId, me.notificationsEnabled) {
         com.example.core.ForYouMessagingService.cacheChatPreference(updateContext, me.userId, me.notificationsEnabled)
-    }
-    LaunchedEffect(me.userId) {
-        try {
-            if (com.example.core.AppUpdates.check(updateContext) != null) viewModel.showToast("For You update available. Open Settings → App Updates.")
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (_: Exception) { /* Keep the current app usable when offline. */ }
     }
     val backStack = rememberSaveable(me.userId, saver=overlayStackSaver) { mutableStateListOf<AppOverlay>() }
     val chatStateHolder = rememberSaveableStateHolder()
@@ -798,7 +792,7 @@ private fun ForYouMainShell(
 
                     Scaffold(
                         modifier = Modifier.weight(1f),
-                        containerColor = Color(0xFFF4F1EA),
+                        containerColor = com.example.ui.theme.AppAppearance.backgroundFor(Color(0xFFF4F1EA)),
                         topBar = {
                             if(currentTab!=MainTab.PROFILE)MainHeader(
                                 unreadMessages = unreadMessages,
@@ -911,6 +905,15 @@ private fun ForYouMainShell(
             }
         }
 
+        com.example.ui.screens.StartupUpdatePrompt(
+            eligible = com.example.core.StartupUpdatePolicy.eligible(
+                home = currentTab == MainTab.HOME,
+                overlayOpen = currentOverlay != null,
+                deepLinkPending = deepLink != null || pendingNotificationAccept != null,
+                incomingCall = incomingCalls.any { it.receiverId == me.userId && it.status == "ringing" },
+                createPickerOpen = showFeedCreatePicker
+            )
+        )
         if (showFeedCreatePicker && currentOverlay == null) {
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { showFeedCreatePicker = false },

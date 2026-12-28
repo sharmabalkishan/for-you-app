@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.theme.AppAppearance
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -45,11 +47,11 @@ import com.example.data.model.UserProfile
 import com.example.ui.MainViewModel
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.UserAvatar
-import com.example.ui.theme.SoftLoveBackground
-import com.example.ui.theme.SoftLoveBorder
-import com.example.ui.theme.SoftLoveDarkText
-import com.example.ui.theme.SoftLoveDeepPink
-import com.example.ui.theme.SoftLoveSecondaryText
+import com.example.ui.theme.AppearanceBackground as SoftLoveBackground
+import com.example.ui.theme.AppearanceBorder as SoftLoveBorder
+import com.example.ui.theme.AppearanceDarkText as SoftLoveDarkText
+import com.example.ui.theme.AppearanceDeepPink as SoftLoveDeepPink
+import com.example.ui.theme.AppearanceSecondaryText as SoftLoveSecondaryText
 
 private enum class DiscoveryTab(val label:String){EXPLORE("Explore"),PEOPLE("People"),TOPICS("Topics"),CLIPS("Clips"),CODE("Friend code")}
 
@@ -124,7 +126,7 @@ fun SearchScreen(
     val people=remember(directory,query,tab,blockedIds,me.userId){DiscoveryPolicy.people(directory,me.userId,blockedIds,query,tab==DiscoveryTab.CODE)}
     val topics=remember(publicPosts,query){DiscoveryPolicy.topics(publicPosts,query)}
     val scrollKey=Triple(tab,topic,query)
-    Column(Modifier.fillMaxSize().background(Color(0xFFFFFBFC)).then(if(embedded)Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing))){
+    Column(Modifier.fillMaxSize().background(AppAppearance.backgroundFor(Color(0xFFFFFBFC))).then(if(embedded)Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing))){
         Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
             if(!embedded)IconButton(onClick=onBack){Icon(Icons.AutoMirrored.Filled.ArrowBack,"Back")}
             OutlinedTextField(value=query,onValueChange={
@@ -166,7 +168,7 @@ fun SearchScreen(
                                 subtitle=if(tab==DiscoveryTab.CODE)"Use the exact code to open the account." else "Try a different name or handle.",
                                 actionLabel="Retry",onAction=refresh)}
                             items(people,key={it.userId},span={GridItemSpan(2)}){entry->
-                                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White)
+                                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(AppAppearance.surfaceFor(Color.White))
                                     .clickable{onOpenProfile(entry.userId)}.padding(11.dp),verticalAlignment=Alignment.CenterVertically){
                                     UserAvatar(entry.fullName,entry.photoUrl,size=46.dp)
                                     Spacer(Modifier.width(11.dp))
@@ -183,7 +185,7 @@ fun SearchScreen(
                                 if(tab==DiscoveryTab.TOPICS){
                                     if(topics.isEmpty())item(span={GridItemSpan(2)}){EmptyStateCard(title="No matching topics",subtitle="Try another hashtag.",actionLabel="Retry",onAction=refresh)}
                                     items(topics,key={it.tag},span={GridItemSpan(2)}){tag->
-                                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color.White).clickable{
+                                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(AppAppearance.surfaceFor(Color.White)).clickable{
                                             query=tag.tag;topic=tag.tag;tabName=DiscoveryTab.EXPLORE.name
                                         }.padding(14.dp),verticalAlignment=Alignment.CenterVertically){
                                             Text(tag.tag,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f),color=SoftLoveDarkText)
@@ -212,7 +214,7 @@ fun SearchScreen(
 }
 
 @Composable private fun DiscoveryTile(post:Post,onOpen:()->Unit){
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White)){
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(AppAppearance.surfaceFor(Color.White))){
         ProfileMediaTile(post,onOpen=onOpen)
         Column(Modifier.fillMaxWidth().clickable(onClick=onOpen).padding(horizontal=9.dp,vertical=7.dp)){
             Text("@"+post.authorUsername,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis,color=SoftLoveDarkText,style=MaterialTheme.typography.labelMedium)

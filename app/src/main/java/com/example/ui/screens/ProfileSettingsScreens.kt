@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.theme.AppAppearance
+
 import com.example.ui.screens.stories.StoryArchiveContent
 import com.example.ui.screens.stories.StoryAudienceSettingsContent
 
@@ -74,12 +76,12 @@ import com.example.data.repository.signOutUser
 import com.example.ui.MainViewModel
 import com.example.ui.components.PrimaryGradientButton
 import com.example.ui.components.UserAvatar
-import com.example.ui.theme.SoftLoveBackground
-import com.example.ui.theme.SoftLoveBorder
-import com.example.ui.theme.SoftLoveDarkText
-import com.example.ui.theme.SoftLoveDeepPink
-import com.example.ui.theme.SoftLoveLightPink
-import com.example.ui.theme.SoftLoveSecondaryText
+import com.example.ui.theme.AppearanceBackground as SoftLoveBackground
+import com.example.ui.theme.AppearanceBorder as SoftLoveBorder
+import com.example.ui.theme.AppearanceDarkText as SoftLoveDarkText
+import com.example.ui.theme.AppearanceDeepPink as SoftLoveDeepPink
+import com.example.ui.theme.AppearanceLightPink as SoftLoveLightPink
+import com.example.ui.theme.AppearanceSecondaryText as SoftLoveSecondaryText
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 
@@ -125,7 +127,7 @@ fun EditProfileScreen(
             .background(SoftLoveBackground)
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
-        Surface(color = Color.White, shadowElevation = 2.dp) {
+        Surface(color = AppAppearance.surfaceFor(Color.White), shadowElevation = 2.dp) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -299,7 +301,7 @@ fun SettingsScreen(
             .background(SoftLoveBackground)
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
-        Surface(color = Color.White, shadowElevation = 2.dp) {
+        Surface(color = AppAppearance.surfaceFor(Color.White), shadowElevation = 2.dp) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -322,6 +324,7 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             SettingsCard("App Updates") { AppUpdatePanel() }
+            SettingsCard("App theme") { AppThemePanel() }
 
             SettingsCard("Your Stories") {
                 TextButton(onClick={page="archive"},modifier=Modifier.fillMaxWidth()){Text("Story archive")}
@@ -487,7 +490,7 @@ fun SettingsScreen(
 private fun SettingsCard(title: String, content: @Composable () -> Unit) {
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = Color.White,
+        color = AppAppearance.surfaceFor(Color.White),
         border = BorderStroke(1.dp, SoftLoveBorder),
         modifier = Modifier.fillMaxWidth()
     ) {

@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.theme.AppAppearance
+
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 
@@ -132,14 +134,14 @@ import com.example.ui.components.AiBotBadge
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.MediaImage
 import com.example.ui.components.UserAvatar
-import com.example.ui.theme.SoftLoveBackground
-import com.example.ui.theme.SoftLoveBorder
-import com.example.ui.theme.SoftLoveDarkText
-import com.example.ui.theme.SoftLoveDeepPink
-import com.example.ui.theme.SoftLoveGradient
-import com.example.ui.theme.SoftLoveLightPink
-import com.example.ui.theme.SoftLovePrimaryPink
-import com.example.ui.theme.SoftLoveSecondaryText
+import com.example.ui.theme.AppearanceBackground as SoftLoveBackground
+import com.example.ui.theme.AppearanceBorder as SoftLoveBorder
+import com.example.ui.theme.AppearanceDarkText as SoftLoveDarkText
+import com.example.ui.theme.AppearanceDeepPink as SoftLoveDeepPink
+import com.example.ui.theme.AppearanceGradient as SoftLoveGradient
+import com.example.ui.theme.AppearanceLightPink as SoftLoveLightPink
+import com.example.ui.theme.AppearancePrimaryPink as SoftLovePrimaryPink
+import com.example.ui.theme.AppearanceSecondaryText as SoftLoveSecondaryText
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
@@ -334,7 +336,7 @@ fun HomeScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Color.White)){
+    Column(Modifier.fillMaxSize().background(AppAppearance.backgroundFor(Color.White))){
     if(clipsOnly){
         Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically){
             listOf(DiscoveryPolicy.ClipMode.FOR_YOU to "For You",DiscoveryPolicy.ClipMode.FOLLOWING to "Following",DiscoveryPolicy.ClipMode.RECENT to "Recent").forEach{(mode,label)->
@@ -353,13 +355,13 @@ fun HomeScreen(
     PullToRefreshBox(
         isRefreshing = refreshing,
         onRefresh = if(clipsOnly)viewModel::refreshDiscovery else viewModel::refreshHome,
-        modifier = Modifier.weight(1f).fillMaxWidth().background(Color.White),
+        modifier = Modifier.weight(1f).fillMaxWidth().background(AppAppearance.backgroundFor(Color.White)),
         contentAlignment = Alignment.TopCenter
     ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.White),
+            .background(AppAppearance.backgroundFor(Color.White)),
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
@@ -413,7 +415,7 @@ fun HomeScreen(
                             }
                         }
                     }
-                    HorizontalDivider(color = Color(0xFFF0EDE9))
+                    HorizontalDivider(color = AppAppearance.borderFor(Color(0xFFF0EDE9)))
                 }
             }
             if (!clipsOnly && storyError != null) item(key = "story_error") {
@@ -514,7 +516,7 @@ fun HomeScreen(
     if (storyCaptionDialogUri != null) {
         AlertDialog(
             onDismissRequest = { if (!uploadingStory) storyCaptionDialogUri = null },
-            containerColor = Color.White,
+            containerColor = AppAppearance.surfaceFor(Color.White),
             title = { Text("Share to Your Story", color = SoftLoveDarkText) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -584,7 +586,7 @@ fun HomeScreen(
     deleteTargetPost?.let { post ->
         AlertDialog(
             onDismissRequest = { deleteTargetPost = null },
-            containerColor = Color.White,
+            containerColor = AppAppearance.surfaceFor(Color.White),
             title = { Text("Delete Post?", color = SoftLoveDarkText) },
             text = { Text("This will permanently remove your post from the feed.") },
             confirmButton = {
@@ -609,7 +611,7 @@ fun HomeScreen(
     reportTargetPost?.let { post ->
         AlertDialog(
             onDismissRequest = { reportTargetPost = null },
-            containerColor = Color.White,
+            containerColor = AppAppearance.surfaceFor(Color.White),
             title = { Text("Report Post", color = SoftLoveDarkText) },
             text = {
                 OutlinedTextField(
@@ -811,7 +813,7 @@ fun PostFeedCard(
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
-                        containerColor = Color.White
+                        containerColor = AppAppearance.surfaceFor(Color.White)
                     ) {
                         DropdownMenuItem(
                             text = { Text(bookmarkLabel) },
@@ -1019,7 +1021,7 @@ fun PostFeedCard(
                                     }
                                     showPostReactionPicker = false
                                 },
-                                color = if (myReaction == emoji) Color(0xFFFFE0EA) else Color(0xFFF8F1F5),
+                                color = if (myReaction == emoji) AppAppearance.tintFor(Color(0xFFFFE0EA)) else AppAppearance.surfaceFor(Color(0xFFF8F1F5)),
                                 shape = CircleShape,
                                 border = BorderStroke(1.dp, if (myReaction == emoji) SoftLoveDeepPink else Color(0xFFEEDDE5))
                             ) {
@@ -1086,7 +1088,7 @@ fun PostFeedCard(
                 Text(MediaUtils.formatRelativeTime(post.createdAt?.toDate()?.time ?: 0L),
                     style = MaterialTheme.typography.labelSmall, color = SoftLoveSecondaryText)
             }
-            HorizontalDivider(color = Color(0xFFF0EDE9))
+            HorizontalDivider(color = AppAppearance.borderFor(Color(0xFFF0EDE9)))
         }
     }
     if (showLikes) {
@@ -1144,7 +1146,7 @@ internal fun CommentsSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = Color.White
+        containerColor = AppAppearance.surfaceFor(Color.White)
     ) {
         Column(
             modifier = Modifier
@@ -1446,7 +1448,7 @@ internal fun PostShareSheet(initialPost: Post, me: UserProfile, viewModel: MainV
                 .sortedBy { if (it.userId in recent) recent.indexOf(it.userId) else Int.MAX_VALUE }
         }
         val url = com.example.core.PostLinks.url(post.id)
-        ModalBottomSheet(onDismissRequest = { if (!sending) onDismiss() }, containerColor = Color(0xFFFFFCF7)) {
+        ModalBottomSheet(onDismissRequest = { if (!sending) onDismiss() }, containerColor = AppAppearance.surfaceFor(Color(0xFFFFFCF7))) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Share post", style = MaterialTheme.typography.titleLarge)
                 OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Search chats and friends") }, modifier = Modifier.fillMaxWidth())
