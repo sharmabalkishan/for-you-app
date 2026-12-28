@@ -86,6 +86,7 @@ class MainActivity : ComponentActivity() {
         voiceManager = VoiceGreetingManager(this)
         enableEdgeToEdge()
         AppAppearance.restore(this)
+        com.example.core.OwnerAppControl.restore(this)
         setContent {
             val rootView = LocalView.current
             ForYouTheme {
