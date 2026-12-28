@@ -24,17 +24,17 @@ import com.example.ui.theme.AppearanceTheme
 @Composable
 fun AppThemePanel() {
     val context = LocalContext.current
-    val selected = AppAppearance.selected
+    val selected = AppAppearance.selectedId
     Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        AppearanceTheme.entries.chunked(2).forEach { themes ->
+        AppAppearance.choices.chunked(2).forEach { themes ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 themes.forEach { theme ->
                     val palette = theme.palette
-                    val active = selected == theme
+                    val active = selected == theme.id
                     Surface(
                         modifier = Modifier.weight(1f).testTag("app_theme_" + theme.id)
                             .selectable(selected = active, role = Role.RadioButton,
-                                onClick = { AppAppearance.select(context, theme) }),
+                                onClick = { AppAppearance.select(context, theme.id) }),
                         shape = RoundedCornerShape(14.dp),
                         color = palette.card,
                         border = androidx.compose.foundation.BorderStroke(
@@ -61,5 +61,6 @@ fun AppThemePanel() {
             }
         }
     }
+    androidx.compose.material3.TextButton(onClick = { AppAppearance.resetToOwnerDefault(context) }) { Text("Use app default theme") }
     Text("Applies immediately and stays selected on this phone.", style = MaterialTheme.typography.bodySmall)
 }
