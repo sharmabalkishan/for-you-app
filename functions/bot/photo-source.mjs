@@ -1,7 +1,6 @@
 import {createHash} from "node:crypto";
 const AGENT="ForYouPhotoBot/1.0 (https://github.com/sharmabalkishan/for-you-app)";
 const API="https://commons.wikimedia.org/w/api.php";
-const THEMES=["sunset","mountain lake","waterfall","wildflowers","forest sunlight","ocean coast","clouds sunrise","rose flowers","snow mountains","river landscape","morning garden","autumn forest"];
 const LICENSE="https://creativecommons.org/publicdomain/zero/1.0/";
 const MAX_PHOTO_BYTES=5_000_000;
 export function hash(value){return createHash("sha256").update(value).digest("hex");}
@@ -34,20 +33,23 @@ export async function freshCommonsPhotos(bot,bucket,{fetchImpl=fetch}={}){
   const hour=Math.floor(Date.UTC(...(()=>{const m=bucket.split("_").map(Number);return [m[0],m[1]-1,m[2],m[3]];})())/3600000);
   if(!Number.isFinite(hour))throw new Error("Invalid hour");
   const lane=bot.id==="jordan"?1:0;
-  const theme=THEMES[((hour*2+lane)%THEMES.length+THEMES.length)%THEMES.length];
-  const query=new URLSearchParams({action:"query",generator:"search",gsrnamespace:"6",gsrsearch:'filetype:bitmap incategory:"CC-Zero" '+theme,gsrlimit:"30",gsroffset:String(((Math.floor(hour/THEMES.length)+lane*9)%8+8)%8*30),prop:"imageinfo",iiprop:"url|size|mime|sha1|extmetadata",iiurlwidth:"900",iiextmetadatafilter:"LicenseShortName|LicenseUrl|Copyrighted|Restrictions|Artist",format:"json",formatversion:"2"});
-  async function search(){
+  // Category listing does not depend on Commons' busy full-text search cluster.
+  // The explicit license, dimensions and original SHA checks still run on every result.
+  const prefixes=["Sunset","Sunrise","Mountain","Lake","Waterfall","Forest","Ocean","River","Wildflower","Rose","Cloud","Garden","Autumn","Snow","Sea","Landscape","Beach","Flower","Valley","Rainbow","Meadow","Tree","Tulip","Lotus","Dawn","Dusk","Pine","Sky","Iris","Daisy"];
+  const start=((hour*2+lane)%prefixes.length+prefixes.length)%prefixes.length;
+  let list=[];
+  for(let attempt=0;attempt<3&&list.length<2;attempt++){
+    const prefix=prefixes[(start+attempt*7)%prefixes.length];
+    const query=new URLSearchParams({action:"query",generator:"categorymembers",gcmtitle:"Category:CC-Zero",gcmtype:"file",gcmsort:"sortkey",gcmdir:"asc",gcmstartsortkeyprefix:prefix,gcmendsortkeyprefix:prefix+"\uffff",gcmlimit:"45",prop:"imageinfo",iiprop:"url|size|mime|sha1|extmetadata",iiurlwidth:"960",iiextmetadatafilter:"LicenseShortName|LicenseUrl|Copyrighted|Restrictions|Artist",format:"json",formatversion:"2"});
     const response=await fetchImpl(API+"?"+query,{headers:{"User-Agent":AGENT,"Accept":"application/json"},redirect:"error",signal:AbortSignal.timeout(12_000)});
     const data=JSON.parse((await readBounded(response,2_000_000)).toString("utf8"));
     if(data.error)throw new Error("Commons source unavailable: "+String(data.error.code||"unknown").slice(0,80));
     const pages=data.query?.pages||[];
-    const candidates=pages.map(commonsPhoto).filter(Boolean);
-    if(process.env.BOT_TEST_LIVE_COMMONS==="true")console.log("Commons license diagnostic",JSON.stringify({pages:pages.length,accepted:candidates.length,metadata:pages.slice(0,3).map(p=>{const i=p.imageinfo?.[0];const m=i?.extmetadata;return {mime:i?.mime,dimensions:[i?.width,i?.height],license:m?.LicenseShortName?.value,licenseUrl:m?.LicenseUrl?.value,copyrighted:m?.Copyrighted?.value,restrictions:m?.Restrictions?.value,shaLength:i?.sha1?.length,thumbnail:!!i?.thumburl};})}));
-    return candidates;
+    const candidates=pages.filter(page=>new RegExp("^File:"+prefix,"i").test(page.title||"")).map(commonsPhoto).filter(Boolean);
+    if(process.env.BOT_TEST_LIVE_COMMONS==="true")console.log("Commons category diagnostic",JSON.stringify({prefix,pages:pages.length,accepted:candidates.length,metadata:pages.slice(0,3).map(p=>{const i=p.imageinfo?.[0];const m=i?.extmetadata;return {mime:i?.mime,dimensions:[i?.width,i?.height],license:m?.LicenseShortName?.value,licenseUrl:m?.LicenseUrl?.value,copyrighted:m?.Copyrighted?.value,restrictions:m?.Restrictions?.value,shaLength:i?.sha1?.length,thumbnail:!!i?.thumburl};})}));
+    list.push(...candidates);
   }
-  let list=await search();
-  if(!list.length&&query.get("gsroffset")!=="0"){query.set("gsroffset","0");list=await search();}
-  if(!list.length){query.set("gsrsearch", 'incategory:"CC-Zero" sunset OR sunrise OR landscape OR mountain OR flower OR waterfall');query.set("gsroffset","0");list=await search();}
+  list=[...new Map(list.map(x=>[x.sourceKey,x])).values()];
   // Deterministic order for the current hour and bot, not the same search result at the top forever.
   return list.sort((a,b)=>hash(bucket+bot.id+a.sourceKey).localeCompare(hash(bucket+bot.id+b.sourceKey))).slice(0,12);
 }
