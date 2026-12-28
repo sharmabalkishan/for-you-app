@@ -141,6 +141,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        lifecycleScope.launch { com.example.core.OwnerAppControl.refresh(applicationContext) }
         lifecycleScope.launch(Dispatchers.IO) { ForYouMessagingService.syncFcmToken(applicationContext) }
     }
 
