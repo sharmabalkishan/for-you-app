@@ -13,8 +13,8 @@ export function commonsPhoto(page){
      !Number.isFinite(ii.width)||!Number.isFinite(ii.height)||Math.min(ii.width,ii.height)<650)return null;
   // Keep only explicit CC0, not CC BY, NC, SA, uncertain or unlicensed files.
   const label=m.LicenseShortName?.value?.trim().toLowerCase(),license=m.LicenseUrl?.value?.trim();
-  if(!["cc0","cc0 1.0","cc0 1.0 universal"].includes(label)||!["http://creativecommons.org/publicdomain/zero/1.0/","https://creativecommons.org/publicdomain/zero/1.0/"].includes(license)||
-     (m.Restrictions?.value||"").trim()||m.Copyrighted?.value?.toLowerCase()==="true")return null;
+  if(!["cc0","cc0 1.0","cc0 1.0 universal"].includes(label)||!/^https?:\/\/creativecommons\.org\/publicdomain\/zero\/1\.0\/(?:deed\.[a-zA-Z-]+)?$/.test(license||"")||
+     (m.Restrictions?.value||"").trim())return null;
   const url=httpsHost(ii.thumburl||ii.url,"upload.wikimedia.org"),pageUrl=httpsHost(ii.descriptionurl,"commons.wikimedia.org");
   if(!url||!pageUrl||!/^File:/i.test(page.title||"")||/portrait|people|person|selfie|celebrity|logo|advert|trademark|screenshot|stamp|painting|poster|nude/i.test(page.title))return null;
   const originalSha=String(ii.sha1||"");
@@ -35,7 +35,7 @@ export async function freshCommonsPhotos(bot,bucket,{fetchImpl=fetch}={}){
   const lane=bot.id==="jordan"?1:0;
   // Category listing does not depend on Commons' busy full-text search cluster.
   // The explicit license, dimensions and original SHA checks still run on every result.
-  const prefixes=["Sunset","Sunrise","Mountain","Lake","Waterfall","Forest","Ocean","River","Wildflower","Rose","Cloud","Garden","Autumn","Snow","Sea","Landscape","Beach","Flower","Valley","Rainbow","Meadow","Tree","Tulip","Lotus","Dawn","Dusk","Pine","Sky","Iris","Daisy"];
+  const prefixes=["Sunset","Sunrise","Mountain","Lake","Waterfall","Forest","Ocean","River","Wildflower","Rose flower","Clouds","Garden","Autumn forest","Snow mountains","Sea coast","Landscape","Beach","Flower","Valley","Rainbow","Meadow","Tree","Tulip","Lotus flower","Sunset sky","Morning sky","Pine forest","Sky clouds","Iris flower","Daisy flower"];
   const start=((hour*2+lane)%prefixes.length+prefixes.length)%prefixes.length;
   let list=[];
   for(let attempt=0;attempt<3&&list.length<2;attempt++){
