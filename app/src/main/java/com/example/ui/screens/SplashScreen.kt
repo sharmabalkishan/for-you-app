@@ -46,6 +46,7 @@ fun SplashScreen(onFinished: () -> Unit) {
         onFinished()
     }
 
+    val brand = com.example.core.OwnerAppControl.state.value
     val pulse = rememberInfiniteTransition(label = "heartPulse")
     val scale by pulse.animateFloat(
         initialValue = 0.92f,
@@ -79,7 +80,9 @@ fun SplashScreen(onFinished: () -> Unit) {
                     .background(SoftLoveGradient),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
+                if(brand.brandLogo.isNotEmpty()) {
+                    com.example.ui.components.UserAvatar(name=brand.brandName,photoUrl=brand.brandLogo,size=92.dp)
+                } else Icon(
                     imageVector = Icons.Filled.Favorite,
                     contentDescription = "For You heart logo",
                     tint = Color.White,
@@ -88,7 +91,7 @@ fun SplashScreen(onFinished: () -> Unit) {
             }
             Spacer(modifier = Modifier.height(20.dp))
             Text(
-                text = "FOR YOU",
+                text = brand.brandName.uppercase(),
                 fontFamily = PlayfairDisplayFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = 36.sp,
@@ -97,7 +100,7 @@ fun SplashScreen(onFinished: () -> Unit) {
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Love, friendship & moments — softly shared",
+                text = brand.brandBio,
                 fontFamily = PlusJakartaSansFontFamily,
                 fontSize = 13.sp,
                 color = SoftLoveDeepPink
