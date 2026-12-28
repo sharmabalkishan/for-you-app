@@ -141,3 +141,25 @@ test("Audience discovery verifies Firebase Auth, skips disabled/missing users, a
   const many=Array.from({length:MAX_REAL_RECIPIENTS+1},(_,i)=>profile("user_"+i));
   await assert.rejects(findRealGreetingRecipients(query(many),auth),/no partial broadcast/);
 });
+
+test("Only a committed new scheduled AI model message sends an account-scoped alert",async()=>{
+  const {scheduledAiAlert,notifyScheduledAi}=await import("./scheduled-ai-alert.mjs");
+  const real={userId:"alice",profileCompleted:true,notificationsEnabled:true,fcmToken:"test-token",fcmTokens:["test-token","second-token"]};
+  const db=memoryDb({"users/alice":real});
+  let delivered=0;
+  const args={db,bot:BOTS[0],uid:"alice",slot:{type:"afternoon",key:"2026_12_26_afternoon"},stamp,apply:true,audience:"all-real",
+    notify:async delivery=>{
+      assert.equal(db.rows.get("users/alice/aiChats/sanvi/messages/scheduled_2026_12_26_afternoon").role,"model");
+      assert.equal(delivery.uid,"alice");
+      return notifyScheduledAi({send:async msg=>{
+        assert.equal(msg.data.recipientId,"alice");assert.equal(msg.data.botId,"sanvi");
+        assert.equal(msg.data.title,"Sanvi");assert.ok(msg.data.body.startsWith("Good Afternoon"));
+        delivered++;
+      }},delivery);
+    }};
+  assert.equal(await greetBot({...args,apply:false}),"eligible");assert.equal(delivered,0);
+  assert.equal(await greetBot(args),"sent");assert.equal(delivered,2);
+  assert.equal(await greetBot(args),"already greeted");assert.equal(delivered,2);
+  assert.equal(scheduledAiAlert({uid:"alice",bot:BOTS[0],messageId:"scheduled_x",text:"Hello",profile:{...real,notificationsEnabled:false}}).length,0);
+  assert.equal(scheduledAiAlert({uid:"alice",bot:BOTS[0],messageId:"scheduled_x",text:"Hello",profile:{...real,userId:"bob"}}).length,0);
+});

@@ -1,0 +1,16 @@
+name: Verify scheduled AI alert source (no live sends)
+on:
+  push:
+    branches: [fix/for-you-scheduled-ai-notification-source]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check functions/bot/run-hourly.mjs
+      - run: node --test functions/bot/policy.test.mjs
