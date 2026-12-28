@@ -35,11 +35,11 @@ export async function freshCommonsPhotos(bot,bucket,{fetchImpl=fetch}={}){
   if(!Number.isFinite(hour))throw new Error("Invalid hour");
   const lane=bot.id==="jordan"?1:0;
   const theme=THEMES[((hour*2+lane)%THEMES.length+THEMES.length)%THEMES.length];
-  const query=new URLSearchParams({action:"query",generator:"search",gsrnamespace:"6",gsrsearch:'filetype:bitmap incategory:"CC-Zero" '+theme,gsrlimit:"30",gsroffset:String(((Math.floor(hour/THEMES.length)+lane*9)%8+8)%8*30),prop:"imageinfo",iiprop:"url|size|mime|sha1|extmetadata",iiurlwidth:"900",iiextmetadatafilter:"LicenseShortName|LicenseUrl|Copyrighted|Restrictions|Artist",format:"json",formatversion:"2",maxlag:"5"});
+  const query=new URLSearchParams({action:"query",generator:"search",gsrnamespace:"6",gsrsearch:'filetype:bitmap incategory:"CC-Zero" '+theme,gsrlimit:"30",gsroffset:String(((Math.floor(hour/THEMES.length)+lane*9)%8+8)%8*30),prop:"imageinfo",iiprop:"url|size|mime|sha1|extmetadata",iiurlwidth:"900",iiextmetadatafilter:"LicenseShortName|LicenseUrl|Copyrighted|Restrictions|Artist",format:"json",formatversion:"2"});
   async function search(){
     const response=await fetchImpl(API+"?"+query,{headers:{"User-Agent":AGENT,"Accept":"application/json"},redirect:"error",signal:AbortSignal.timeout(12_000)});
     const data=JSON.parse((await readBounded(response,2_000_000)).toString("utf8"));
-    if(data.error)throw new Error("Commons source unavailable");
+    if(data.error)throw new Error("Commons source unavailable: "+String(data.error.code||"unknown").slice(0,80));
     return (data.query?.pages||[]).map(commonsPhoto).filter(Boolean);
   }
   let list=await search();
