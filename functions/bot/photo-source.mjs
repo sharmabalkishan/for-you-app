@@ -40,10 +40,14 @@ export async function freshCommonsPhotos(bot,bucket,{fetchImpl=fetch}={}){
     const response=await fetchImpl(API+"?"+query,{headers:{"User-Agent":AGENT,"Accept":"application/json"},redirect:"error",signal:AbortSignal.timeout(12_000)});
     const data=JSON.parse((await readBounded(response,2_000_000)).toString("utf8"));
     if(data.error)throw new Error("Commons source unavailable: "+String(data.error.code||"unknown").slice(0,80));
-    return (data.query?.pages||[]).map(commonsPhoto).filter(Boolean);
+    const pages=data.query?.pages||[];
+    const candidates=pages.map(commonsPhoto).filter(Boolean);
+    if(process.env.BOT_TEST_LIVE_COMMONS==="true")console.log("Commons license diagnostic",JSON.stringify({pages:pages.length,accepted:candidates.length,metadata:pages.slice(0,3).map(p=>{const i=p.imageinfo?.[0];const m=i?.extmetadata;return {mime:i?.mime,dimensions:[i?.width,i?.height],license:m?.LicenseShortName?.value,licenseUrl:m?.LicenseUrl?.value,copyrighted:m?.Copyrighted?.value,restrictions:m?.Restrictions?.value,shaLength:i?.sha1?.length,thumbnail:!!i?.thumburl};})}));
+    return candidates;
   }
   let list=await search();
   if(!list.length&&query.get("gsroffset")!=="0"){query.set("gsroffset","0");list=await search();}
+  if(!list.length){query.set("gsrsearch", 'incategory:"CC-Zero" sunset OR sunrise OR landscape OR mountain OR flower OR waterfall');query.set("gsroffset","0");list=await search();}
   // Deterministic order for the current hour and bot, not the same search result at the top forever.
   return list.sort((a,b)=>hash(bucket+bot.id+a.sourceKey).localeCompare(hash(bucket+bot.id+b.sourceKey))).slice(0,12);
 }
