@@ -1,6 +1,7 @@
 package com.example.ui.theme
 
 import android.content.Context
+import com.example.core.OwnerCustomTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -43,39 +44,53 @@ enum class AppearanceTheme(val id: String, val label: String, val palette: Appea
     }
 }
 
-/** Only appearance observes this state. Existing chat palettes and call screens keep their own colors. */
+data class AppearanceChoice(val id: String, val label: String, val palette: AppearancePalette)
+
+/** User preferences and remote design are independent from chat palettes and private data. */
 object AppAppearance {
     private const val PREFS = "foryou_appearance"
     private const val KEY = "app_theme_id"
-    private val selection = mutableStateOf(AppearanceTheme.SOFT_LOVE)
-    val selected: AppearanceTheme get() = selection.value
-    val palette: AppearancePalette get() = selected.palette
-
+    private val userPreference = mutableStateOf<String?>(null)
+    private val ownerDefault = mutableStateOf(AppearanceTheme.SOFT_LOVE.id)
+    private val remote = mutableStateOf<List<AppearanceChoice>>(emptyList())
+    val choices: List<AppearanceChoice> get() = AppearanceTheme.entries.map { AppearanceChoice(it.id,it.label,it.palette) } + remote.value
+    val selectedId: String get() {
+        val ids=choices.map { it.id }
+        return userPreference.value?.takeIf { it in ids } ?: ownerDefault.value.takeIf { it in ids } ?: AppearanceTheme.SOFT_LOVE.id
+    }
+    // Legacy call sites compare against Soft Love; custom colors use the chosen palette.
+    val selected: AppearanceTheme get() = AppearanceTheme.entries.firstOrNull { it.id == selectedId } ?: AppearanceTheme.CLASSIC
+    val palette: AppearancePalette get() = choices.first { it.id == selectedId }.palette
     fun restore(context: Context) {
-        selection.value = AppearanceTheme.fromId(context.applicationContext
-            .getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null))
+        userPreference.value=context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY,null)
     }
-
-    /** The operator only changes the default, never a user's saved personal choice. */
-    fun applyOwnerDefault(context: Context, id: String) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (!prefs.contains(KEY)) selection.value = AppearanceTheme.fromId(id)
+    private fun c(hex:String)=Color(0xFF000000L or hex.removePrefix("#").toLong(16))
+    fun applyOwnerDesign(context: Context, id: String, themes: List<OwnerCustomTheme>) {
+        remote.value=themes.map { t ->
+            val background=c(t.background);val card=c(t.card);val accent=c(t.accent);val tint=c(t.tint);val ink=c(t.ink)
+            AppearanceChoice(t.id,t.name,AppearancePalette(background,card,accent,accent,tint,ink,ink,tint,tint))
+        }
+        ownerDefault.value=id
+        userPreference.value=context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY,null)
     }
-
-    fun select(context: Context, theme: AppearanceTheme) {
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY, theme.id).apply()
-        selection.value = theme
+    fun applyOwnerDefault(context: Context,id: String) = applyOwnerDesign(context,id,emptyList())
+    fun select(context: Context, theme: AppearanceTheme) = select(context,theme.id)
+    fun select(context: Context, id: String) {
+        if (choices.none { it.id==id }) return
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY,id).apply()
+        userPreference.value=id
     }
-
-    // The default theme retains the existing bespoke feed, profile and inbox colors.
-    fun backgroundFor(original: Color) = if (selected == AppearanceTheme.SOFT_LOVE) original else palette.background
-    fun surfaceFor(original: Color) = if (selected == AppearanceTheme.SOFT_LOVE) original else palette.card
-    fun accentFor(original: Color) = if (selected == AppearanceTheme.SOFT_LOVE) original else palette.accent
-    fun inkFor(original: Color) = if (selected == AppearanceTheme.SOFT_LOVE) original else palette.ink
-    fun mutedFor(original: Color) = if (selected == AppearanceTheme.SOFT_LOVE) original else palette.muted
-    fun borderFor(original: Color) = if (selected == AppearanceTheme.SOFT_LOVE) original else palette.border
-    fun tintFor(original: Color) = if (selected == AppearanceTheme.SOFT_LOVE) original else palette.tint
+    fun resetToOwnerDefault(context: Context) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY).apply()
+        userPreference.value=null
+    }
+    fun backgroundFor(original: Color) = if (selectedId == AppearanceTheme.SOFT_LOVE.id) original else palette.background
+    fun surfaceFor(original: Color) = if (selectedId == AppearanceTheme.SOFT_LOVE.id) original else palette.card
+    fun accentFor(original: Color) = if (selectedId == AppearanceTheme.SOFT_LOVE.id) original else palette.accent
+    fun inkFor(original: Color) = if (selectedId == AppearanceTheme.SOFT_LOVE.id) original else palette.ink
+    fun mutedFor(original: Color) = if (selectedId == AppearanceTheme.SOFT_LOVE.id) original else palette.muted
+    fun borderFor(original: Color) = if (selectedId == AppearanceTheme.SOFT_LOVE.id) original else palette.border
+    fun tintFor(original: Color) = if (selectedId == AppearanceTheme.SOFT_LOVE.id) original else palette.tint
 }
 
 val AppearanceBackground get() = AppAppearance.palette.background
