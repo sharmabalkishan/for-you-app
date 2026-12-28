@@ -1,4 +1,4 @@
-name: Verify Android owner control integration
+name: Verify Android custom themes and owner branding
 on:
   push:
     branches: [feat/android-owner-control-integrate-v32]
