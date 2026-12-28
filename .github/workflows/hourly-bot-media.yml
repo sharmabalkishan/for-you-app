@@ -37,7 +37,7 @@ jobs:
       - name: Check out the tested companion scheduler (no app deployment)
         uses: actions/checkout@v4
         with:
-          ref: 71718cddc53bf1e67a6c47592428c85df0d78a66
+          ref: 167cd0f2800a878a67794f08a8fcb45e9454969f
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
